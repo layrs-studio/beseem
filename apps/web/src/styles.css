@@ -339,11 +339,11 @@ a {
 }
 
 .page {
-  animation: settle 420ms var(--out) both;
+  animation: settle 420ms var(--out) backwards;
 }
 
 .stagger > * {
-  animation: settle 520ms var(--out) both;
+  animation: settle 520ms var(--out) backwards;
 }
 
 .stagger > *:nth-child(2) {
@@ -608,7 +608,7 @@ input[type="checkbox"] {
   font-style: italic;
   color: var(--accent);
   display: inline-block;
-  animation: ink-in 700ms var(--out) 200ms both;
+  animation: ink-in 700ms var(--out) 200ms backwards;
 }
 
 .error-note {
@@ -1677,7 +1677,7 @@ input[type="checkbox"] {
 .building i {
   border-radius: 10px;
   background: var(--clay-soft);
-  animation: tile 3.2s var(--out) infinite both;
+  animation: tile 3.2s var(--out) infinite backwards;
 }
 
 .building i:nth-child(1) {
@@ -1810,7 +1810,7 @@ input[type="checkbox"] {
   transition:
     box-shadow var(--mid) var(--out),
     transform var(--mid) var(--out);
-  animation: settle 420ms var(--out) both;
+  animation: settle 420ms var(--out) backwards;
 }
 
 .prompt-box:focus-within {
@@ -1962,7 +1962,7 @@ input[type="checkbox"] {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   line-height: 1.5;
-  animation: pop 340ms var(--spring) both;
+  animation: pop 340ms var(--spring) backwards;
 }
 
 .msg-user {
@@ -2004,7 +2004,7 @@ input[type="checkbox"] {
   font-size: 13px;
   color: var(--muted);
   padding: 0 6px;
-  animation: settle var(--mid) var(--out) both;
+  animation: settle var(--mid) var(--out) backwards;
 }
 
 .activity-icon {
@@ -2044,7 +2044,7 @@ input[type="checkbox"] {
   gap: 12px;
   background: var(--surface);
   box-shadow: var(--shadow-sm);
-  animation: settle var(--mid) var(--out) both;
+  animation: settle var(--mid) var(--out) backwards;
   transition:
     box-shadow var(--mid) var(--out),
     transform var(--mid) var(--out);
@@ -2215,4 +2215,10 @@ input[type="checkbox"] {
   .welcome-card {
     padding: 22px;
   }
+}
+
+/* An open menu always comes first, whatever card or list it sits in. */
+:where(.stagger > *, .composer, .prompt-box, .task-card, .topic-detail, .account-row, .remember-box, .page, .welcome-card):has(.select-list, .popover) {
+  position: relative;
+  z-index: 40;
 }

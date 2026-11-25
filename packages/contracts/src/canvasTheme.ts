@@ -136,9 +136,9 @@ input[type=checkbox],input[type=radio] { accent-color: var(--bs-accent); }
 @keyframes bs-settle { from { opacity: 0; transform: translateY(10px) scale(.985); } to { opacity: 1; transform: none; } }
 @keyframes bs-pop { from { opacity: 0; transform: translateY(6px) scale(.96); } to { opacity: 1; transform: none; } }
 @keyframes bs-breathe { to { opacity: .5; } }
-.bs-settle, .bs-rise, .bs-fade-in { animation: bs-settle .45s var(--bs-out) both; }
-.bs-pop { animation: bs-pop .38s var(--bs-spring) both; }
-.bs-stagger > * { animation: bs-settle .5s var(--bs-out) both; }
+.bs-settle, .bs-rise, .bs-fade-in { animation: bs-settle .45s var(--bs-out) backwards; }
+.bs-pop { animation: bs-pop .38s var(--bs-spring) backwards; }
+.bs-stagger > * { animation: bs-settle .5s var(--bs-out) backwards; }
 .bs-stagger > *:nth-child(2) { animation-delay: .06s; } .bs-stagger > *:nth-child(3) { animation-delay: .12s; }
 .bs-stagger > *:nth-child(4) { animation-delay: .18s; } .bs-stagger > *:nth-child(5) { animation-delay: .24s; }
 .bs-stagger > *:nth-child(n+6) { animation-delay: .3s; }
