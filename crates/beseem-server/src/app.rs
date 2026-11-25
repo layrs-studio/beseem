@@ -19,6 +19,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::task::JoinHandle;
 
+/// Another Beseem already uses this data folder.
+#[derive(Debug, thiserror::Error)]
+#[error("Beseem est déjà ouvert (dossier {0}).")]
+pub struct AlreadyRunning(pub String);
+
 #[derive(Clone)]
 pub struct AppConfig {
     pub data_dir: PathBuf,
@@ -49,6 +54,8 @@ impl AppConfig {
 }
 
 pub struct App {
+    /// Held for the app's lifetime: one Beseem per data folder.
+    _instance_lock: Option<std::fs::File>,
     pub config: AppConfig,
     pub orch: Arc<Orchestrator>,
     pub gateway: Arc<McpGateway>,
@@ -62,6 +69,23 @@ pub struct App {
 
 impl App {
     pub fn new(config: AppConfig) -> Result<Arc<Self>> {
+        let instance_lock = if config.in_memory {
+            None
+        } else {
+            std::fs::create_dir_all(&config.data_dir)?;
+            let file = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(config.data_dir.join("beseem.lock"))?;
+            match file.try_lock() {
+                Ok(()) => Some(file),
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    return Err(AlreadyRunning(config.data_dir.display().to_string()).into())
+                }
+                Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
+            }
+        };
         let db = Arc::new(if config.in_memory {
             Database::in_memory()?
         } else {
@@ -97,7 +121,7 @@ impl App {
         orch.on_signal(move |signal| match signal {
             Signal::InterruptRun(run_id) => interrupts.interrupt(&run_id),
         });
-        Ok(Arc::new(Self { config, orch, gateway, runtimes, accounts, executor, worker, base_url, tasks: Mutex::new(Vec::new()) }))
+        Ok(Arc::new(Self { _instance_lock: instance_lock, config, orch, gateway, runtimes, accounts, executor, worker, base_url, tasks: Mutex::new(Vec::new()) }))
     }
 
     pub fn set_base_url(&self, url: String) {
@@ -152,8 +176,14 @@ impl App {
     }
 
     pub async fn stop(&self) {
-        for task in self.tasks.lock().unwrap_or_else(|p| p.into_inner()).drain(..) {
+        let tasks: Vec<_> = self.tasks.lock().unwrap_or_else(|p| p.into_inner()).drain(..).collect();
+        for task in &tasks {
             task.abort();
+        }
+        // Wait until aborted tasks are dropped: they hold references to the app (and its
+        // instance lock) that must be gone once stop() returns.
+        for task in tasks {
+            let _ = task.await;
         }
         self.accounts.dispose();
         self.worker.stop().await;

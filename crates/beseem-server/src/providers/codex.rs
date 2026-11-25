@@ -3,7 +3,7 @@
 //! read-only without network, approvals are off, and Beseem's tools are reached over
 //! the MCP endpoint, pre-approved since they only touch the turn's view.
 
-use super::process::command;
+use super::process::spawn_group;
 use super::{friendly_error, ProviderAdapter, ProviderEvent, TurnInput};
 use crate::tools::MCP_SERVER_NAME;
 use beseem_core::rpc::ModelOption;
@@ -163,18 +163,18 @@ async fn run(input: &TurnInput, tx: &mpsc::Sender<ProviderEvent>) -> anyhow::Res
         env.insert(key, std::env::join_paths(parts)?.to_string_lossy().into_owned());
     }
 
-    let mut child = command(&input.executable.path, &turn_args(input), &env, Some(&input.working_directory)).spawn()?;
-    let mut stdin = child.stdin.take().expect("piped stdin");
+    let mut child = spawn_group(&input.executable.path, &turn_args(input), &env, Some(&input.working_directory))?;
+    let mut stdin = child.inner().stdin.take().expect("piped stdin");
     stdin.write_all(input.prompt.as_bytes()).await?;
     drop(stdin);
 
-    let mut stderr = child.stderr.take().expect("piped stderr");
+    let mut stderr = child.inner().stderr.take().expect("piped stderr");
     let stderr_task = tokio::spawn(async move {
         let mut buf = String::new();
         let _ = stderr.read_to_string(&mut buf).await;
         buf
     });
-    let mut lines = BufReader::new(child.stdout.take().expect("piped stdout")).lines();
+    let mut lines = BufReader::new(child.inner().stdout.take().expect("piped stdout")).lines();
     let mut finished = false;
     loop {
         tokio::select! {

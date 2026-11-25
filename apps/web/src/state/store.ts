@@ -24,6 +24,8 @@ export interface ViewData {
 
 export interface State {
   connected: boolean;
+  /** No session secret: Beseem must be opened from the app or the terminal link. */
+  missingToken: boolean;
   ready: boolean;
   workspaces: Record<string, Workspace>;
   views: Record<string, View>;
@@ -37,6 +39,7 @@ export interface State {
 
 const initial: State = {
   connected: false,
+  missingToken: false,
   ready: false,
   workspaces: {},
   views: {},
@@ -51,6 +54,29 @@ const byId = <T extends { id: string }>(list: T[]) => Object.fromEntries(list.ma
 
 type StoreChangeListener = (viewId: string, key: string) => void;
 
+const TOKEN_KEY = "beseem.token";
+
+/**
+ * The server requires the session secret it gave to whoever launched it (desktop
+ * window or the link printed in the terminal). It arrives as `?token=`, is kept for
+ * this tab, and removed from the address bar.
+ */
+function sessionToken(): string | null {
+  const url = new URL(location.href);
+  const fromUrl = url.searchParams.get("token");
+  try {
+    if (fromUrl) {
+      sessionStorage.setItem(TOKEN_KEY, fromUrl);
+      url.searchParams.delete("token");
+      history.replaceState(null, "", url.pathname + url.search + url.hash);
+      return fromUrl;
+    }
+    return sessionStorage.getItem(TOKEN_KEY);
+  } catch {
+    return fromUrl;
+  }
+}
+
 class AppStore {
   private state: State = initial;
   private readonly listeners = new Set<() => void>();
@@ -60,7 +86,9 @@ class AppStore {
 
   constructor() {
     const protocol = location.protocol === "https:" ? "wss:" : "ws:";
-    this.rpc = new RpcClient(`${protocol}//${location.host}/ws`, () => void this.resync());
+    const token = sessionToken();
+    this.rpc = new RpcClient(`${protocol}//${location.host}/ws?token=${encodeURIComponent(token ?? "")}`, () => void this.resync());
+    if (!token) this.state = { ...this.state, missingToken: true };
     this.rpc.onStatus((connected) => this.set({ connected }));
     this.rpc.onPush((push) => {
       if (push.kind === "event") this.apply(push.envelope.event);

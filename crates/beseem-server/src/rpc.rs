@@ -2,11 +2,11 @@
 //! Bound to localhost; sockets from other origins are refused.
 
 use crate::app::App;
-use crate::util::now_iso;
+use crate::util::{constant_time_eq, now_iso, random_token};
 use anyhow::{anyhow, bail, Result};
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Request, State};
+use axum::extract::{Query, Request, State};
 use axum::http::{header, HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -18,6 +18,8 @@ use futures::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::{broadcast, mpsc, Mutex};
 use tokio_util::sync::CancellationToken;
@@ -28,14 +30,26 @@ pub struct ServeOptions {
     pub port: u16,
     /// Built web app to serve.
     pub web_dir: Option<PathBuf>,
-    /// Extra origins allowed to open the socket (the Vite dev server, the desktop shell).
+    /// Extra origins allowed to open the socket (the Vite dev server).
     pub allowed_origins: Vec<String>,
+    /// Session secret required to open the socket; random when None.
+    pub token: Option<String>,
 }
 
 pub struct RunningServer {
     pub url: String,
+    /// Session secret: only whoever launched Beseem knows it (other users of the PC
+    /// can reach localhost too).
+    pub token: String,
     pub shutdown: CancellationToken,
     pub handle: tokio::task::JoinHandle<()>,
+}
+
+impl RunningServer {
+    /// Address to open in a browser or webview: carries the session secret.
+    pub fn app_url(&self) -> String {
+        format!("{}/?token={}", self.url, self.token)
+    }
 }
 
 #[derive(Clone)]
@@ -43,6 +57,7 @@ struct Ctx {
     app: Arc<App>,
     web_dir: Option<PathBuf>,
     origins: Arc<Vec<String>>,
+    token: Arc<String>,
 }
 
 pub async fn serve(app: Arc<App>, options: ServeOptions) -> Result<RunningServer> {
@@ -52,7 +67,8 @@ pub async fn serve(app: Arc<App>, options: ServeOptions) -> Result<RunningServer
     app.set_base_url(url.clone());
     let mut origins = vec![url.clone(), format!("http://localhost:{}", addr.port()), format!("http://127.0.0.1:{}", addr.port())];
     origins.extend(options.allowed_origins);
-    let ctx = Ctx { app, web_dir: options.web_dir, origins: Arc::new(origins) };
+    let token = options.token.unwrap_or_else(random_token);
+    let ctx = Ctx { app, web_dir: options.web_dir, origins: Arc::new(origins), token: Arc::new(token.clone()) };
     let router = Router::new()
         .route("/ws", get(ws_upgrade))
         .route("/mcp", post(mcp).get(|| async { StatusCode::METHOD_NOT_ALLOWED }))
@@ -67,7 +83,7 @@ pub async fn serve(app: Arc<App>, options: ServeOptions) -> Result<RunningServer
             tracing::error!(%error, "server stopped");
         }
     });
-    Ok(RunningServer { url, shutdown, handle })
+    Ok(RunningServer { url, token, shutdown, handle })
 }
 
 async fn mcp(State(ctx): State<Ctx>, headers: HeaderMap, body: Bytes) -> Response {
@@ -98,8 +114,17 @@ async fn static_files(State(ctx): State<Ctx>, uri: Uri) -> Response {
     }
 }
 
-async fn ws_upgrade(State(ctx): State<Ctx>, ws: WebSocketUpgrade, request: Request) -> Response {
-    // Non-browser clients send no Origin; browsers must come from an allowed origin.
+async fn ws_upgrade(
+    State(ctx): State<Ctx>,
+    Query(query): Query<HashMap<String, String>>,
+    ws: WebSocketUpgrade,
+    request: Request,
+) -> Response {
+    // The session secret is required; browsers must also come from an allowed origin.
+    let presented = query.get("token").map(String::as_str).unwrap_or_default();
+    if !constant_time_eq(presented, &ctx.token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
     if let Some(origin) = request.headers().get(header::ORIGIN).and_then(|o| o.to_str().ok()) {
         if !ctx.origins.iter().any(|o| o == origin) {
             return StatusCode::FORBIDDEN.into_response();
@@ -111,60 +136,83 @@ async fn ws_upgrade(State(ctx): State<Ctx>, ws: WebSocketUpgrade, request: Reque
 /// Per-connection state: the last sequence sent, guarded so that replays and live
 /// events are never sent out of order or twice.
 struct Conn {
-    out: mpsc::UnboundedSender<Message>,
+    /// Bounded: a stalled client (suspended tab) cannot grow memory without limit.
+    out: mpsc::Sender<Message>,
     cursor: Mutex<Option<u64>>,
+    /// Events were dropped because the queue was full: catch up from the database.
+    behind: AtomicBool,
+}
+
+const OUTGOING_CAPACITY: usize = 2048;
+
+fn push_message(push: &ServerPush) -> Message {
+    let mut value = serde_json::to_value(push).expect("pushes serialize");
+    value["type"] = json!("push");
+    Message::Text(value.to_string().into())
 }
 
 impl Conn {
-    fn send_value(&self, value: Value) {
-        let _ = self.out.send(Message::Text(value.to_string().into()));
+    /// Responses wait for room in the queue.
+    async fn reply(&self, value: Value) {
+        let _ = self.out.send(Message::Text(value.to_string().into())).await;
     }
 
-    fn push(&self, push: &ServerPush) {
-        let mut value = serde_json::to_value(push).expect("pushes serialize");
-        value["type"] = json!("push");
-        self.send_value(value);
+    /// Best-effort pushes (logins, downloads).
+    fn notify(&self, push: &ServerPush) {
+        let _ = self.out.try_send(push_message(push));
     }
 
-    /// Sends live events after the cursor; on lag, catches up from the database.
+    /// Sends one event if there is room; false when the queue is full.
+    fn try_event(&self, envelope: EventEnvelope) -> bool {
+        self.out.try_send(push_message(&ServerPush::Event { envelope })).is_ok()
+    }
+
+    /// Sends live events after the cursor; when behind, catches up from the database.
     async fn forward(&self, app: &App, envelope: Option<EventEnvelope>) {
-        let mut cursor = self.cursor.lock().await;
-        let Some(current) = *cursor else { return };
-        match envelope {
-            Some(envelope) if envelope.sequence > current => {
-                if envelope.sequence == current + 1 {
-                    *cursor = Some(envelope.sequence);
-                    self.push(&ServerPush::Event { envelope });
+        {
+            let mut cursor = self.cursor.lock().await;
+            let Some(current) = *cursor else { return };
+            match envelope {
+                Some(envelope) if !self.behind.load(Ordering::Relaxed) && envelope.sequence == current + 1 => {
+                    let sequence = envelope.sequence;
+                    if self.try_event(envelope) {
+                        *cursor = Some(sequence);
+                    } else {
+                        self.behind.store(true, Ordering::Relaxed);
+                    }
                     return;
                 }
-                drop(cursor);
-                self.catch_up(app).await;
-            }
-            Some(_) => {}
-            None => {
-                drop(cursor);
-                self.catch_up(app).await;
+                Some(envelope) if envelope.sequence <= current => return,
+                _ => {}
             }
         }
+        self.catch_up(app).await;
     }
 
     async fn catch_up(&self, app: &App) {
         let mut cursor = self.cursor.lock().await;
         let Some(mut current) = *cursor else { return };
+        self.behind.store(false, Ordering::Relaxed);
         loop {
             let batch = match app.orch.events_after(current, 1000) {
                 Ok(batch) => batch,
                 Err(error) => {
                     tracing::error!(%error, "replay failed");
-                    return;
+                    break;
                 }
             };
             if batch.is_empty() {
                 break;
             }
             for envelope in batch {
-                current = envelope.sequence;
-                self.push(&ServerPush::Event { envelope });
+                let sequence = envelope.sequence;
+                if !self.try_event(envelope) {
+                    // Still full: resume from here with the next event or tick.
+                    self.behind.store(true, Ordering::Relaxed);
+                    *cursor = Some(current);
+                    return;
+                }
+                current = sequence;
             }
         }
         *cursor = Some(current);
@@ -173,8 +221,8 @@ impl Conn {
 
 async fn connection(ctx: Ctx, socket: WebSocket) {
     let (mut sink, mut stream) = socket.split();
-    let (out, mut outgoing) = mpsc::unbounded_channel::<Message>();
-    let conn = Arc::new(Conn { out, cursor: Mutex::new(None) });
+    let (out, mut outgoing) = mpsc::channel::<Message>(OUTGOING_CAPACITY);
+    let conn = Arc::new(Conn { out, cursor: Mutex::new(None), behind: AtomicBool::new(false) });
     let writer = tokio::spawn(async move {
         while let Some(message) = outgoing.recv().await {
             if sink.send(message).await.is_err() {
@@ -190,6 +238,7 @@ async fn connection(ctx: Ctx, socket: WebSocket) {
     let pushes = {
         let (conn, app) = (conn.clone(), app.clone());
         tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_millis(500));
             loop {
                 tokio::select! {
                     event = events.recv() => match event {
@@ -197,8 +246,10 @@ async fn connection(ctx: Ctx, socket: WebSocket) {
                         Err(broadcast::error::RecvError::Lagged(_)) => conn.forward(&app, None).await,
                         Err(broadcast::error::RecvError::Closed) => break,
                     },
-                    Ok(state) = logins.recv() => conn.push(&ServerPush::Login { state }),
-                    Ok(progress) = runtimes.recv() => conn.push(&ServerPush::Runtime { progress }),
+                    Ok(state) = logins.recv() => conn.notify(&ServerPush::Login { state }),
+                    Ok(progress) = runtimes.recv() => conn.notify(&ServerPush::Runtime { progress }),
+                    // A client that fell behind catches up once its queue drains.
+                    _ = tick.tick() => if conn.behind.load(Ordering::Relaxed) { conn.catch_up(&app).await },
                 }
             }
         })
@@ -226,7 +277,7 @@ async fn connection(ctx: Ctx, socket: WebSocket) {
                     json!({ "type": "response", "id": id, "ok": false, "error": { "code": code, "message": message } })
                 }
             };
-            conn.send_value(reply);
+            conn.reply(reply).await;
         });
     }
     pushes.abort();
@@ -252,6 +303,15 @@ fn str_param<'a>(params: &'a Value, key: &str) -> Result<&'a str> {
         .ok_or_else(|| rpc_error("invalid_params", &format!("`{key}` manquant ou invalide")))
 }
 
+/// Ids end up in file paths: letters, digits, `-` and `_` only.
+fn id_param<'a>(params: &'a Value, key: &str) -> Result<&'a str> {
+    let value = str_param(params, key)?;
+    if !beseem_core::commands::is_valid_id(value) {
+        bail!(rpc_error("invalid_params", &format!("`{key}` invalide")));
+    }
+    Ok(value)
+}
+
 async fn handle(app: &Arc<App>, conn: &Conn, method: &str, params: Value) -> Result<Value> {
     Ok(match method {
         "shell.snapshot" => {
@@ -266,7 +326,7 @@ async fn handle(app: &Arc<App>, conn: &Conn, method: &str, params: Value) -> Res
             serde_json::to_value(snapshot)?
         }
         "view.snapshot" => {
-            let view_id = str_param(&params, "viewId")?;
+            let view_id = id_param(&params, "viewId")?;
             let sequence = app.orch.last_sequence();
             let snapshot = app.orch.read(|s| {
                 let view = s.view(view_id)?;
@@ -282,7 +342,7 @@ async fn handle(app: &Arc<App>, conn: &Conn, method: &str, params: Value) -> Res
             serde_json::to_value(snapshot.ok_or_else(|| rpc_error("not_found", "Vue introuvable."))?)?
         }
         "view.version" => {
-            let view_id = str_param(&params, "viewId")?;
+            let view_id = id_param(&params, "viewId")?;
             let number = params.get("version").and_then(Value::as_u64).ok_or_else(|| rpc_error("invalid_params", "`version` manquant"))?;
             let version = app.orch.read(|s| s.version(view_id, number as u32));
             serde_json::to_value(version.ok_or_else(|| rpc_error("not_found", "Version introuvable."))?)?
@@ -303,23 +363,23 @@ async fn handle(app: &Arc<App>, conn: &Conn, method: &str, params: Value) -> Res
             let provider: ProviderKind = serde_json::from_value(params.get("provider").cloned().unwrap_or(Value::Null))
                 .map_err(|_| rpc_error("invalid_params", "`provider` invalide"))?;
             let label = params.get("label").and_then(Value::as_str).unwrap_or_default();
-            serde_json::to_value(app.accounts.add(str_param(&params, "accountId")?, provider, label).await?)?
+            serde_json::to_value(app.accounts.add(id_param(&params, "accountId")?, provider, label).await?)?
         }
-        "accounts.refresh" => serde_json::to_value(app.accounts.refresh(str_param(&params, "accountId")?).await?)?,
-        "accounts.remove" => json!({ "removed": app.accounts.remove(str_param(&params, "accountId")?)? }),
-        "accounts.models" => serde_json::to_value(app.accounts.models(str_param(&params, "accountId")?)?)?,
-        "accounts.login.start" => serde_json::to_value(app.accounts.start_login(str_param(&params, "accountId")?).await?)?,
+        "accounts.refresh" => serde_json::to_value(app.accounts.refresh(id_param(&params, "accountId")?).await?)?,
+        "accounts.remove" => json!({ "removed": app.accounts.remove(id_param(&params, "accountId")?)? }),
+        "accounts.models" => serde_json::to_value(app.accounts.models(id_param(&params, "accountId")?)?)?,
+        "accounts.login.start" => serde_json::to_value(app.accounts.start_login(id_param(&params, "accountId")?).await?)?,
         "accounts.login.input" => {
             let text = params.get("text").and_then(Value::as_str).filter(|t| t.len() <= 2000).unwrap_or_default();
-            serde_json::to_value(app.accounts.login_input(str_param(&params, "loginId")?, text).await?)?
+            serde_json::to_value(app.accounts.login_input(id_param(&params, "loginId")?, text).await?)?
         }
-        "accounts.login.cancel" => serde_json::to_value(app.accounts.cancel_login(str_param(&params, "loginId")?)?)?,
+        "accounts.login.cancel" => serde_json::to_value(app.accounts.cancel_login(id_param(&params, "loginId")?)?)?,
         "store.list" => {
-            let view_id = str_param(&params, "viewId")?;
+            let view_id = id_param(&params, "viewId")?;
             serde_json::to_value(app.orch.read(|s| s.store_entries(view_id)))?
         }
         "store.set" => {
-            let view_id = str_param(&params, "viewId")?.to_string();
+            let view_id = id_param(&params, "viewId")?.to_string();
             let key = str_param(&params, "key")?.to_string();
             let value = params.get("value").cloned().unwrap_or(Value::Null);
             if value.to_string().len() > 1_000_000 {

@@ -19,7 +19,7 @@ Requirements: Rust (stable, MSVC toolchain on Windows), Node.js 24+ and pnpm 10 
 
 ```bash
 pnpm install
-pnpm dev                                  # Rust server (:4317) + web app on http://localhost:5173
+pnpm dev                                  # Rust server (:4317) + web app; opens with the printed link
 BESEEM_FAKE_PROVIDER=1 pnpm dev           # without any AI account (simulated answers)
 cargo run -p beseem-desktop               # desktop app (build the web app first: pnpm --filter @beseem/web build)
 ```
@@ -29,6 +29,9 @@ cargo run -p beseem-desktop               # desktop app (build the web app first
 | `BESEEM_HOME` | `%APPDATA%\Beseem`, `~/Library/Application Support/Beseem`, `~/.local/share/beseem` | data folder |
 | `BESEEM_PORT` | `4317` | headless server port (localhost only; the desktop app picks a free port) |
 | `BESEEM_FAKE_PROVIDER` | unset | `1` = simulated AI |
+| `BESEEM_TOKEN` | random per launch | session secret required by the socket (set by `pnpm dev`) |
+
+Security model: the server listens on localhost only, and the socket requires a per-launch session secret (other users and programs on the PC can reach localhost too). The desktop window receives it directly; the headless server prints a link carrying it. Each AI turn gets its own MCP token. One Beseem runs per data folder.
 
 ### How Beseem runs Claude Code and Codex
 
@@ -43,7 +46,7 @@ Nothing is installed globally. For each provider Beseem uses the CLI already on 
 ## Tests
 
 ```bash
-cargo test --workspace                                       # 79 tests, simulated AI
+cargo test --workspace                                       # 80 tests, simulated AI
 cargo run -p beseem-server --example smoke_real -- claude    # ONE small real turn with your logged-in account
 pnpm gen:types                                               # regenerate TypeScript types from Rust
 ```

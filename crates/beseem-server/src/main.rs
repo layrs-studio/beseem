@@ -30,11 +30,13 @@ async fn main() -> Result<()> {
             web_dir: Some(web_dir),
             // The Vite dev server is trusted only in dev mode.
             allowed_origins: if dev { vec!["http://localhost:5173".into(), "http://127.0.0.1:5173".into()] } else { vec![] },
+            token: std::env::var("BESEEM_TOKEN").ok().filter(|t| t.len() >= 16),
         },
     )
     .await?;
     app.start().await?;
-    tracing::info!(url = %server.url, data = %data_dir.display(), fake = config.fake_providers, "Beseem is running");
+    tracing::info!(data = %data_dir.display(), fake = config.fake_providers, "Beseem is running");
+    println!("\n  Open Beseem: {}\n", server.app_url());
 
     tokio::signal::ctrl_c().await?;
     server.shutdown.cancel();

@@ -190,7 +190,12 @@ impl<H: EffectHandler> EffectWorker<H> {
     }
 
     async fn execute(self: Arc<Self>, effect: EffectRow, token: CancellationToken) {
-        let result = self.handler.run(effect.clone(), token).await;
+        use futures::FutureExt;
+        // A panicking effect is cleaned up and retried like a failed one.
+        let result = match std::panic::AssertUnwindSafe(self.handler.run(effect.clone(), token)).catch_unwind().await {
+            Ok(result) => result,
+            Err(_) => Err(anyhow::anyhow!("the effect panicked")),
+        };
         let stopped = self.shutdown.is_cancelled();
         match result {
             Ok(()) => {

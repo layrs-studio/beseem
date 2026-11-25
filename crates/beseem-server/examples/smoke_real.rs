@@ -15,7 +15,7 @@ async fn main() -> anyhow::Result<()> {
     let only = std::env::args().nth(1);
     let dir = tempfile::tempdir()?;
     let app = App::new(AppConfig::new(dir.path().to_path_buf()))?;
-    let server = serve(app.clone(), ServeOptions { host: "127.0.0.1".into(), port: 0, web_dir: None, allowed_origins: vec![] }).await?;
+    let server = serve(app.clone(), ServeOptions { host: "127.0.0.1".into(), port: 0, web_dir: None, allowed_origins: vec![], token: None }).await?;
     app.start().await?;
 
     let accounts = app.accounts.detect().await?;

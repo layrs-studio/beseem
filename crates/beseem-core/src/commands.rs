@@ -174,10 +174,13 @@ impl CommandResult {
     }
 }
 
-const MAX_ID: usize = 200;
+/// Ids end up in file paths (view folders, account homes): letters, digits, `-` and `_` only.
+pub fn is_valid_id(value: &str) -> bool {
+    (1..=100).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
 
 fn id(value: &str, field: &str) -> Result<(), Rejection> {
-    if value.is_empty() || value.len() > MAX_ID {
+    if !is_valid_id(value) {
         return Err(Rejection::invalid(format!("{field}: identifiant invalide")));
     }
     Ok(())

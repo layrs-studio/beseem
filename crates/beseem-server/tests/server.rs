@@ -11,7 +11,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message;
 
 async fn start(h: &Harness) -> beseem_server::RunningServer {
-    serve(h.app.clone(), ServeOptions { host: "127.0.0.1".into(), port: 0, web_dir: None, allowed_origins: vec![] }).await.unwrap()
+    serve(h.app.clone(), ServeOptions { host: "127.0.0.1".into(), port: 0, web_dir: None, allowed_origins: vec![], token: None }).await.unwrap()
 }
 
 struct Client {
@@ -55,8 +55,12 @@ impl Client {
     }
 }
 
-async fn connect(url: &str, origin: Option<&str>) -> Result<Client, tokio_tungstenite::tungstenite::Error> {
-    let mut request = format!("{}/ws", url.replace("http", "ws")).into_client_request().unwrap();
+async fn connect(server: &beseem_server::RunningServer, origin: Option<&str>) -> Result<Client, tokio_tungstenite::tungstenite::Error> {
+    connect_with(&server.url, &server.token, origin).await
+}
+
+async fn connect_with(url: &str, token: &str, origin: Option<&str>) -> Result<Client, tokio_tungstenite::tungstenite::Error> {
+    let mut request = format!("{}/ws?token={token}", url.replace("http", "ws")).into_client_request().unwrap();
     if let Some(origin) = origin {
         request.headers_mut().insert("origin", origin.parse().unwrap());
     }
@@ -69,7 +73,7 @@ async fn the_socket_serves_snapshots_commands_and_ordered_events() {
     let h = harness().await;
     let server = start(&h).await;
     let (ws, _) = h.setup_workspace("Travail").await;
-    let mut client = connect(&server.url, None).await.unwrap();
+    let mut client = connect(&server, None).await.unwrap();
     let snapshot = client.call("shell.snapshot", json!({})).await;
     assert_eq!(snapshot["workspaces"].as_array().unwrap().len(), 1);
     client.call("events.subscribe", json!({ "afterSequence": snapshot["sequence"] })).await;
@@ -92,11 +96,14 @@ async fn the_socket_serves_snapshots_commands_and_ordered_events() {
 }
 
 #[tokio::test]
-async fn sockets_from_foreign_origins_are_refused() {
+async fn sockets_need_the_session_secret_and_an_allowed_origin() {
     let h = harness().await;
     let server = start(&h).await;
-    assert!(connect(&server.url, Some("https://evil.example")).await.is_err());
-    assert!(connect(&server.url, Some(&server.url)).await.is_ok());
+    assert!(connect(&server, Some("https://evil.example")).await.is_err());
+    assert!(connect(&server, Some(&server.url)).await.is_ok());
+    // Without the session secret, even a client with no Origin is refused.
+    assert!(connect_with(&server.url, "", None).await.is_err());
+    assert!(connect_with(&server.url, "wrong-token-wrong-token", None).await.is_err());
     server.shutdown.cancel();
     h.close().await;
 }

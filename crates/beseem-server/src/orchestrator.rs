@@ -135,7 +135,13 @@ impl Orchestrator {
     pub fn write<T>(&self, build: impl FnOnce(&Store) -> Result<(Option<Commit>, T)>) -> Result<T> {
         let mut conn = self.db.lock();
         let tx = conn.transaction()?;
-        let (commit, value) = build(&Store::new(&tx))?;
+        let reader = Store::new(&tx);
+        let (commit, value) = build(&reader)?;
+        // A decision taken on a failed read (busy or corrupt database) is not recorded:
+        // the caller gets an error and can retry with the same commandId.
+        if let Some(error) = reader.read_error() {
+            anyhow::bail!("database read failed: {error}");
+        }
         let Some(commit) = commit else {
             return Ok(value);
         };

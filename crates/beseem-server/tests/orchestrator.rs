@@ -191,15 +191,24 @@ async fn a_turn_running_when_the_process_died_is_settled_at_restart() {
         c.worker_poll = std::time::Duration::from_millis(20);
         c
     };
-    let first = beseem_server::App::new(config()).unwrap();
-    first.start().await.unwrap();
-    first.accounts.add("a1", ProviderKind::Claude, "Test").await.unwrap();
-    first.orch.dispatch(json!({ "type": "workspace.create", "commandId": "w", "workspaceId": "w1", "name": "Travail" }));
-    first.orch.dispatch(json!({ "type": "view.create", "commandId": "v", "viewId": "v1", "runId": "r1", "workspaceId": "w1", "need": "[slow]" }));
-    wait_for(|| first.orch.run("r1").is_some_and(|r| r.status == RunStatus::Running)).await;
-    first.orch.dispatch(json!({ "type": "view.sendMessage", "commandId": "m", "viewId": "v1", "runId": "r2", "text": "Ensuite" }));
+    {
+        let first = beseem_server::App::new(config()).unwrap();
+        first.start().await.unwrap();
+        first.accounts.add("a1", ProviderKind::Claude, "Test").await.unwrap();
+        first.orch.dispatch(json!({ "type": "workspace.create", "commandId": "w", "workspaceId": "w1", "name": "Travail" }));
+        first.orch.dispatch(json!({ "type": "view.create", "commandId": "v", "viewId": "v1", "runId": "r1", "workspaceId": "w1", "need": "Notes" }));
+        first.worker.drain(std::time::Duration::from_secs(10)).await.unwrap();
+        first.stop().await;
+        // Leave the database as a crash would: r1 running with its effect leased, r2 queued.
+        let run = first.orch.run("r1").unwrap();
+        first
+            .orch
+            .commit(|_| Ok(Some(beseem_server::orchestrator::Commit::events(vec![DomainEvent::RunUpserted { run: Run { status: RunStatus::Running, completed_at: None, ..run } }]))))
+            .unwrap();
+        first.orch.db().lock().execute("UPDATE outbox SET status = 'leased' WHERE dedupe_key = 'run.start:r1'", []).unwrap();
+        first.orch.dispatch(json!({ "type": "view.sendMessage", "commandId": "m", "viewId": "v1", "runId": "r2", "text": "Ensuite" }));
+    }
 
-    // A second process opens the same database while the first one "died" mid-turn.
     let second = beseem_server::App::new(config()).unwrap();
     second.start().await.unwrap();
     second.worker.drain(std::time::Duration::from_secs(10)).await.unwrap();
@@ -208,5 +217,15 @@ async fn a_turn_running_when_the_process_died_is_settled_at_restart() {
     assert_eq!(second.orch.run("r2").unwrap().status, RunStatus::Completed);
     assert_eq!(second.orch.view("v1").unwrap().status, ViewStatus::Idle);
     second.stop().await;
-    first.stop().await;
+}
+
+#[tokio::test]
+async fn only_one_beseem_runs_per_data_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = beseem_server::App::new(beseem_server::AppConfig::new(dir.path().to_path_buf())).unwrap();
+    let second = beseem_server::App::new(beseem_server::AppConfig::new(dir.path().to_path_buf()));
+    let error = second.err().expect("second instance refused");
+    assert!(error.downcast_ref::<beseem_server::app::AlreadyRunning>().is_some(), "{error}");
+    drop(first);
+    assert!(beseem_server::App::new(beseem_server::AppConfig::new(dir.path().to_path_buf())).is_ok());
 }

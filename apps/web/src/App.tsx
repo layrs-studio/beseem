@@ -20,6 +20,7 @@ function readSavedWorkspace(): string | null {
 
 export function App() {
   const ready = useStore((s) => s.ready);
+  const missingToken = useStore((s) => s.missingToken);
   const workspaces = useStore((s) => s.workspaces);
   const views = useStore((s) => s.views);
   const route = useRoute();
@@ -50,6 +51,14 @@ export function App() {
   useEffect(() => {
     if (ready && workspace && route.name === "home") navigate({ name: "new" });
   }, [ready, workspace, route.name]);
+
+  if (missingToken && !ready) {
+    return (
+      <div className="center fill">
+        <span className="muted">Ouvrez Beseem depuis l'application, ou avec le lien affiché par le serveur.</span>
+      </div>
+    );
+  }
 
   if (!ready) {
     return (

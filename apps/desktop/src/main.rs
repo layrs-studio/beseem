@@ -25,7 +25,7 @@ async fn start_backend(web_dir: Option<PathBuf>) -> anyhow::Result<Backend> {
     let mut config = AppConfig::new(default_data_dir());
     config.fake_providers = std::env::var("BESEEM_FAKE_PROVIDER").is_ok_and(|v| v == "1");
     let app = App::new(config)?;
-    let server = serve(app.clone(), ServeOptions { host: "127.0.0.1".into(), port: 0, web_dir, allowed_origins: vec![] }).await?;
+    let server = serve(app.clone(), ServeOptions { host: "127.0.0.1".into(), port: 0, web_dir, allowed_origins: vec![], token: None }).await?;
     app.start().await?;
     Ok(Backend { app, server })
 }
@@ -38,10 +38,17 @@ fn main() {
     let backend: Arc<Mutex<Option<Backend>>> = Arc::new(Mutex::new(None));
     let slot = backend.clone();
     let app = tauri::Builder::default()
+        // Launching Beseem again brings the open window to the front.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }))
         .setup(move |app| {
             let started = tauri::async_runtime::block_on(start_backend(web_dir(app.handle())))?;
-            let url: url::Url = started.server.url.parse()?;
-            tracing::info!(%url, "Beseem server started");
+            tracing::info!(url = %started.server.url, "Beseem server started");
+            let url: url::Url = started.server.app_url().parse()?;
             *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(started);
             WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
                 .title("Beseem")

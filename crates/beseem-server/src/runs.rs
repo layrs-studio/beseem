@@ -220,7 +220,10 @@ impl RunExecutor {
         let account_id = input.account.id.clone();
         let provider = input.account.provider;
         input.cancel = cancel.clone();
-        let mut events = self.adapters[&provider].run_turn(input);
+        let Some(adapter) = self.adapters.get(&provider) else {
+            return Some(format!("{} n'est pas disponible.", provider.display_name()));
+        };
+        let mut events = adapter.run_turn(input);
         let mut texts: HashMap<String, (String, bool)> = HashMap::new();
         let mut failed: Option<String> = None;
         let mut completed = false;
@@ -315,7 +318,18 @@ impl RunExecutor {
             Err(error) => return Some(Outcome { status: RunStatus::Failed, error: Some(format!("{error:#}")) }),
         }
 
-        let executable = match self.accounts.executable(account.provider).await {
+        // Preparing the CLI may download it: Stop must still work meanwhile.
+        let executable = tokio::select! {
+            result = self.accounts.executable(account.provider) => result,
+            _ = live_cancel.cancelled() => {
+                let interrupted = self.live().get(&run.id).is_some_and(|l| l.interrupted);
+                return Some(Outcome {
+                    status: RunStatus::Interrupted,
+                    error: (!interrupted).then(|| "Interrompu par l'arrêt de Beseem.".to_string()),
+                });
+            }
+        };
+        let executable = match executable {
             Ok(exe) => exe,
             Err(error) => {
                 return Some(Outcome {
@@ -371,6 +385,17 @@ impl RunExecutor {
     }
 }
 
+struct LiveGuard<'a> {
+    executor: &'a RunExecutor,
+    run_id: String,
+}
+
+impl Drop for LiveGuard<'_> {
+    fn drop(&mut self) {
+        self.executor.live().remove(&self.run_id);
+    }
+}
+
 struct Revoke {
     gateway: Arc<McpGateway>,
     token: String,
@@ -394,6 +419,8 @@ impl EffectHandler for RunExecutor {
         // Registered before the run is marked running, so an interrupt always finds it.
         let live_cancel = cancel.child_token();
         self.live().insert(run_id.clone(), LiveRun { cancel: live_cancel.clone(), interrupted: false });
+        // Even if the turn panics, the run leaves `live`, so reconcile() can settle it.
+        let _live = LiveGuard { executor: self, run_id: run_id.clone() };
         let outcome = self.execute(run, live_cancel).await;
         if let Some(outcome) = outcome {
             // If settling fails, reconcile() or a Stop settles it later.
@@ -401,8 +428,8 @@ impl EffectHandler for RunExecutor {
                 tracing::error!(%error, run_id, "could not settle run");
             }
         }
-        // Removed only after settling, so a Stop arriving meanwhile cannot overwrite it.
-        self.live().remove(&run_id);
+        // `_live` drops here, after settling, so a Stop arriving meanwhile cannot
+        // overwrite the outcome.
         Ok(())
     }
 

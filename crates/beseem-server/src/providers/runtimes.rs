@@ -161,7 +161,13 @@ impl RuntimeManager {
             probe: None,
             data_dir,
             registry: registry.unwrap_or_else(|| "https://registry.npmjs.org".into()).trim_end_matches('/').to_string(),
-            http: reqwest::Client::builder().user_agent(concat!("beseem/", env!("CARGO_PKG_VERSION"))).build().expect("http client"),
+            // A stalled connection must fail, not hang every turn waiting for the CLI.
+            http: reqwest::Client::builder()
+                .user_agent(concat!("beseem/", env!("CARGO_PKG_VERSION")))
+                .connect_timeout(std::time::Duration::from_secs(15))
+                .read_timeout(std::time::Duration::from_secs(60))
+                .build()
+                .expect("http client"),
             specs,
             locks,
             progress: broadcast::channel(64).0,

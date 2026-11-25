@@ -8,6 +8,8 @@ use serde::de::DeserializeOwned;
 /// Projections seen through one connection (or transaction).
 pub struct Store<'c> {
     conn: &'c Connection,
+    /// First read error, if any: a write built on a failed read must not commit.
+    error: std::cell::RefCell<Option<String>>,
 }
 
 fn decode<T: DeserializeOwned>(data: String) -> Option<T> {
@@ -22,7 +24,17 @@ fn decode<T: DeserializeOwned>(data: String) -> Option<T> {
 
 impl<'c> Store<'c> {
     pub fn new(conn: &'c Connection) -> Self {
-        Self { conn }
+        Self { conn, error: std::cell::RefCell::new(None) }
+    }
+
+    fn failed(&self, error: &dyn std::fmt::Display, what: &str) {
+        tracing::error!(%error, what, "read failed");
+        self.error.borrow_mut().get_or_insert_with(|| error.to_string());
+    }
+
+    /// The first read error since this store was created.
+    pub fn read_error(&self) -> Option<String> {
+        self.error.borrow().clone()
     }
 
     pub fn conn(&self) -> &Connection {
@@ -34,7 +46,7 @@ impl<'c> Store<'c> {
         match row {
             Ok(data) => data.and_then(decode),
             Err(error) => {
-                tracing::error!(%error, sql, "read failed");
+                self.failed(&error, sql);
                 None
             }
         }
@@ -49,7 +61,7 @@ impl<'c> Store<'c> {
         match result {
             Ok(rows) => rows.into_iter().filter_map(decode).collect(),
             Err(error) => {
-                tracing::error!(%error, sql, "read failed");
+                self.failed(&error, sql);
                 Vec::new()
             }
         }
@@ -256,7 +268,7 @@ impl ReadModel for Store<'_> {
             )
             .optional()
             .unwrap_or_else(|error| {
-                tracing::error!(%error, "version read failed");
+                self.failed(&error, "view_versions");
                 None
             })
     }

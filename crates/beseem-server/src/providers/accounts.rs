@@ -3,7 +3,7 @@
 
 use super::env::provider_env;
 use super::executables::{find_system, ExecutableSource, ResolvedExecutable};
-use super::process::{command, run_capture};
+use super::process::{run_capture, spawn_group};
 use super::runtimes::RuntimeManager;
 use super::Adapters;
 use crate::orchestrator::{Commit, Orchestrator};
@@ -33,7 +33,8 @@ pub struct AccountService {
     adapters: Adapters,
     runtimes: Arc<RuntimeManager>,
     fake: bool,
-    executables: tokio::sync::Mutex<HashMap<ProviderKind, ResolvedExecutable>>,
+    /// One slot per provider: preparing Codex never blocks Claude.
+    executables: HashMap<ProviderKind, tokio::sync::Mutex<Option<ResolvedExecutable>>>,
     logins: Mutex<HashMap<String, Arc<LoginHandle>>>,
     login_events: broadcast::Sender<LoginState>,
 }
@@ -46,7 +47,7 @@ impl AccountService {
             adapters,
             runtimes,
             fake,
-            executables: Default::default(),
+            executables: ProviderKind::ALL.into_iter().map(|p| (p, tokio::sync::Mutex::new(None))).collect(),
             logins: Default::default(),
             login_events: broadcast::channel(64).0,
         }
@@ -62,11 +63,9 @@ impl AccountService {
         if self.fake {
             return Ok(ResolvedExecutable { path: "fake".into(), version: "demo".into(), source: ExecutableSource::Managed, path_dirs: vec![] });
         }
-        let mut cache = self.executables.lock().await;
-        if let Some(exe) = cache.get(&provider) {
-            if exe.path.exists() {
-                return Ok(exe.clone());
-            }
+        let mut slot = self.executables[&provider].lock().await;
+        if let Some(exe) = slot.as_ref().filter(|e| e.path.exists()) {
+            return Ok(exe.clone());
         }
         let resolved = match find_system(provider, &self.runtimes.spec(provider).min_cli_version).await {
             Some(system) => system,
@@ -75,13 +74,15 @@ impl AccountService {
                 None => self.runtimes.ensure(provider).await?.executable(),
             },
         };
-        cache.insert(provider, resolved.clone());
+        *slot = Some(resolved.clone());
         Ok(resolved)
     }
 
     /// Forget resolved CLIs (after an update).
     pub async fn invalidate_executables(&self) {
-        self.executables.lock().await.clear();
+        for slot in self.executables.values() {
+            *slot.lock().await = None;
+        }
     }
 
     pub fn env(&self, account: &Account) -> HashMap<String, String> {
@@ -293,7 +294,7 @@ impl AccountService {
             ProviderKind::Claude => vec!["auth".into(), "login".into(), "--claudeai".into()],
             ProviderKind::Codex => vec!["login".into()],
         };
-        let mut child = command(&exe.path, &args, &self.env(&account), None).spawn()?;
+        let mut child = spawn_group(&exe.path, &args, &self.env(&account), None)?;
         let handle = Arc::new(LoginHandle {
             state: Mutex::new(LoginState {
                 login_id: uuid::Uuid::new_v4().to_string(),
@@ -304,7 +305,7 @@ impl AccountService {
                 output: Vec::new(),
                 message: None,
             }),
-            stdin: tokio::sync::Mutex::new(child.stdin.take()),
+            stdin: tokio::sync::Mutex::new(child.inner().stdin.take()),
             cancel: CancellationToken::new(),
         });
         let login_id = handle.state.lock().unwrap_or_else(|p| p.into_inner()).login_id.clone();
@@ -313,7 +314,7 @@ impl AccountService {
         let url_re = regex::Regex::new(r#"https?://[^\s"'<>]+"#).expect("valid regex");
         let code_re = regex::Regex::new(r"(?i)(paste|enter|coller|saisir).{0,40}code|code.{0,20}(here|ici)").expect("valid regex");
         let ansi_re = regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]").expect("valid regex");
-        for reader in [child.stdout.take().map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Send + Unpin>), child.stderr.take().map(|s| Box::new(s) as _)]
+        for reader in [child.inner().stdout.take().map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Send + Unpin>), child.inner().stderr.take().map(|s| Box::new(s) as _)]
             .into_iter()
             .flatten()
         {

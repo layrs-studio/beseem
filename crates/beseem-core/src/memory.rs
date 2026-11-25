@@ -263,6 +263,10 @@ mod tests {
         assert_eq!(too_long.normalize().unwrap_err().code, "invalid_command");
         let empty = Command::WorkspaceCreate(WorkspaceCreate { command_id: "c".into(), workspace_id: "w".into(), name: "   ".into() });
         assert!(empty.normalize().is_err());
+        for bad in [r"..\..\Documents", r"C:\x", "a/b", "", "é"] {
+            let cmd = Command::WorkspaceCreate(WorkspaceCreate { command_id: "c".into(), workspace_id: bad.into(), name: "x".into() });
+            assert!(cmd.normalize().is_err(), "{bad}");
+        }
     }
 
     #[test]

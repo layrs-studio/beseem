@@ -3,7 +3,7 @@
 //! own system prompt; Beseem's instructions are appended. Built-in tools (files,
 //! shell, web) are disabled; Beseem's tools are reached over the MCP endpoint.
 
-use super::process::command;
+use super::process::spawn_group;
 use super::{friendly_error, ProviderAdapter, ProviderEvent, TurnInput};
 use crate::tools::{definitions, MCP_SERVER_NAME};
 use beseem_core::rpc::ModelOption;
@@ -203,19 +203,19 @@ async fn run(input: &TurnInput, tx: &mpsc::Sender<ProviderEvent>) -> anyhow::Res
     let _cleanup = scopeguard(vec![mcp_path.clone(), instructions_path.clone()]);
 
     let args = turn_args(input, &mcp_path.to_string_lossy(), &instructions_path.to_string_lossy());
-    let mut child = command(&input.executable.path, &args, &input.env, Some(dir)).spawn()?;
-    let mut stdin = child.stdin.take().expect("piped stdin");
+    let mut child = spawn_group(&input.executable.path, &args, &input.env, Some(dir))?;
+    let mut stdin = child.inner().stdin.take().expect("piped stdin");
     let message = json!({ "type": "user", "message": { "role": "user", "content": input.prompt } });
     stdin.write_all(format!("{message}\n").as_bytes()).await?;
     drop(stdin); // one turn: Claude Code exits after its result
 
-    let mut stderr = child.stderr.take().expect("piped stderr");
+    let mut stderr = child.inner().stderr.take().expect("piped stderr");
     let stderr_task = tokio::spawn(async move {
         let mut buf = String::new();
         let _ = stderr.read_to_string(&mut buf).await;
         buf
     });
-    let mut lines = BufReader::new(child.stdout.take().expect("piped stdout")).lines();
+    let mut lines = BufReader::new(child.inner().stdout.take().expect("piped stdout")).lines();
     let mut parser = StreamParser::default();
     loop {
         tokio::select! {

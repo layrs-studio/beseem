@@ -12,11 +12,18 @@ const STRIPPED_EXACT: &[&str] = &["CLAUDECODE", "ELECTRON_RUN_AS_NODE", "CLAUDE_
 const KEPT: &[&str] = &["CLAUDE_CODE_GIT_BASH_PATH"];
 
 pub fn provider_env(account: &Account, base: impl IntoIterator<Item = (String, String)>) -> HashMap<String, String> {
+    // A system account is the user's own login, wherever they configured it to live.
+    let own_home = match (account.home_path.is_none(), account.provider) {
+        (true, ProviderKind::Claude) => Some("CLAUDE_CONFIG_DIR"),
+        (true, ProviderKind::Codex) => Some("CODEX_HOME"),
+        _ => None,
+    };
     let mut env: HashMap<String, String> = base
         .into_iter()
         .filter(|(key, _)| {
             let upper = key.to_uppercase();
             KEPT.contains(&upper.as_str())
+                || own_home == Some(upper.as_str())
                 || !(STRIPPED_EXACT.contains(&upper.as_str()) || STRIPPED_PREFIXES.iter().any(|p| upper.starts_with(p)))
         })
         .collect();
