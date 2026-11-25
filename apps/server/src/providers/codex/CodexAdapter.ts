@@ -50,6 +50,9 @@ export class CodexAdapter implements ProviderAdapter {
             url: input.mcp.url,
             http_headers: { Authorization: `Bearer ${input.mcp.token}` },
             tool_timeout_sec: 120,
+            // Approvals are off for the turn, so unapproved MCP calls would be denied.
+            // Beseem's tools only touch this view (and are scoped by the token): pre-approve them.
+            default_tools_approval_mode: "approve",
           },
         },
       },
@@ -118,7 +121,9 @@ function mapItem(item: ThreadItem, done: boolean): ProviderEvent | null {
         ...(item.error ? { detail: item.error.message } : {}),
       };
     case "error":
-      return { type: "tool", key: item.id, name: "error", status: "failed", detail: item.message };
+      // Non-fatal notices (a fatal error ends the turn with turn.failed): log, don't show.
+      if (done) console.warn(`[codex] ${item.message}`);
+      return null;
     default:
       return null;
   }
