@@ -375,7 +375,7 @@ impl RuntimeManager {
             .flatten()
             .filter_map(|e| Some((parse_release(&e.file_name().to_string_lossy())?, e.path())))
             .collect();
-        releases.sort_by(|a, b| b.0.cmp(&a.0));
+        releases.sort_by_key(|r| std::cmp::Reverse(r.0));
         let keep = parse_release(keep);
         let previous = releases.iter().map(|r| r.0).find(|v| Some(*v) != keep);
         for (version, path) in releases {

@@ -118,7 +118,13 @@ export function LoginFlow({ account, onDone }: { account: Account; onDone: () =>
           {state.url && state.status === "running" && (
             <p className="small">
               La page ne s'est pas ouverte ?{" "}
-              <a href={state.url} target="_blank" rel="noreferrer">
+              <a
+                href={state.url}
+                onClick={(e) => {
+                  e.preventDefault();
+                  void store.rpc.call("system.openExternal", { url: state.url! }).catch(() => window.open(state.url!, "_blank"));
+                }}
+              >
                 Ouvrir la page de connexion
               </a>
             </p>

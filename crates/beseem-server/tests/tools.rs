@@ -38,7 +38,9 @@ impl ProviderAdapter for Scripted {
     }
 }
 
-fn scripted(calls: Vec<(&'static str, Value)>) -> (Adapters, Arc<Mutex<Vec<String>>>, Arc<Mutex<Option<Arc<beseem_server::tools::ViewToolkit>>>>) {
+type Captured = Arc<Mutex<Option<Arc<beseem_server::tools::ViewToolkit>>>>;
+
+fn scripted(calls: Vec<(&'static str, Value)>) -> (Adapters, Arc<Mutex<Vec<String>>>, Captured) {
     let results = Arc::new(Mutex::new(Vec::new()));
     let captured = Arc::new(Mutex::new(None));
     let adapter: Arc<dyn ProviderAdapter> = Arc::new(Scripted { calls, results: results.clone(), captured: captured.clone() });

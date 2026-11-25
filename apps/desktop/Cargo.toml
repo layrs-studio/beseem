@@ -1,0 +1,18 @@
+[package]
+name = "beseem-desktop"
+description = "Beseem desktop app: a native window over the embedded Beseem server."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+beseem-server.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tauri = { version = "2", features = [] }
+url = "2"

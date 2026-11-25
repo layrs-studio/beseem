@@ -30,6 +30,8 @@ export interface RpcMethods {
   "accounts.login.cancel": { params: { loginId: string }; result: LoginState };
   "store.list": { params: { viewId: string }; result: StoreEntry[] };
   "store.set": { params: { viewId: string; key: string; value: unknown }; result: StoreEntry };
+  /** Opens an https link in the system browser (works in the desktop window too). */
+  "system.openExternal": { params: { url: string }; result: { opened: boolean } };
 }
 export type RpcMethod = keyof RpcMethods;
 

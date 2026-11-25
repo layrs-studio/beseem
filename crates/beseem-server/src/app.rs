@@ -120,7 +120,7 @@ impl App {
                 // Runs that nothing will ever move again (e.g. a failed settle) are settled.
                 let worker = app.worker.clone();
                 app.executor.reconcile(|key| worker.status_of(key));
-                if ticks % 60 == 0 {
+                if ticks.is_multiple_of(60) {
                     // The event log is a replay buffer: keep a week of it.
                     let _ = app.orch.prune_events(chrono::Duration::days(7), 1000);
                     app.update_runtimes().await;

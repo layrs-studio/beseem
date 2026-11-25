@@ -343,6 +343,16 @@ async fn handle(app: &Arc<App>, conn: &Conn, method: &str, params: Value) -> Res
             })?;
             serde_json::to_value(StoreEntry { key, value, updated_at: at })?
         }
+        "system.openExternal" => {
+            // Sign-in pages and help links only: https, no credentials in the URL.
+            let raw = params.get("url").and_then(Value::as_str).unwrap_or_default();
+            let url = reqwest::Url::parse(raw).map_err(|_| rpc_error("invalid_params", "URL invalide"))?;
+            if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+                bail!(rpc_error("invalid_params", "Seuls les liens https peuvent être ouverts."));
+            }
+            opener::open_browser(url.as_str()).map_err(|e| anyhow!("Impossible d'ouvrir le navigateur : {e}"))?;
+            json!({ "opened": true })
+        }
         other => bail!(rpc_error("unknown_method", &format!("Unknown method {other}"))),
     })
 }
