@@ -4,6 +4,7 @@ import type {
   CommandResult,
   DomainEvent,
   Item,
+  SiteLogin,
   LoginState,
   MemoryEdge,
   MemoryNode,
@@ -44,6 +45,8 @@ export interface State {
   runs: Record<string, Run>;
   viewData: Record<string, ViewData>;
   logins: Record<string, LoginState>;
+  /** Logins to websites (records only: their secrets never leave the server). */
+  siteLogins: Record<string, SiteLogin>;
   /** Provider CLIs being downloaded or updated. */
   runtimes: Partial<Record<RuntimeProgress["provider"], RuntimeProgress>>;
   memory: Record<string, MemoryData>;
@@ -59,6 +62,7 @@ const initial: State = {
   runs: {},
   viewData: {},
   logins: {},
+  siteLogins: {},
   runtimes: {},
   memory: {},
 };
@@ -136,6 +140,7 @@ class AppStore {
       workspaces: byId(snapshot.workspaces),
       views: byId(snapshot.views),
       accounts: byId(snapshot.accounts),
+      siteLogins: byId(snapshot.logins),
       runs,
     });
     await this.rpc.call("events.subscribe", { afterSequence: snapshot.sequence });
@@ -256,6 +261,14 @@ class AppStore {
       case "memory.edge.upserted":
         this.patchMemory(event.edge.workspaceId, (d) => ({ ...d, edges: { ...d.edges, [event.edge.id]: event.edge } }));
         return;
+      case "login.upserted":
+        this.set({ siteLogins: { ...s.siteLogins, [event.login.id]: event.login } });
+        return;
+      case "login.removed": {
+        const { [event.loginId]: _gone, ...siteLogins } = s.siteLogins;
+        this.set({ siteLogins });
+        return;
+      }
       case "memory.edge.removed":
         this.patchMemory(event.workspaceId, (d) => {
           const { [event.edgeId]: _gone, ...edges } = d.edges;

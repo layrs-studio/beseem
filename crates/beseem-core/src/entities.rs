@@ -341,6 +341,8 @@ pub enum ItemKind {
     ToolCall,
     ViewChange,
     Error,
+    /// The AI asks the user to connect to a website (`message` carries the login's id).
+    LoginRequest,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]

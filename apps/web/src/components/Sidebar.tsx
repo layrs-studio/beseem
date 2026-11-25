@@ -75,6 +75,10 @@ export function Sidebar({
   const views = useStore((s) => s.views);
   const accounts = useStore((s) => s.accounts);
   const connected = useStore((s) => s.connected);
+  const siteLogins = useStore((s) => s.siteLogins);
+  const waitingLogins = Object.values(siteLogins).filter(
+    (l) => l.workspaceIds.includes(workspace.id) && (l.status === "requested" || l.status === "needs_attention"),
+  ).length;
   const [dialog, setDialog] = useState<"new" | "rename" | null>(null);
 
   const activeWorkspaces = useMemo(
@@ -169,6 +173,11 @@ export function Sidebar({
         <button className={`side-item ${route.name === "catalog" ? "active" : ""}`} onClick={() => navigate({ name: "catalog" })}>
           <Icon name="book" size={17} />
           <span className="side-label">{t("sidebar.catalog")}</span>
+        </button>
+        <button className={`side-item ${route.name === "logins" ? "active" : ""}`} onClick={() => navigate({ name: "logins" })}>
+          <Icon name="lock" size={17} />
+          <span className="side-label">{t("sidebar.logins")}</span>
+          {waitingLogins > 0 && <span className="side-hint">{tn("sidebar.loginsWaiting", waitingLogins)}</span>}
         </button>
         <button className={`side-item ${route.name === "memory" ? "active" : ""}`} onClick={() => navigate({ name: "memory" })}>
           <Icon name="memory" size={17} />

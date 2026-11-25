@@ -120,3 +120,84 @@ async fn the_ai_defines_tasks_and_keeps_a_model_the_user_chose() {
     assert_eq!(task.definition.model, TaskModel::Custom { selection: ModelSelection { account_id: account, model: "sonnet".into() } });
     h.close().await;
 }
+
+#[tokio::test]
+async fn the_ai_asks_for_a_login_and_never_sees_its_secrets() {
+    let (adapters, results, _) = scripted(vec![
+        ("login_request", json!({ "site": "https://www.Portail.exemple.fr/login", "label": "Portail fournisseurs", "reason": "Lire vos factures." })),
+        ("login_request", json!({ "site": "pas un site", "label": "x", "reason": "x" })),
+        ("login_list", json!({})),
+    ]);
+    let h = harness_with(Some(adapters)).await;
+    let (ws, _) = h.setup_workspace("Travail").await;
+    h.create_view(&ws, "v1", "r1", "Factures");
+    h.drain().await;
+    let first = results.lock().unwrap().clone();
+    assert!(first[0].starts_with("OK A card now asks"), "{}", first[0]);
+    assert!(first[1].starts_with("ERR"), "{}", first[1]);
+    let listed: Value = serde_json::from_str(first[2].trim_start_matches("OK ")).unwrap();
+    assert_eq!(listed[0]["site"], "portail.exemple.fr");
+    assert_eq!(listed[0]["status"], "requested");
+    let login_id = listed[0]["id"].as_str().unwrap().to_string();
+    let card = h.items("v1").into_iter().find(|i| i.kind == ItemKind::LoginRequest).expect("a card in the conversation");
+    assert_eq!(card.message.unwrap().params["loginId"], login_id);
+
+    // The user fills the card.
+    let saved = h
+        .app
+        .logins
+        .save(beseem_server::logins::LoginInput {
+            login_id: Some(login_id.clone()),
+            label: "Portail fournisseurs".into(),
+            domain: "portail.exemple.fr".into(),
+            workspace_ids: vec![ws.clone()],
+            username: Some("alex.secret-user@corp.example".into()),
+            password: Some("Tr0ub4dor&3-very-secret".into()),
+            totp: Some("otpauth://totp/P:moi?secret=JBSWY3DPEHPK3PXP".into()),
+        })
+        .unwrap();
+    assert_eq!(saved.status, SiteLoginStatus::Ready);
+    assert_eq!((saved.secrets.username, saved.secrets.password, saved.secrets.totp), (true, true, true));
+    assert_eq!(saved.reason, "Lire vos factures.");
+
+    // Nothing secret in the event log, the records, the timeline or what the AI reads.
+    let events = serde_json::to_string(&h.app.orch.events_after(0, 100_000).unwrap()).unwrap();
+    let records = serde_json::to_string(&h.app.orch.read(|s| (s.logins(), s.items("v1", 500)))).unwrap();
+    for secret in ["Tr0ub4dor", "alex.secret-user", "JBSWY3DPEHPK3PXP"] {
+        assert!(!events.contains(secret) && !records.contains(secret), "{secret} leaked");
+    }
+
+    // Next turn: the site is connected, no new card.
+    h.send("v1", "r2", "Et maintenant ?");
+    h.drain().await;
+    let second = results.lock().unwrap().clone();
+    assert!(second[3].starts_with("OK Already connected"), "{}", second[3]);
+    assert_eq!(h.items("v1").iter().filter(|i| i.kind == ItemKind::LoginRequest).count(), 1);
+
+    assert!(h.app.logins.decline(&login_id).is_err(), "only a request can be declined");
+    h.app.logins.remove(&login_id).unwrap();
+    assert!(!h.app.logins.vault().unwrap().secrets(&login_id).password);
+    assert!(h.app.orch.read(|s| s.login(&login_id)).is_none());
+    h.close().await;
+}
+
+#[tokio::test]
+async fn a_login_needs_a_password_and_a_known_workspace() {
+    let h = harness().await;
+    let (ws, _) = h.setup_workspace("Travail").await;
+    let input = |password: Option<&str>, workspace: &str| beseem_server::logins::LoginInput {
+        label: "Intranet".into(),
+        domain: "intranet.exemple.fr".into(),
+        workspace_ids: vec![workspace.into()],
+        password: password.map(str::to_string),
+        ..Default::default()
+    };
+    assert_eq!(h.app.logins.save(input(None, &ws)).unwrap_err().to_string(), "password_required");
+    assert_eq!(h.app.logins.save(input(Some("pw"), "ws-unknown")).unwrap_err().to_string(), "invalid_workspace");
+    let login = h.app.logins.save(input(Some("pw"), &ws)).unwrap();
+    // Changing the label keeps the password.
+    let renamed = h.app.logins.save(beseem_server::logins::LoginInput { login_id: Some(login.id.clone()), label: "Intranet RH".into(), ..input(None, &ws) }).unwrap();
+    assert!(renamed.secrets.password);
+    assert_eq!(renamed.label, "Intranet RH");
+    h.close().await;
+}

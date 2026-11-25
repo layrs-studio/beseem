@@ -291,6 +291,18 @@ struct RpcError {
     message: String,
 }
 
+/// Errors of the login service are codes (`invalid_domain`…), translated by the app.
+fn login_error(error: &anyhow::Error) -> anyhow::Error {
+    let code = error.to_string();
+    let known = ["invalid_domain", "not_found", "invalid_workspace", "no_workspace", "invalid_totp", "too_long", "password_required", "not_requested"];
+    if known.contains(&code.as_str()) {
+        rpc_error(&format!("login_{code}"), &code)
+    } else {
+        tracing::error!(error = %error, "login operation failed");
+        rpc_error("login_failed", "The login could not be saved.")
+    }
+}
+
 fn rpc_error(code: &str, message: &str) -> anyhow::Error {
     RpcError { code: code.into(), message: message.into() }.into()
 }
@@ -324,6 +336,7 @@ async fn handle(app: &Arc<App>, conn: &Conn, method: &str, params: Value) -> Res
                 workspaces: s.workspaces(),
                 views: s.views(),
                 accounts: s.accounts(),
+                logins: s.logins(),
                 active_runs: s.active_runs(),
             });
             serde_json::to_value(snapshot)?
@@ -438,6 +451,22 @@ async fn handle(app: &Arc<App>, conn: &Conn, method: &str, params: Value) -> Res
         "memory.snapshot" => {
             let workspace_id = id_param(&params, "workspaceId")?;
             app.orch.read(|s| crate::memory::snapshot(s, workspace_id))
+        }
+        // Secrets arrive here from Beseem's own forms and go straight to the vault: they
+        // are never logged, never put in an event, and never sent back.
+        "logins.save" => {
+            let input: crate::logins::LoginInput =
+                serde_json::from_value(params).map_err(|_| rpc_error("invalid_params", "Invalid login."))?;
+            let login = app.logins.save(input).map_err(|e| login_error(&e))?;
+            serde_json::to_value(login)?
+        }
+        "logins.decline" => {
+            let login = app.logins.decline(id_param(&params, "loginId")?).map_err(|e| login_error(&e))?;
+            serde_json::to_value(login)?
+        }
+        "logins.remove" => {
+            app.logins.remove(id_param(&params, "loginId")?).map_err(|e| login_error(&e))?;
+            json!({ "removed": true })
         }
         "memory.ingest" => {
             let workspace_id = id_param(&params, "workspaceId")?;

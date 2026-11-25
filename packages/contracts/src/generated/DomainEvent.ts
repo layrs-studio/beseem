@@ -4,8 +4,9 @@ import type { Item } from "./Item";
 import type { MemoryEdge } from "./MemoryEdge";
 import type { MemoryNode } from "./MemoryNode";
 import type { Run } from "./Run";
+import type { SiteLogin } from "./SiteLogin";
 import type { View } from "./View";
 import type { ViewVersionInfo } from "./ViewVersionInfo";
 import type { Workspace } from "./Workspace";
 
-export type DomainEvent = { "type": "workspace.upserted", workspace: Workspace, } | { "type": "account.upserted", account: Account, } | { "type": "account.removed", accountId: string, } | { "type": "view.upserted", view: View, } | { "type": "view.version.added", version: ViewVersionInfo, } | { "type": "run.upserted", run: Run, } | { "type": "item.upserted", item: Item, } | { "type": "view.store.changed", viewId: string, key: string, } | { "type": "memory.node.upserted", node: MemoryNode, } | { "type": "memory.node.removed", workspaceId: string, nodeId: string, } | { "type": "memory.edge.upserted", edge: MemoryEdge, } | { "type": "memory.edge.removed", workspaceId: string, edgeId: string, };
+export type DomainEvent = { "type": "workspace.upserted", workspace: Workspace, } | { "type": "account.upserted", account: Account, } | { "type": "account.removed", accountId: string, } | { "type": "view.upserted", view: View, } | { "type": "view.version.added", version: ViewVersionInfo, } | { "type": "run.upserted", run: Run, } | { "type": "item.upserted", item: Item, } | { "type": "view.store.changed", viewId: string, key: string, } | { "type": "memory.node.upserted", node: MemoryNode, } | { "type": "memory.node.removed", workspaceId: string, nodeId: string, } | { "type": "memory.edge.upserted", edge: MemoryEdge, } | { "type": "memory.edge.removed", workspaceId: string, edgeId: string, } | { "type": "login.upserted", login: SiteLogin, } | { "type": "login.removed", loginId: string, };

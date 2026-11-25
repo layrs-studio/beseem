@@ -4,6 +4,7 @@ import { dateTimeFormat, isKey, t, tm } from "../i18n/index.ts";
 import { newId, run, store, useStore, type ViewData } from "../state/store.ts";
 import { Canvas } from "./Canvas.tsx";
 import { Avatar, Icon } from "./icons.tsx";
+import { LoginRequestCard } from "./LoginsPage.tsx";
 import { ModelPicker } from "./ModelPicker.tsx";
 import { ViewSettings } from "./ViewSettings.tsx";
 import { Button, Dialog, ErrorNote, IconButton, Spinner, Thinking, errorMessage } from "./ui.tsx";
@@ -206,6 +207,8 @@ function TimelineItem({ item, pending }: { item: Item; pending?: Pending[string]
       );
     case "error":
       return <div className="msg msg-error">{item.message ? tm(item.message) : item.text}</div>;
+    case "login_request":
+      return <LoginRequestCard loginId={item.message?.params.loginId ?? ""} />;
   }
 }
 

@@ -67,6 +67,16 @@ impl<'c> Store<'c> {
         }
     }
 
+    pub fn logins(&self) -> Vec<SiteLogin> {
+        let mut list: Vec<SiteLogin> = self.many("SELECT data FROM logins", []);
+        list.sort_by_key(|l| l.label.to_lowercase());
+        list
+    }
+
+    pub fn login(&self, id: &str) -> Option<SiteLogin> {
+        self.one("SELECT data FROM logins WHERE id = ?1", id)
+    }
+
     pub fn workspaces(&self) -> Vec<Workspace> {
         let mut list: Vec<Workspace> = self.many("SELECT data FROM workspaces", []);
         list.sort_by(|a, b| a.created_at.cmp(&b.created_at));
@@ -171,6 +181,15 @@ impl<'c> Store<'c> {
             }
             DomainEvent::AccountRemoved { account_id } => {
                 self.conn.execute("DELETE FROM accounts WHERE id = ?1", [account_id])?;
+            }
+            DomainEvent::LoginUpserted { login } => {
+                self.conn.execute(
+                    "INSERT INTO logins (id, data) VALUES (?1, ?2) ON CONFLICT(id) DO UPDATE SET data = excluded.data",
+                    params![login.id, json(login)],
+                )?;
+            }
+            DomainEvent::LoginRemoved { login_id } => {
+                self.conn.execute("DELETE FROM logins WHERE id = ?1", [login_id])?;
             }
             DomainEvent::ViewUpserted { view } => {
                 self.conn.execute(

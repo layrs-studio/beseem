@@ -1,6 +1,6 @@
 //! Deterministic provider for tests and for running Beseem without an AI account
 //! (BESEEM_FAKE_PROVIDER=1). Prompt keywords drive it: "[slow]" waits until
-//! interrupted, "[listening]" waits until a message sent meanwhile steers it (or until
+//! interrupted, "[login]" asks for a website login, "[listening]" waits until a message sent meanwhile steers it (or until
 //! interrupted), "[fail]" fails; otherwise it writes a small canvas echoing the prompt.
 
 use super::{ProviderAdapter, ProviderEvent, TurnInput};
@@ -84,6 +84,12 @@ impl ProviderAdapter for FakeAdapter {
 
 ").next().unwrap_or(&input.prompt).to_string();
             let tool = |key: &str, name: &str, status| ProviderEvent::Tool { key: key.into(), name: name.into(), status };
+            if message.contains("[login]") {
+                let _ = tx.send(tool("c0", "login_request", ToolCallStatus::Running)).await;
+                let args = json!({ "site": "https://portail.exemple.fr/connexion", "label": "Portail fournisseurs", "reason": "Pour lire vos factures chaque matin." });
+                input.toolkit.call("login_request", args).await;
+                let _ = tx.send(tool("c0", "login_request", ToolCallStatus::Completed)).await;
+            }
             let _ = tx.send(tool("c1", "store_set", ToolCallStatus::Running)).await;
             input.toolkit.call("store_set", json!({ "key": "last_message", "value": message })).await;
             let _ = tx.send(tool("c1", "store_set", ToolCallStatus::Completed)).await;

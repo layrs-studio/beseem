@@ -6,6 +6,7 @@ pub mod actions;
 pub mod app;
 pub mod catalog;
 pub mod db;
+pub mod logins;
 pub mod mcp;
 pub mod memory;
 pub mod orchestrator;
@@ -16,6 +17,7 @@ pub mod runs;
 pub mod store;
 pub mod tools;
 pub mod util;
+pub mod vault;
 pub mod worker;
 
 pub use app::{App, AppConfig};

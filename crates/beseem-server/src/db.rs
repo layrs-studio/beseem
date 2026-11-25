@@ -136,6 +136,13 @@ const MIGRATIONS: &[(u32, &str, &str)] = &[
     CREATE INDEX memory_ingests_by_workspace ON memory_ingests(workspace_id, created_at);
     "#,
     ),
+    (
+        4,
+        "logins",
+        r#"
+    CREATE TABLE logins (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+    "#,
+    ),
 ];
 
 /// One connection behind a mutex: every state change is a short synchronous

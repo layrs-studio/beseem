@@ -6,6 +6,7 @@ import type {
   Command,
   CommandResult,
   IngestRequest,
+  SiteLogin,
   LoginState,
   MemoryEdge,
   MemoryNode,
@@ -56,6 +57,21 @@ export interface RpcMethods {
   "catalog.list": { params: Record<string, never>; result: CatalogEntry[] };
   "memory.snapshot": { params: { workspaceId: string }; result: MemorySnapshot };
   /** Hands content to the workspace's memory: summarized and filed in the background. */
+  /** Secrets go straight to the server's vault. Omitted: kept; "": removed. */
+  "logins.save": {
+    params: {
+      loginId: string | null;
+      label: string;
+      domain: string;
+      workspaceIds: string[];
+      username: string | null;
+      password: string | null;
+      totp: string | null;
+    };
+    result: SiteLogin;
+  };
+  "logins.decline": { params: { loginId: string }; result: SiteLogin };
+  "logins.remove": { params: { loginId: string }; result: { removed: boolean } };
   "memory.ingest": { params: { workspaceId: string; request: IngestRequest }; result: { ingestId: string } };
   /** Opens an https link in the system browser (works in the desktop window too). */
   "system.openExternal": { params: { url: string }; result: { opened: boolean } };

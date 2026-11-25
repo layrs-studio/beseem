@@ -16,6 +16,8 @@ pub struct ShellSnapshot {
     pub workspaces: Vec<Workspace>,
     pub views: Vec<View>,
     pub accounts: Vec<Account>,
+    /// Logins to websites (records only: secrets never leave the server).
+    pub logins: Vec<crate::logins::SiteLogin>,
     /// Runs that are queued or running.
     pub active_runs: Vec<Run>,
 }

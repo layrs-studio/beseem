@@ -217,6 +217,24 @@ fn builder_definitions() -> Vec<ToolDef> {
             }),
         },
         ToolDef {
+            name: "login_list",
+            description: "List the website logins this workspace has (portals, intranets, suppliers' sites): their id, name, site and status. Only these records: never any username, password or code.",
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        ToolDef {
+            name: "login_request",
+            description: "Ask the user to connect to a website the view needs. Beseem shows the user a secure card in this conversation; what they type there goes to Beseem's vault and you never see it. Never ask for a username, password or code in the chat. A site already connected in this workspace is returned without asking again.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "site": { "type": "string", "description": "The site's address, e.g. https://portail.exemple.fr" },
+                    "label": { "type": "string", "description": "A short name the user recognizes, e.g. Portail fournisseurs." },
+                    "reason": { "type": "string", "description": "What it will be used for, in one short sentence in the user's language." },
+                },
+                "required": ["site", "label", "reason"],
+            }),
+        },
+        ToolDef {
             name: "memory_note",
             description: "Remember a lasting fact about how the user works, said by the user in this conversation: a preference, a rule, a recurring date, a format they want. Not for content of documents or emails. Tell the user in one short sentence what you remembered.",
             input_schema: json!({ "type": "object", "properties": { "text": { "type": "string", "description": "One short sentence, in the user's language." } }, "required": ["text"] }),
@@ -366,6 +384,26 @@ impl ViewToolkit {
             return Ok(out);
         }
         match name {
+            "login_list" => {
+                let workspace = self.workspace_id()?;
+                let logins: Vec<Value> = self
+                    .orch
+                    .read(|s| s.logins())
+                    .into_iter()
+                    .filter(|l| l.workspace_ids.contains(&workspace))
+                    .map(|l| json!({ "id": l.id, "label": l.label, "site": l.domain, "status": l.status }))
+                    .collect();
+                Ok(serde_json::to_string_pretty(&logins)?)
+            }
+            "login_request" => {
+                let service = crate::logins::LoginService::new_view(self.orch.clone());
+                let login = service.request(&self.run_id, &str_arg("site")?, &str_arg("label")?, &str_arg("reason")?)?;
+                Ok(match login.status {
+                    SiteLoginStatus::Ready => format!("Already connected: login {} for {}.", login.id, login.domain),
+                    SiteLoginStatus::NeedsAttention => format!("Login {} for {} exists but needs the user's attention (expired or refused by the site); they can update it in Connections.", login.id, login.domain),
+                    _ => format!("A card now asks the user to connect to {} (login {}). Do not ask for the password in the chat; continue with what you can do meanwhile.", login.domain, login.id),
+                })
+            }
             "memory_note" => {
                 let workspace = self.workspace_id()?;
                 let id = crate::memory::note_fact(&self.orch, &workspace, &str_arg("text")?, MemoryAuthor::Ai)?;

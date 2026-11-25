@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 
-export type Route = { name: "new" } | { name: "view"; viewId: string } | { name: "memory" } | { name: "catalog" } | { name: "home" };
+export type Route = { name: "new" } | { name: "view"; viewId: string } | { name: "memory" } | { name: "catalog" } | { name: "logins" } | { name: "home" };
 
 function parse(hash: string): Route {
   const view = /^#\/v\/([^/]+)$/.exec(hash);
@@ -8,6 +8,7 @@ function parse(hash: string): Route {
   if (hash === "#/new") return { name: "new" };
   if (hash === "#/memory") return { name: "memory" };
   if (hash === "#/catalog") return { name: "catalog" };
+  if (hash === "#/logins") return { name: "logins" };
   return { name: "home" };
 }
 
@@ -28,7 +29,9 @@ export function navigate(route: Route): void {
           ? "#/memory"
           : route.name === "catalog"
             ? "#/catalog"
-            : "";
+            : route.name === "logins"
+              ? "#/logins"
+              : "";
 }
 
 export function useRoute(): Route {
