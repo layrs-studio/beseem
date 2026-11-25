@@ -166,6 +166,10 @@ export function Sidebar({
       )}
 
       <div className="side-footer">
+        <button className={`side-item ${route.name === "catalog" ? "active" : ""}`} onClick={() => navigate({ name: "catalog" })}>
+          <Icon name="book" size={17} />
+          <span className="side-label">{t("sidebar.catalog")}</span>
+        </button>
         <button className={`side-item ${route.name === "memory" ? "active" : ""}`} onClick={() => navigate({ name: "memory" })}>
           <Icon name="memory" size={17} />
           <span className="side-label">{t("sidebar.memory")}</span>

@@ -2,6 +2,7 @@
 import type {
   Account,
   CallReply,
+  CatalogEntry,
   Command,
   CommandResult,
   IngestRequest,
@@ -14,6 +15,7 @@ import type {
   ShellSnapshot,
   StoreEntry,
   ViewSnapshot,
+  ViewExport,
   ViewVersion,
 } from "./generated/index";
 
@@ -48,6 +50,10 @@ export interface RpcMethods {
     params: { callerViewId: string; viewId: string; actionId: string; input?: unknown };
     result: CallReply;
   };
+  /** A view as a file (its data included if asked). */
+  "view.export": { params: { viewId: string; withData: boolean }; result: ViewExport };
+  /** The presets shipped with Beseem. */
+  "catalog.list": { params: Record<string, never>; result: CatalogEntry[] };
   "memory.snapshot": { params: { workspaceId: string }; result: MemorySnapshot };
   /** Hands content to the workspace's memory: summarized and filed in the background. */
   "memory.ingest": { params: { workspaceId: string; request: IngestRequest }; result: { ingestId: string } };

@@ -212,7 +212,7 @@ function LexiconTab({ workspace, data }: { workspace: Workspace; data: MemoryDat
       <p className="muted small">{t("memory.lexiconHelp")}</p>
       <div className="row">
         <input className="input grow" placeholder={t("memory.search")} value={filter} onChange={(e) => setFilter(e.target.value)} />
-        <Button onClick={() => setEditing("__new")}>{t("memory.addEntity")}</Button>
+        <Button icon="plus" onClick={() => setEditing("__new")}>{t("memory.addEntity")}</Button>
       </div>
       {editing === "__new" && <EntityForm initial={blank} onCancel={() => setEditing(null)} onSave={(d) => save(newId("mem"), d)} />}
       {entities.length === 0 && <p className="empty">{t("memory.lexiconEmpty")}</p>}

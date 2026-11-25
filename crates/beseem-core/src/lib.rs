@@ -1,6 +1,7 @@
 //! Beseem's domain: entities, commands, events, RPC payloads and the pure decision
 //! step. No I/O: the server crate persists, runs effects and talks to providers.
 
+pub mod catalog;
 pub mod commands;
 pub mod decide;
 pub mod entities;
@@ -11,6 +12,7 @@ pub mod message;
 pub mod rpc;
 pub mod tasks;
 
+pub use catalog::*;
 pub use commands::{Command, CommandResult};
 pub use decide::{decide, Decision, EffectKind, EffectRequest, ReadModel, Signal, Write};
 pub use entities::*;

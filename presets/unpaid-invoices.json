@@ -1,0 +1,210 @@
+{
+  "format": "beseem.view",
+  "version": 1,
+  "exportedAt": "2026-11-25T22:07:00.987Z",
+  "view": {
+    "title": "Factures impayées et relances",
+    "need": "Suivre les factures clients impayées et les relances à faire, avec l'ancienneté de chaque retard, la date de la dernière relance et le montant total en attente.",
+    "layout": {
+      "promptDock": "bottom"
+    },
+    "html": "<!DOCTYPE html>\n<html lang=\"fr\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<style>\n.row-late td{vertical-align:middle}\n.client b{display:block}\n.client span{font-size:12px;color:var(--bs-muted)}\n.toolbar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:20px 0 12px}\n.toolbar .bs-input{max-width:260px}\n.detail{background:var(--bs-surface-2);padding:14px 18px}\n.detail ul{margin:6px 0 12px;padding-left:18px;color:var(--bs-text-2);font-size:14px}\n.detail .bs-row{gap:8px;flex-wrap:wrap}\n.acts{display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap}\ntr.clk{cursor:pointer}\n.form{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;align-items:end}\n.hide{display:none}\n</style></head><body>\n<div class=\"bs-page\">\n<div class=\"bs-header\">\n <div><div class=\"bs-eyebrow\">Comptabilité clients</div>\n <h1 class=\"bs-title\">Factures <span class=\"bs-mark\">impayées</span></h1>\n <p class=\"bs-subtitle\">Ancienneté des retards, dernière relance et montant en attente. Données de démonstration, à remplacer par les vôtres.</p></div>\n <div class=\"bs-spacer\"></div>\n <button class=\"bs-btn bs-btn-primary\" data-act=\"toggleAdd\">Ajouter une facture</button>\n</div>\n\n<div id=\"addbox\" class=\"bs-card hide bs-settle\" style=\"margin-bottom:16px\">\n <form id=\"addform\" class=\"form\">\n  <label class=\"bs-label\">Client<input class=\"bs-input\" name=\"client\" required></label>\n  <label class=\"bs-label\">N° de facture<input class=\"bs-input\" name=\"num\" required></label>\n  <label class=\"bs-label\">Montant TTC (€)<input class=\"bs-input\" name=\"amount\" type=\"number\" step=\"0.01\" min=\"0\" required></label>\n  <label class=\"bs-label\">Échéance<input class=\"bs-input\" name=\"due\" type=\"date\" required></label>\n  <label class=\"bs-label\">Contact<input class=\"bs-input\" name=\"contact\"></label>\n  <button class=\"bs-btn bs-btn-primary\" type=\"submit\">Enregistrer</button>\n </form>\n</div>\n\n<div id=\"stats\" class=\"bs-grid bs-stagger\"></div>\n\n<div class=\"toolbar\">\n <div class=\"bs-tabs\" id=\"tabs\"></div>\n <div class=\"bs-spacer\"></div>\n <input class=\"bs-input\" id=\"q\" placeholder=\"Rechercher un client ou un numéro\">\n <select class=\"bs-select\" id=\"sort\" style=\"max-width:200px\">\n  <option value=\"late\">Plus en retard d'abord</option>\n  <option value=\"amount\">Montant décroissant</option>\n  <option value=\"client\">Client (A-Z)</option>\n  <option value=\"last\">Relance la plus ancienne</option>\n </select>\n</div>\n<div class=\"bs-table-wrap\"><table class=\"bs-table\"><thead><tr>\n <th>Client</th><th>Facture</th><th>Échéance</th><th>Retard</th><th>Dernière relance</th><th class=\"num\">Montant</th><th></th></tr></thead>\n <tbody id=\"body\"></tbody></table></div>\n<div id=\"foot\" style=\"margin-top:12px;color:var(--bs-muted);font-size:13px\"></div>\n</div>\n\n<script>\nconst DAY=86400000;\nconst now=new Date();const TODAY=new Date(now.getFullYear(),now.getMonth(),now.getDate());\nconst pd=s=>{const[a,b,c]=s.split('-').map(Number);return new Date(a,b-1,c)};\nconst iso=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');\nconst fd=s=>s?pd(s).toLocaleDateString('fr-FR'):'—';\nconst eur=n=>n.toLocaleString('fr-FR',{style:'currency',currency:'EUR'});\nconst esc=s=>String(s??'').replace(/[&<>\"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[c]));\nconst late=i=>Math.floor((TODAY-pd(i.due))/DAY);\nconst lastR=i=>i.relances.length?i.relances.map(r=>r.d).sort().slice(-1)[0]:null;\nconst sinceR=i=>{const l=lastR(i);return l?Math.floor((TODAY-pd(l))/DAY):null};\nconst needs=i=>!i.paid&&late(i)>0&&(sinceR(i)===null||sinceR(i)>=10);\nlet S={inv:[],filter:'open',q:'',sort:'late',open:null};\nconst FILTERS=[['open','En attente'],['todo','À relancer'],['over60','Plus de 60 jours'],['notdue','Non échues'],['paid','Réglées']];\nconst save=()=>beseem.store.set('invoices',S.inv);\n\nfunction bucket(d){if(d<=0)return['Non échue','info'];if(d<=30)return[d+' j','honey'];if(d<=60)return[d+' j','clay'];return[d+' j','danger']}\n\nfunction render(){\n const open=S.inv.filter(i=>!i.paid);\n const total=open.reduce((s,i)=>s+i.amount,0);\n const overdue=open.filter(i=>late(i)>0);\n const od=overdue.reduce((s,i)=>s+i.amount,0);\n const todo=open.filter(needs);\n const avg=overdue.length?Math.round(overdue.reduce((s,i)=>s+late(i),0)/overdue.length):0;\n document.getElementById('stats').innerHTML=\n `<div class=\"bs-stat clay\"><div class=\"bs-stat-label\">Total en attente</div><div class=\"bs-stat-value\">${eur(total)}</div><div class=\"bs-stat-trend\">${open.length} factures ouvertes</div></div>\n  <div class=\"bs-stat rose\"><div class=\"bs-stat-label\">Dont en retard</div><div class=\"bs-stat-value\">${eur(od)}</div><div class=\"bs-stat-trend down\">${overdue.length} factures, retard moyen ${avg} j</div></div>\n  <div class=\"bs-stat honey\"><div class=\"bs-stat-label\">Relances à faire</div><div class=\"bs-stat-value\">${todo.length}</div><div class=\"bs-stat-trend\">${eur(todo.reduce((s,i)=>s+i.amount,0))} concernés</div></div>\n  <div class=\"bs-stat sage\"><div class=\"bs-stat-label\">Réglées</div><div class=\"bs-stat-value\">${S.inv.filter(i=>i.paid).length}</div><div class=\"bs-stat-trend up\">${eur(S.inv.filter(i=>i.paid).reduce((s,i)=>s+i.amount,0))} encaissés</div></div>`;\n document.getElementById('tabs').innerHTML=FILTERS.map(([k,l])=>`<button class=\"bs-tab ${S.filter===k?'active':''}\" data-act=\"filter\" data-k=\"${k}\">${l}</button>`).join('');\n let l=S.inv.filter(i=>{\n  if(S.filter==='open')return !i.paid;\n  if(S.filter==='todo')return needs(i);\n  if(S.filter==='over60')return !i.paid&&late(i)>60;\n  if(S.filter==='notdue')return !i.paid&&late(i)<=0;\n  return !!i.paid});\n const q=S.q.toLowerCase();\n if(q)l=l.filter(i=>(i.client+' '+i.num+' '+(i.contact||'')).toLowerCase().includes(q));\n const so={late:(a,b)=>late(b)-late(a),amount:(a,b)=>b.amount-a.amount,client:(a,b)=>a.client.localeCompare(b.client,'fr'),last:(a,b)=>(lastR(a)||'0').localeCompare(lastR(b)||'0')};\n l.sort(so[S.sort]);\n const body=document.getElementById('body');\n if(!l.length){body.innerHTML=`<tr><td colspan=\"7\"><div class=\"bs-empty\"><strong>Aucune facture ici</strong>Changez de filtre ou ajoutez une facture.</div></td></tr>`}\n else body.innerHTML=l.map(i=>{\n  const d=late(i),[bl,bc]=bucket(d),lr=lastR(i),sr=sinceR(i);\n  const row=`<tr class=\"clk\" data-act=\"expand\" data-id=\"${i.id}\">\n   <td class=\"client\"><b>${esc(i.client)}</b><span>${esc(i.contact||'')}</span></td>\n   <td>${esc(i.num)}</td><td>${fd(i.due)}</td>\n   <td>${i.paid?'<span class=\"bs-badge success\">Réglée</span>':`<span class=\"bs-badge ${bc}\">${bl}</span>`}</td>\n   <td>${lr?fd(lr)+`<div style=\"font-size:12px;color:var(--bs-muted)\">il y a ${sr} j · ${i.relances.length} relance${i.relances.length>1?'s':''}</div>`:'<span style=\"color:var(--bs-muted)\">Aucune</span>'}</td>\n   <td class=\"num\">${eur(i.amount)}</td>\n   <td><div class=\"acts\">${i.paid?'':(needs(i)?`<button class=\"bs-btn bs-btn-sm bs-btn-primary\" data-act=\"quick\" data-id=\"${i.id}\">Relance faite</button>`:'')}</div></td></tr>`;\n  let det='';\n  if(S.open===i.id){\n   det=`<tr><td colspan=\"7\" class=\"detail bs-settle\"><b>Historique des relances</b>\n   <ul>${i.relances.length?i.relances.slice().sort((a,b)=>a.d.localeCompare(b.d)).map(r=>`<li>${fd(r.d)} · ${esc(r.c)}</li>`).join(''):'<li>Aucune relance enregistrée</li>'}</ul>\n   <div class=\"bs-row\">${i.paid?`<span>Réglée le ${fd(i.paid)}</span><button class=\"bs-btn bs-btn-sm bs-btn-soft\" data-act=\"unpay\" data-id=\"${i.id}\">Remettre en attente</button>`:\n   `<input class=\"bs-input\" type=\"date\" id=\"rd\" value=\"${iso(TODAY)}\" style=\"max-width:160px\">\n    <select class=\"bs-select\" id=\"rc\" style=\"max-width:150px\"><option>E-mail</option><option>Téléphone</option><option>Courrier</option></select>\n    <button class=\"bs-btn bs-btn-sm bs-btn-primary\" data-act=\"addR\" data-id=\"${i.id}\">Enregistrer la relance</button>\n    <button class=\"bs-btn bs-btn-sm bs-btn-soft\" data-act=\"pay\" data-id=\"${i.id}\">Marquer réglée</button>`}\n    <div class=\"bs-spacer\"></div>\n    <button class=\"bs-btn bs-btn-sm bs-btn-danger\" data-act=\"del\" data-id=\"${i.id}\">Supprimer</button></div></td></tr>`}\n  return row+det}).join('');\n const sum=l.reduce((s,i)=>s+i.amount,0);\n document.getElementById('foot').textContent=`${l.length} facture${l.length>1?'s':''} affichée${l.length>1?'s':''} · ${eur(sum)}`;\n}\ndocument.addEventListener('click',e=>{\n const t=e.target.closest('[data-act]');if(!t)return;\n const a=t.dataset.act,id=t.dataset.id,i=S.inv.find(x=>x.id===id);\n if(a==='toggleAdd'){document.getElementById('addbox').classList.toggle('hide');return}\n if(a==='filter'){S.filter=t.dataset.k;S.open=null}\n else if(a==='expand'){if(e.target.closest('button'))return;S.open=S.open===id?null:id}\n else if(a==='quick'){i.relances.push({d:iso(TODAY),c:'E-mail'});save()}\n else if(a==='addR'){const d=document.getElementById('rd').value||iso(TODAY);i.relances.push({d,c:document.getElementById('rc').value});save()}\n else if(a==='pay'){i.paid=iso(TODAY);S.open=null;save()}\n else if(a==='unpay'){i.paid=null;save()}\n else if(a==='del'){if(!confirm('Supprimer la facture '+i.num+' de '+i.client+' ?'))return;S.inv=S.inv.filter(x=>x.id!==id);S.open=null;save()}\n render();\n});\ndocument.getElementById('q').addEventListener('input',e=>{S.q=e.target.value;render()});\ndocument.getElementById('sort').addEventListener('change',e=>{S.sort=e.target.value;render()});\ndocument.getElementById('addform').addEventListener('submit',e=>{\n e.preventDefault();const f=new FormData(e.target);\n S.inv.push({id:'i'+Date.now(),num:f.get('num'),client:f.get('client'),contact:f.get('contact')||'',amount:parseFloat(f.get('amount')),due:f.get('due'),paid:null,relances:[]});\n save();e.target.reset();document.getElementById('addbox').classList.add('hide');S.filter='open';render();\n});\nbeseem.store.onChange(async k=>{if(k==='invoices'){S.inv=(await beseem.store.get('invoices'))||[];render()}});\n(async()=>{S.inv=(await beseem.store.get('invoices'))||[];render()})();\n</script>\n</body></html>",
+    "tasks": [],
+    "actions": []
+  },
+  "store": [
+    {
+      "key": "invoices",
+      "value": [
+        {
+          "amount": 1240,
+          "client": "Boulangerie Lemaire",
+          "contact": "Mme Lemaire",
+          "due": "2026-08-30",
+          "id": "i1",
+          "num": "F-2026-0412",
+          "paid": null,
+          "relances": [
+            {
+              "c": "E-mail",
+              "d": "2026-09-15"
+            },
+            {
+              "c": "Téléphone",
+              "d": "2026-10-12"
+            },
+            {
+              "c": "Courrier",
+              "d": "2026-11-05"
+            }
+          ]
+        },
+        {
+          "amount": 3780,
+          "client": "Cabinet Roussel & Associés",
+          "contact": "M. Roussel",
+          "due": "2026-09-20",
+          "id": "i2",
+          "num": "F-2026-0431",
+          "paid": null,
+          "relances": [
+            {
+              "c": "E-mail",
+              "d": "2026-10-05"
+            },
+            {
+              "c": "Téléphone",
+              "d": "2026-11-20"
+            }
+          ]
+        },
+        {
+          "amount": 865.5,
+          "client": "Garage Delmas",
+          "contact": "Comptabilité",
+          "due": "2026-10-15",
+          "id": "i3",
+          "num": "F-2026-0455",
+          "paid": null,
+          "relances": [
+            {
+              "c": "E-mail",
+              "d": "2026-11-03"
+            }
+          ]
+        },
+        {
+          "amount": 2150,
+          "client": "Studio Ormeau",
+          "contact": "Julie Ormeau",
+          "due": "2026-10-28",
+          "id": "i4",
+          "num": "F-2026-0468",
+          "paid": null,
+          "relances": []
+        },
+        {
+          "amount": 6420,
+          "client": "Mairie de Saint-Aubin",
+          "contact": "Service finances",
+          "due": "2026-11-10",
+          "id": "i5",
+          "num": "F-2026-0472",
+          "paid": null,
+          "relances": []
+        },
+        {
+          "amount": 4905.6,
+          "client": "Transports Vidal",
+          "contact": "M. Vidal",
+          "due": "2026-11-18",
+          "id": "i6",
+          "num": "F-2026-0479",
+          "paid": null,
+          "relances": []
+        },
+        {
+          "amount": 392.4,
+          "client": "Pharmacie du Port",
+          "contact": "Mme Nguyen",
+          "due": "2026-12-05",
+          "id": "i7",
+          "num": "F-2026-0486",
+          "paid": null,
+          "relances": []
+        },
+        {
+          "amount": 1575,
+          "client": "Atelier Brune",
+          "contact": "Paul Brune",
+          "due": "2026-07-14",
+          "id": "i8",
+          "num": "F-2026-0391",
+          "paid": null,
+          "relances": [
+            {
+              "c": "E-mail",
+              "d": "2026-07-30"
+            },
+            {
+              "c": "Téléphone",
+              "d": "2026-08-25"
+            },
+            {
+              "c": "Courrier",
+              "d": "2026-09-30"
+            },
+            {
+              "c": "Téléphone",
+              "d": "2026-11-12"
+            }
+          ]
+        },
+        {
+          "amount": 2960,
+          "client": "Hôtel des Tilleuls",
+          "contact": "Réception",
+          "due": "2026-12-12",
+          "id": "i9",
+          "num": "F-2026-0498",
+          "paid": null,
+          "relances": []
+        },
+        {
+          "amount": 8300,
+          "client": "Maison Faure Immobilier",
+          "contact": "M. Faure",
+          "due": "2026-09-05",
+          "id": "i10",
+          "num": "F-2026-0420",
+          "paid": null,
+          "relances": [
+            {
+              "c": "E-mail",
+              "d": "2026-09-22"
+            },
+            {
+              "c": "Téléphone",
+              "d": "2026-10-20"
+            }
+          ]
+        },
+        {
+          "amount": 214.9,
+          "client": "Librairie Calypso",
+          "contact": "Camille Aubert",
+          "due": "2026-10-22",
+          "id": "i11",
+          "num": "F-2026-0463",
+          "paid": null,
+          "relances": [
+            {
+              "c": "E-mail",
+              "d": "2026-11-18"
+            }
+          ]
+        },
+        {
+          "amount": 1090,
+          "client": "Cave Saint-Éloi",
+          "contact": "M. Bernard",
+          "due": "2026-10-01",
+          "id": "i12",
+          "num": "F-2026-0377",
+          "paid": "2026-11-14",
+          "relances": [
+            {
+              "c": "E-mail",
+              "d": "2026-10-14"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "meta": {
+    "description": "Factures clients en retard, relances à faire et montant total en attente.",
+    "category": "finance",
+    "locale": "fr"
+  }
+}

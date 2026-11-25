@@ -1,0 +1,293 @@
+{
+  "format": "beseem.view",
+  "version": 1,
+  "exportedAt": "2026-11-25T22:08:19.259Z",
+  "view": {
+    "title": "Entretiens individuels",
+    "need": "Préparer mes entretiens individuels : pour chaque personne de mon équipe, les points à aborder, les objectifs en cours et les notes des derniers échanges.",
+    "layout": {
+      "promptDock": "collapsed"
+    },
+    "html": "<!DOCTYPE html>\n<html lang=\"fr\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<style>\n.layout{display:grid;grid-template-columns:300px 1fr;gap:20px;align-items:start;margin-top:20px}\n@media(max-width:860px){.layout{grid-template-columns:1fr}}\n.person{display:flex;gap:12px;align-items:center;padding:10px 12px;border-radius:var(--bs-radius);cursor:pointer;border:1px solid transparent}\n.person:hover{background:var(--bs-surface-2)}\n.person.active{background:var(--bs-accent-soft);border-color:var(--bs-line-strong)}\n.person .n{font-weight:600;line-height:1.2}.person .s{font-size:12.5px;color:var(--bs-text-2)}\n.chk{display:flex;gap:10px;align-items:flex-start;padding:8px 0;border-bottom:1px solid var(--bs-line)}\n.chk:last-child{border-bottom:0}.chk input{margin-top:4px;accent-color:var(--bs-accent)}\n.chk.done .tx{text-decoration:line-through;color:var(--bs-muted)}\n.chk .tx{flex:1}\n.obj{padding:10px 0;border-bottom:1px solid var(--bs-line)}.obj:last-child{border-bottom:0}\n.obj input[type=range]{width:100%;accent-color:var(--bs-accent)}\n.note{padding:12px 14px;background:var(--bs-surface-2);border-radius:var(--bs-radius);margin-bottom:10px}\n.note .d{font-size:12.5px;color:var(--bs-muted);margin-bottom:4px;display:flex;justify-content:space-between;align-items:center}\n.x{background:none;border:0;color:var(--bs-muted);cursor:pointer;font:inherit;font-size:12.5px;padding:2px 6px;border-radius:6px}\n.x:hover{color:var(--bs-danger);background:var(--bs-danger-soft)}\n.cols{display:grid;grid-template-columns:1fr 1fr;gap:16px}\n@media(max-width:1100px){.cols{grid-template-columns:1fr}}\n.hint{font-size:12px;color:var(--bs-muted);margin-top:18px}\n</style></head><body>\n<div class=\"bs-page\">\n <div class=\"bs-header\">\n  <div><div class=\"bs-eyebrow\">Management d'équipe</div>\n  <h1 class=\"bs-title\">Préparer mes <span class=\"bs-mark\">entretiens</span></h1>\n  <p class=\"bs-subtitle\">Pour chaque personne : points à aborder, objectifs en cours et notes des derniers échanges.</p></div>\n </div>\n <div class=\"bs-grid bs-stagger\" id=\"stats\"></div>\n <div class=\"layout\">\n  <div class=\"bs-card\"><input class=\"bs-input\" id=\"q\" placeholder=\"Rechercher une personne\"><div class=\"bs-stack\" id=\"list\" style=\"margin-top:10px;gap:2px\"></div></div>\n  <div id=\"detail\"></div>\n </div>\n <p class=\"hint\">Données de démonstration, à remplacer par celles de votre équipe.</p>\n</div>\n<script>\nconst TODAY='2026-11-25';\nlet team=[],sel=null,q='',pend=null;\nconst COL={sky:1,sage:1,rose:1,honey:1,teal:1,clay:1};\nconst esc=s=>String(s).replace(/[&<>\"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[c]));\nconst fd=d=>d?new Date(d+'T00:00:00').toLocaleDateString('fr-FR'):'—';\nconst days=d=>Math.round((new Date(d+'T00:00:00')-new Date(TODAY+'T00:00:00'))/864e5);\nconst uid=()=>Math.random().toString(36).slice(2,9);\nconst ini=n=>n.split(' ').map(x=>x[0]).join('').slice(0,2);\nconst save=()=>beseem.store.set('team',team);\nconst cv=c=>`--c: var(--bs-${c}); --c-soft: var(--bs-${c}-soft)`;\nfunction when(d){const n=days(d);if(n===0)return['Aujourd\\'hui','warning'];if(n<0)return['À replanifier','danger'];if(n<=7)return['Dans '+n+' j','info'];return[fd(d),''];}\nfunction late(o){return o.progress<100&&days(o.due)<0}\nfunction render(){\n const open=team.reduce((a,p)=>a+p.topics.filter(t=>!t.done).length,0);\n const wk=team.filter(p=>{const n=days(p.next);return n>=0&&n<=7}).length;\n const objs=team.flatMap(p=>p.objectives);\n const lt=objs.filter(late).length, run=objs.filter(o=>o.progress<100).length;\n document.getElementById('stats').innerHTML=\n  `<div class=\"bs-stat sky\"><div class=\"bs-stat-label\">Entretiens cette semaine</div><div class=\"bs-stat-value\">${wk}</div></div>\n   <div class=\"bs-stat honey\"><div class=\"bs-stat-label\">Points à aborder</div><div class=\"bs-stat-value\">${open}</div></div>\n   <div class=\"bs-stat sage\"><div class=\"bs-stat-label\">Objectifs en cours</div><div class=\"bs-stat-value\">${run}</div></div>\n   <div class=\"bs-stat rose\"><div class=\"bs-stat-label\">Objectifs en retard</div><div class=\"bs-stat-value\">${lt}</div></div>`;\n const f=team.filter(p=>(p.name+p.role).toLowerCase().includes(q.toLowerCase())).sort((a,b)=>a.next.localeCompare(b.next));\n document.getElementById('list').innerHTML=f.length?f.map(p=>{const w=when(p.next);const o=p.topics.filter(t=>!t.done).length;\n  return `<div class=\"person ${p.id===sel?'active':''}\" data-a=\"sel\" data-id=\"${p.id}\"><div class=\"bs-avatar\" style=\"${cv(p.color)}\">${esc(ini(p.name))}</div><div style=\"flex:1;min-width:0\"><div class=\"n\">${esc(p.name)}</div><div class=\"s\">${esc(p.role)}</div></div><div style=\"text-align:right\"><span class=\"bs-badge ${w[1]}\">${w[0]}</span><div class=\"s\">${o} point${o>1?'s':''}</div></div></div>`}).join(''):'<div class=\"bs-empty\"><strong>Aucun résultat</strong></div>';\n const p=team.find(x=>x.id===sel);\n const D=document.getElementById('detail');\n if(!p){D.innerHTML='<div class=\"bs-card\"><div class=\"bs-empty\"><strong>Choisissez une personne</strong>Ses points, objectifs et notes s\\'afficheront ici.</div></div>';return}\n const del=(k)=>pend===k?`<button class=\"x\" data-a=\"confirm\" style=\"color:var(--bs-danger)\">Confirmer ?</button>`:`<button class=\"x\" data-a=\"ask\" data-k=\"${k}\" title=\"Supprimer\">Supprimer</button>`;\n D.innerHTML=`<div class=\"bs-stack bs-settle\">\n <div class=\"bs-card\"><div class=\"bs-row\" style=\"flex-wrap:wrap;gap:14px\">\n  <div class=\"bs-avatar\" style=\"${cv(p.color)};width:48px;height:48px\">${esc(ini(p.name))}</div>\n  <div><div class=\"bs-card-title\" style=\"margin:0\">${esc(p.name)}</div><div class=\"bs-subtitle\" style=\"margin:0\">${esc(p.role)} · dernier entretien le ${fd(p.last)}</div></div>\n  <div class=\"bs-spacer\"></div>\n  <label class=\"bs-label\" style=\"margin:0\">Prochain entretien<input type=\"date\" class=\"bs-input\" id=\"next\" value=\"${p.next}\"></label>\n  <button class=\"bs-btn bs-btn-soft\" data-a=\"held\">Entretien tenu aujourd'hui</button>\n </div></div>\n <div class=\"cols\">\n  <div class=\"bs-card\"><div class=\"bs-card-title\">Points à aborder</div>\n   ${p.topics.length?p.topics.map(t=>`<div class=\"chk ${t.done?'done':''}\"><input type=\"checkbox\" data-a=\"tog\" data-id=\"${t.id}\" ${t.done?'checked':''}><span class=\"tx\">${esc(t.text)}</span>${del('t:'+t.id)}</div>`).join(''):'<div class=\"bs-empty\"><strong>Rien à aborder</strong>Ajoutez un point ci-dessous.</div>'}\n   <form class=\"bs-row\" data-f=\"topic\" style=\"margin-top:12px\"><input class=\"bs-input\" name=\"v\" placeholder=\"Nouveau point\" required><button class=\"bs-btn bs-btn-primary\">Ajouter</button></form></div>\n  <div class=\"bs-card\"><div class=\"bs-card-title\">Objectifs en cours</div>\n   ${p.objectives.length?p.objectives.map(o=>{const l=late(o),dn=o.progress>=100;const c=dn?'sage':l?'rose':'sky';\n    return `<div class=\"obj\"><div class=\"bs-row\"><b style=\"flex:1\">${esc(o.title)}</b>${dn?'<span class=\"bs-badge success\">Atteint</span>':l?'<span class=\"bs-badge danger\">En retard</span>':''}${del('o:'+o.id)}</div>\n    <div class=\"bs-row\" style=\"font-size:12.5px;color:var(--bs-text-2)\"><span>Échéance ${fd(o.due)}</span><div class=\"bs-spacer\"></div><span>${o.progress} %</span></div>\n    <div class=\"bs-progress\"><i style=\"width:${o.progress}%;--c:var(--bs-${c})\"></i></div>\n    <input type=\"range\" min=\"0\" max=\"100\" step=\"5\" value=\"${o.progress}\" data-a=\"prog\" data-id=\"${o.id}\"></div>`}).join(''):'<div class=\"bs-empty\"><strong>Aucun objectif</strong></div>'}\n   <form class=\"bs-row\" data-f=\"obj\" style=\"margin-top:12px;flex-wrap:wrap\"><input class=\"bs-input\" name=\"v\" placeholder=\"Nouvel objectif\" required style=\"flex:1;min-width:140px\"><input class=\"bs-input\" type=\"date\" name=\"d\" required style=\"width:auto\"><button class=\"bs-btn bs-btn-primary\">Ajouter</button></form></div>\n </div>\n <div class=\"bs-card\"><div class=\"bs-card-title\">Notes des derniers échanges</div>\n  <form data-f=\"note\" class=\"bs-stack\" style=\"margin-bottom:14px\"><textarea class=\"bs-textarea\" name=\"v\" rows=\"3\" placeholder=\"Noter ce qui s'est dit, les engagements pris…\" required></textarea><div><button class=\"bs-btn bs-btn-primary\">Ajouter la note</button></div></form>\n  ${p.notes.length?p.notes.slice().sort((a,b)=>b.date.localeCompare(a.date)).map(n=>`<div class=\"note\"><div class=\"d\"><span>${fd(n.date)}</span>${del('n:'+n.id)}</div>${esc(n.text)}</div>`).join(''):'<div class=\"bs-empty\"><strong>Aucune note</strong>Elles apparaîtront ici, la plus récente en premier.</div>'}\n </div></div>`;\n}\ndocument.addEventListener('click',e=>{\n const t=e.target.closest('[data-a]');if(!t)return;const a=t.dataset.a;const p=team.find(x=>x.id===sel);\n if(a==='sel'){sel=t.dataset.id;pend=null;render();return}\n if(a==='ask'){pend=t.dataset.k;render();return}\n if(a==='held'&&p){p.last=TODAY;const d=new Date(TODAY+'T00:00:00');d.setDate(d.getDate()+42);p.next=d.toISOString().slice(0,10);save();render();return}\n if(a==='confirm'&&p){const[k,id]=pend.split(':');const m={t:'topics',o:'objectives',n:'notes'}[k];p[m]=p[m].filter(x=>x.id!==id);pend=null;save();render()}\n});\ndocument.addEventListener('change',e=>{\n const t=e.target;const p=team.find(x=>x.id===sel);if(!p)return;\n if(t.id==='next'){p.next=t.value;save();render()}\n else if(t.dataset.a==='tog'){const x=p.topics.find(y=>y.id===t.dataset.id);x.done=t.checked;save();render()}\n else if(t.dataset.a==='prog'){p.objectives.find(y=>y.id===t.dataset.id).progress=+t.value;save();render()}\n});\ndocument.addEventListener('submit',e=>{\n e.preventDefault();const f=e.target.dataset.f;const p=team.find(x=>x.id===sel);if(!p||!f)return;\n const v=e.target.v.value.trim();if(!v)return;\n if(f==='topic')p.topics.push({id:uid(),text:v,done:false});\n if(f==='obj')p.objectives.push({id:uid(),title:v,progress:0,due:e.target.d.value});\n if(f==='note')p.notes.push({id:uid(),date:TODAY,text:v});\n save();render();\n});\ndocument.getElementById('q').addEventListener('input',e=>{q=e.target.value;render();const i=document.getElementById('q');});\n(async()=>{team=(await beseem.store.get('team'))||[];\n const s=team.slice().sort((a,b)=>a.next.localeCompare(b.next)).find(p=>days(p.next)>=0);sel=s?s.id:(team[0]&&team[0].id);render();\n beseem.store.onChange(async k=>{if(k==='team'){team=(await beseem.store.get('team'))||[];render()}});})();\n</script></body></html>",
+    "tasks": [],
+    "actions": []
+  },
+  "store": [
+    {
+      "key": "team",
+      "value": [
+        {
+          "color": "sky",
+          "id": "p1",
+          "last": "2026-10-28",
+          "name": "Camille Durand",
+          "next": "2026-11-27",
+          "notes": [
+            {
+              "date": "2026-10-28",
+              "id": "n1",
+              "text": "Très investie, mais signale une surcharge depuis septembre. Souhaite déléguer le suivi des recettes. Intéressée par une évolution vers la direction de programme."
+            }
+          ],
+          "objectives": [
+            {
+              "due": "2026-12-18",
+              "id": "o1",
+              "progress": 70,
+              "title": "Livrer la refonte du site interne"
+            },
+            {
+              "due": "2026-10-31",
+              "id": "o2",
+              "progress": 100,
+              "title": "Mettre en place un point hebdo avec les métiers"
+            }
+          ],
+          "role": "Cheffe de projet",
+          "topics": [
+            {
+              "done": false,
+              "id": "t1",
+              "text": "Charge de travail sur le projet de refonte du site"
+            },
+            {
+              "done": false,
+              "id": "t2",
+              "text": "Formation en gestion de budget : valider l'inscription"
+            },
+            {
+              "done": true,
+              "id": "t3",
+              "text": "Retour sur la présentation au comité de direction"
+            }
+          ]
+        },
+        {
+          "color": "sage",
+          "id": "p2",
+          "last": "2026-11-04",
+          "name": "Karim Benali",
+          "next": "2026-12-02",
+          "notes": [
+            {
+              "date": "2026-11-04",
+              "id": "n1",
+              "text": "Frustré par les délais de validation côté sécurité. Veut plus d'autonomie sur les choix techniques. À revoir : prime d'astreinte."
+            },
+            {
+              "date": "2026-09-30",
+              "id": "n2",
+              "text": "Bon retour de l'équipe sur son rôle de référent. Souhaite se former à l'architecture."
+            }
+          ],
+          "objectives": [
+            {
+              "due": "2026-11-20",
+              "id": "o1",
+              "progress": 45,
+              "title": "Migrer l'API vers la nouvelle version"
+            },
+            {
+              "due": "2027-01-31",
+              "id": "o2",
+              "progress": 60,
+              "title": "Encadrer la nouvelle recrue en alternance"
+            }
+          ],
+          "role": "Développeur senior",
+          "topics": [
+            {
+              "done": false,
+              "id": "t1",
+              "text": "Choix de la prochaine montée en compétence (architecture ou management)"
+            },
+            {
+              "done": false,
+              "id": "t2",
+              "text": "Organisation du télétravail : deux jours fixes"
+            }
+          ]
+        },
+        {
+          "color": "rose",
+          "id": "p3",
+          "last": "2026-11-12",
+          "name": "Sophie Lambert",
+          "next": "2026-11-26",
+          "notes": [
+            {
+              "date": "2026-11-12",
+              "id": "n1",
+              "text": "Motivée, bonne dynamique. Demande un accès à l'outil de statistiques du site. Doute sur la répartition des tâches avec le prestataire."
+            }
+          ],
+          "objectives": [
+            {
+              "due": "2026-12-31",
+              "id": "o1",
+              "progress": 80,
+              "title": "Publier la lettre interne chaque mois"
+            },
+            {
+              "due": "2026-12-10",
+              "id": "o2",
+              "progress": 30,
+              "title": "Refondre la charte graphique des présentations"
+            }
+          ],
+          "role": "Chargée de communication",
+          "topics": [
+            {
+              "done": false,
+              "id": "t1",
+              "text": "Bilan de la campagne d'automne"
+            },
+            {
+              "done": false,
+              "id": "t2",
+              "text": "Budget événementiel 2027"
+            },
+            {
+              "done": false,
+              "id": "t3",
+              "text": "Congés de fin d'année"
+            }
+          ]
+        },
+        {
+          "color": "honey",
+          "id": "p4",
+          "last": "2026-10-15",
+          "name": "Thomas Girard",
+          "next": "2026-12-09",
+          "notes": [
+            {
+              "date": "2026-10-15",
+              "id": "n1",
+              "text": "Fatigué par la période de clôture trimestrielle. Apprécie l'autonomie mais manque de visibilité sur les priorités. Je lui ai promis un point sur le renfort."
+            }
+          ],
+          "objectives": [
+            {
+              "due": "2026-12-31",
+              "id": "o1",
+              "progress": 55,
+              "title": "Réduire le délai de règlement fournisseurs à 30 jours"
+            },
+            {
+              "due": "2026-11-15",
+              "id": "o2",
+              "progress": 20,
+              "title": "Documenter les procédures de clôture"
+            }
+          ],
+          "role": "Comptable",
+          "topics": [
+            {
+              "done": false,
+              "id": "t1",
+              "text": "Clôture annuelle : planning et renforts"
+            },
+            {
+              "done": false,
+              "id": "t2",
+              "text": "Passage à la facturation électronique"
+            }
+          ]
+        },
+        {
+          "color": "teal",
+          "id": "p5",
+          "last": "2026-09-23",
+          "name": "Inès Moreau",
+          "next": "2026-11-25",
+          "notes": [
+            {
+              "date": "2026-09-23",
+              "id": "n1",
+              "text": "Prend bien ses marques. Très appréciée des commerciaux. Veut gagner en responsabilités, à cadrer avec un plan de progression."
+            }
+          ],
+          "objectives": [
+            {
+              "due": "2026-12-15",
+              "id": "o1",
+              "progress": 85,
+              "title": "Saisir 100 % des devis dans le CRM sous 48 h"
+            },
+            {
+              "due": "2027-02-28",
+              "id": "o2",
+              "progress": 40,
+              "title": "Suivre la formation sur la relation client"
+            }
+          ],
+          "role": "Assistante commerciale",
+          "topics": [
+            {
+              "done": false,
+              "id": "t1",
+              "text": "Bilan de la période d'intégration (6 mois)"
+            },
+            {
+              "done": false,
+              "id": "t2",
+              "text": "Accès au CRM : droits de modification"
+            },
+            {
+              "done": false,
+              "id": "t3",
+              "text": "Envie de participer aux rendez-vous clients"
+            }
+          ]
+        },
+        {
+          "color": "clay",
+          "id": "p6",
+          "last": "2026-11-18",
+          "name": "Julien Roux",
+          "next": "2026-12-15",
+          "notes": [
+            {
+              "date": "2026-11-18",
+              "id": "n1",
+              "text": "Tendu en ce moment : deux départs et un pic de tickets. Besoin de soutien pour le recrutement. Reste engagé et lucide sur la situation."
+            }
+          ],
+          "objectives": [
+            {
+              "due": "2026-12-31",
+              "id": "o1",
+              "progress": 65,
+              "title": "Ramener le délai de première réponse sous 4 h"
+            },
+            {
+              "due": "2026-11-30",
+              "id": "o2",
+              "progress": 50,
+              "title": "Recruter deux conseillers"
+            }
+          ],
+          "role": "Responsable support",
+          "topics": [
+            {
+              "done": false,
+              "id": "t1",
+              "text": "Turn-over dans l'équipe support"
+            },
+            {
+              "done": false,
+              "id": "t2",
+              "text": "Indicateurs de satisfaction client en baisse"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "meta": {
+    "description": "Préparer chaque entretien individuel : points à aborder, objectifs et notes.",
+    "category": "management",
+    "locale": "fr"
+  }
+}

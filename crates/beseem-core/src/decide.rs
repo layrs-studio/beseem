@@ -4,6 +4,7 @@
 use crate::commands::*;
 use crate::entities::*;
 use crate::events::DomainEvent;
+use crate::catalog::*;
 use crate::memory_graph::*;
 use crate::tasks::*;
 use crate::{Message, Rejection};
@@ -468,6 +469,104 @@ pub fn decide(read: &impl ReadModel, command: &Command, now: &str) -> Result<Dec
                 RunStatus::Running => d.signals.push(Signal::InterruptRun(run.id)),
                 _ => return reject("run_finished"),
             }
+        }
+        Command::ViewImport(c) => {
+            let ws = live_workspace(read, &c.workspace_id)?;
+            if read.view(&c.view_id).is_some() {
+                return reject_as("already_exists", "rejection.view_exists");
+            }
+            let export = &c.export;
+            if export.format != VIEW_EXPORT_FORMAT || export.version == 0 || export.version > VIEW_EXPORT_VERSION {
+                return reject("unsupported_export");
+            }
+            let source = &export.view;
+            let title: String = source.title.trim().chars().take(120).collect();
+            if title.is_empty() || source.html.trim().is_empty() || source.html.len() > MAX_IMPORT_HTML_BYTES {
+                return reject("invalid_export");
+            }
+            // Accounts chosen on another PC mean nothing here: those tasks use the fast model.
+            let mut tasks = Vec::new();
+            for task in source.tasks.iter().take(MAX_TASKS_PER_VIEW) {
+                let mut definition = task.clone().normalized().map_err(|_| Rejection::new("invalid_export"))?;
+                if matches!(definition.model, TaskModel::Custom { .. }) {
+                    definition.model = TaskModel::Fast;
+                }
+                tasks.push(ViewTask { definition, updated_by: Author::User, updated_at: now.into() });
+            }
+            let task_exists = |id: &str| tasks.iter().any(|t| t.definition.id == id);
+            let mut actions = Vec::new();
+            for action in source.actions.iter().take(MAX_ACTIONS_PER_VIEW) {
+                let definition = action.clone().normalized().map_err(|_| Rejection::new("invalid_export"))?;
+                if let ActionImpl::Task { task_id } = &definition.implementation {
+                    if !task_exists(task_id) {
+                        continue;
+                    }
+                }
+                actions.push(ViewAction { definition, updated_at: now.into() });
+            }
+            if c.with_data {
+                if let Some(entries) = &export.store {
+                    if entries.len() > MAX_IMPORT_ENTRIES {
+                        return reject("invalid_export");
+                    }
+                    for entry in entries {
+                        if entry.key.is_empty() || entry.key.len() > 200 || entry.value.to_string().len() > MAX_IMPORT_VALUE_BYTES {
+                            return reject("invalid_export");
+                        }
+                        d.writes.push(Write::SetStoreValue { view_id: c.view_id.clone(), key: entry.key.clone(), value: entry.value.clone(), at: now.into() });
+                    }
+                }
+            }
+            let model_selection = resolve_model(read, &ws, None, None).ok();
+            let need: String = source.need.trim().chars().take(4000).collect();
+            let version = ViewVersion {
+                view_id: c.view_id.clone(),
+                version: 1,
+                html: source.html.clone(),
+                summary: String::new(),
+                restored_from: None,
+                author: VersionAuthor::System,
+                run_id: None,
+                created_at: now.into(),
+            };
+            d.events.push(DomainEvent::ViewUpserted {
+                view: View {
+                    id: c.view_id.clone(),
+                    workspace_id: ws.id.clone(),
+                    title: title.clone(),
+                    need: if need.is_empty() { title } else { need },
+                    current_version: 1,
+                    latest_version: 1,
+                    layout: source.layout.clone(),
+                    model_selection,
+                    status: ViewStatus::Idle,
+                    provider_sessions: Default::default(),
+                    tasks,
+                    actions,
+                    uses: Vec::new(),
+                    created_at: now.into(),
+                    updated_at: now.into(),
+                    archived_at: None,
+                },
+            });
+            d.events.push(DomainEvent::ViewVersionAdded { version: version.info() });
+            d.events.push(DomainEvent::ItemUpserted {
+                item: Item {
+                    id: format!("{}:import", c.command_id),
+                    view_id: c.view_id.clone(),
+                    run_id: String::new(),
+                    kind: ItemKind::ViewChange,
+                    text: String::new(),
+                    message: Some(Message::new("version.imported")),
+                    tool_name: None,
+                    tool_status: None,
+                    version: Some(1),
+                    streaming: false,
+                    created_at: now.into(),
+                    updated_at: now.into(),
+                },
+            });
+            d.writes.push(Write::InsertVersion(version));
         }
         Command::ViewTaskSave(c) => {
             let view = live_view(read, &c.view_id)?;

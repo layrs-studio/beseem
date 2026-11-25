@@ -9,7 +9,7 @@ import { newId, run, store } from "../state/store.ts";
 const ASK_MIN_INTERVAL_MS = 3000;
 
 /** The app's fonts, embedded: a canvas cannot load anything from outside. */
-const FONT_FACES =
+export const FONT_FACES =
   `@font-face{font-family:"Fraunces Variable";font-weight:100 900;font-display:swap;src:url(${displayFont}) format("woff2")}` +
   `@font-face{font-family:"DM Sans Variable";font-weight:100 1000;font-display:swap;src:url(${textFont}) format("woff2")}`;
 /** Background calls a canvas may start per minute (tasks and other views' actions). */

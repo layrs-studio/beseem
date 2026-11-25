@@ -1,0 +1,204 @@
+{
+  "format": "beseem.view",
+  "version": 1,
+  "exportedAt": "2026-11-25T22:07:12.239Z",
+  "view": {
+    "title": "Congés de l'équipe",
+    "need": "Suivre les demandes de congés de mon équipe (8 personnes) et voir la couverture par jour pour ne pas me retrouver sans personne.",
+    "layout": {
+      "promptDock": "bottom"
+    },
+    "html": "<!DOCTYPE html>\n<html lang=\"fr\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<style>\n.cov-wrap{overflow-x:auto}\ntable.cov{border-collapse:separate;border-spacing:3px;width:100%;min-width:760px}\ntable.cov th{font-size:11px;font-weight:600;color:var(--bs-muted);text-align:center;padding:4px 0;white-space:nowrap}\ntable.cov th.today{color:var(--bs-accent)}\ntable.cov th.name,table.cov td.name{text-align:left;position:sticky;left:0;background:var(--bs-surface);z-index:1;min-width:130px;padding-right:8px}\ntable.cov td{height:30px;border-radius:7px;text-align:center;font-size:11px;background:var(--bs-surface-2);color:var(--bs-text-2)}\ntable.cov td.name{background:var(--bs-surface);font-size:13px;color:var(--bs-text)}\ntd.abs{background:var(--c-soft);color:var(--bs-text);font-weight:600}\ntd.pen{background:var(--bs-honey-soft);color:var(--bs-text);border:1.5px dashed var(--bs-honey)}\ntd.we{background:transparent}\ntd.tot{font-weight:700;font-size:13px;color:var(--bs-text)}\ntd.tot.ok{background:var(--bs-success-soft)}\ntd.tot.low{background:var(--bs-warning-soft)}\ntd.tot.bad{background:var(--bs-danger-soft)}\ntd.todaycol{box-shadow:inset 0 0 0 1.5px var(--bs-accent)}\n.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--bs-text-2)}\n.legend span{display:inline-flex;align-items:center;gap:6px}\n.sw{width:14px;height:14px;border-radius:4px;display:inline-block}\n.req{display:grid;grid-template-columns:1fr auto;gap:8px;align-items:center}\n.req small{color:var(--bs-muted)}\n.form{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;align-items:end}\n</style></head>\n<body><div class=\"bs-page\">\n<div class=\"bs-header\">\n <div><div class=\"bs-eyebrow\">Équipe support · 8 personnes</div>\n <h1 class=\"bs-title\">Congés <span class=\"bs-mark\">et couverture</span></h1>\n <div class=\"bs-subtitle\">Qui est absent, qui demande quoi, et les jours où l'équipe devient trop juste. <span style=\"color:var(--bs-muted)\">(Données de démonstration)</span></div></div>\n <div class=\"bs-spacer\"></div>\n <button class=\"bs-btn bs-btn-primary\" id=\"add\">Nouvelle demande</button>\n</div>\n\n<div class=\"bs-grid bs-stagger\" id=\"stats\" style=\"margin-bottom:20px\"></div>\n\n<div class=\"bs-card\" style=\"margin-bottom:20px\">\n <div class=\"bs-row\" style=\"flex-wrap:wrap;gap:10px;margin-bottom:12px\">\n  <div class=\"bs-card-title\" style=\"margin:0\">Couverture par jour</div>\n  <div class=\"bs-spacer\"></div>\n  <label class=\"bs-row\" style=\"gap:6px;font-size:13px\">Minimum présent\n   <input class=\"bs-input\" id=\"min\" type=\"number\" min=\"1\" max=\"8\" style=\"width:64px\"> / 8</label>\n  <label class=\"bs-row\" style=\"gap:6px;font-size:13px\"><input type=\"checkbox\" id=\"cp\"> Compter les demandes en attente</label>\n  <button class=\"bs-btn bs-btn-sm bs-btn-soft\" id=\"prev\">‹ Semaine</button>\n  <button class=\"bs-btn bs-btn-sm bs-btn-soft\" id=\"today\">Aujourd'hui</button>\n  <button class=\"bs-btn bs-btn-sm bs-btn-soft\" id=\"next\">Semaine ›</button>\n </div>\n <div class=\"cov-wrap\" id=\"grid\"></div>\n <div class=\"legend\" style=\"margin-top:12px\">\n  <span><i class=\"sw\" style=\"background:var(--bs-sage-soft)\"></i>Absence validée</span>\n  <span><i class=\"sw\" style=\"background:var(--bs-honey-soft);border:1.5px dashed var(--bs-honey)\"></i>En attente</span>\n  <span><i class=\"sw\" style=\"background:var(--bs-success-soft)\"></i>Couverture suffisante</span>\n  <span><i class=\"sw\" style=\"background:var(--bs-warning-soft)\"></i>Au seuil</span>\n  <span><i class=\"sw\" style=\"background:var(--bs-danger-soft)\"></i>Sous le seuil</span>\n </div>\n</div>\n\n<div class=\"bs-card\" id=\"formcard\" style=\"display:none;margin-bottom:20px\">\n <div class=\"bs-card-title\">Nouvelle demande</div>\n <form id=\"form\" class=\"form\">\n  <label class=\"bs-label\">Personne<select class=\"bs-select\" id=\"fp\"></select></label>\n  <label class=\"bs-label\">Type<select class=\"bs-select\" id=\"ft\"><option>Congés payés</option><option>RTT</option><option>Maladie</option><option>Autre</option></select></label>\n  <label class=\"bs-label\">Du<input class=\"bs-input\" type=\"date\" id=\"fs\" required></label>\n  <label class=\"bs-label\">Au<input class=\"bs-input\" type=\"date\" id=\"fe\" required></label>\n  <label class=\"bs-label\">Note<input class=\"bs-input\" id=\"fn\" placeholder=\"Facultatif\"></label>\n  <div class=\"bs-row\"><button class=\"bs-btn bs-btn-primary\" type=\"submit\">Enregistrer</button><button class=\"bs-btn bs-btn-ghost\" type=\"button\" id=\"cancel\">Annuler</button></div>\n </form>\n <div id=\"ferr\" style=\"color:var(--bs-danger);font-size:13px;margin-top:8px\"></div>\n</div>\n\n<div class=\"bs-card\">\n <div class=\"bs-row\" style=\"flex-wrap:wrap;gap:10px;margin-bottom:12px\">\n  <div class=\"bs-card-title\" style=\"margin:0\">Demandes</div><div class=\"bs-spacer\"></div>\n  <div class=\"bs-tabs\" id=\"tabs\"></div>\n </div>\n <div id=\"list\" class=\"bs-list\"></div>\n</div>\n</div>\n<script>\nlet team=[],reqs=[],set={minPresent:5,countPending:false},weekStart=null,filter='pending';\nconst $=id=>document.getElementById(id);\nconst P=s=>new Date(s+'T00:00:00');\nconst iso=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');\nconst fmt=s=>P(s).toLocaleDateString('fr-FR');\nconst fmtS=s=>P(s).toLocaleDateString('fr-FR',{day:'numeric',month:'short'});\nconst todayS=iso(new Date());\nconst mondayOf=d=>{const x=new Date(d);const k=(x.getDay()+6)%7;x.setDate(x.getDate()-k);x.setHours(0,0,0,0);return x};\nconst addD=(d,n)=>{const x=new Date(d);x.setDate(x.getDate()+n);return x};\nconst person=id=>team.find(p=>p.id===id)||{name:'?',color:'sage'};\nconst initials=n=>n.split(' ').map(w=>w[0]).join('');\nconst stLabel={pending:'En attente',approved:'Validée',refused:'Refusée'};\nconst stCls={pending:'warning',approved:'success',refused:'danger'};\nconst esc=s=>String(s||'').replace(/[&<>\"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;'}[c]));\nfunction covers(r,s){return r.start<=s&&s<=r.end}\nfunction absentOn(s,extra){\n const ids=new Set();\n reqs.forEach(r=>{if(covers(r,s)&&(r.status==='approved'||(set.countPending&&r.status==='pending')))ids.add(r.person)});\n if(extra&&covers(extra,s))ids.add(extra.person);\n return ids.size;\n}\nfunction workdays(from,n){const out=[];let d=new Date(from);while(out.length<n){if(d.getDay()%6!==0)out.push(iso(d));d=addD(d,1)}return out}\nfunction save(){beseem.store.set('requests',reqs)}\nasync function load(){\n team=(await beseem.store.get('team'))||[];reqs=(await beseem.store.get('requests'))||[];\n set=Object.assign(set,(await beseem.store.get('settings'))||{});\n if(!weekStart)weekStart=mondayOf(new Date());\n render();\n}\nfunction render(){\n $('min').value=set.minPresent;$('cp').checked=!!set.countPending;\n // stats\n const next=workdays(new Date(),30).map(s=>({s,pres:team.length-absentOn(s)}));\n const bad=next.filter(x=>x.pres<set.minPresent);\n const low=next.reduce((a,b)=>b.pres<a.pres?b:a,next[0]||{pres:0,s:todayS});\n const pend=reqs.filter(r=>r.status==='pending').length;\n const away=team.length-(team.length-absentOn(todayS)) ;\n const awayNames=team.filter(p=>reqs.some(r=>r.person===p.id&&r.status==='approved'&&covers(r,todayS))).map(p=>p.name.split(' ')[0]).join(', ');\n $('stats').innerHTML=\n  `<div class=\"bs-stat honey\"><div class=\"bs-stat-label\">Demandes en attente</div><div class=\"bs-stat-value\">${pend}</div><div class=\"bs-stat-trend\">À traiter</div></div>`+\n  `<div class=\"bs-stat sky\"><div class=\"bs-stat-label\">Absents aujourd'hui</div><div class=\"bs-stat-value\">${awayNames?awayNames.split(', ').length:0}</div><div class=\"bs-stat-trend\">${esc(awayNames)||'Équipe au complet'}</div></div>`+\n  `<div class=\"bs-stat ${bad.length?'rose':'sage'}\"><div class=\"bs-stat-label\">Jours sous le seuil (30 j)</div><div class=\"bs-stat-value\">${bad.length}</div><div class=\"bs-stat-trend\">${bad.length?'Premier : '+fmtS(bad[0].s):'Aucun'}</div></div>`+\n  `<div class=\"bs-stat teal\"><div class=\"bs-stat-label\">Couverture la plus faible</div><div class=\"bs-stat-value\">${low.pres} / ${team.length}</div><div class=\"bs-stat-trend\">le ${fmtS(low.s)}</div></div>`;\n // grid\n const days=workdays(weekStart,15);\n const monthHdr=d=>P(d).toLocaleDateString('fr-FR',{weekday:'short'}).replace('.','')[0].toUpperCase()+' '+P(d).getDate();\n let h='<table class=\"cov\"><thead><tr><th class=\"name\"></th>'+days.map(d=>`<th class=\"${d===todayS?'today':''}\" title=\"${fmt(d)}\">${monthHdr(d)}<br><span style=\"font-weight:400\">${P(d).toLocaleDateString('fr-FR',{month:'short'}).replace('.','')}</span></th>`).join('')+'</tr></thead><tbody>';\n team.forEach(p=>{\n  h+=`<tr><td class=\"name\"><span class=\"bs-dot\" style=\"--c:var(--bs-${p.color})\"></span> ${esc(p.name)}</td>`;\n  days.forEach(d=>{\n   const r=reqs.find(r=>r.person===p.id&&covers(r,d)&&(r.status==='approved'||r.status==='pending'));\n   const tc=d===todayS?' todaycol':'';\n   if(!r)h+=`<td class=\"${tc}\"></td>`;\n   else if(r.status==='approved')h+=`<td class=\"abs${tc}\" style=\"--c-soft:var(--bs-${p.color}-soft)\" title=\"${esc(p.name)} · ${esc(r.type)}\">${r.type==='RTT'?'RTT':r.type==='Maladie'?'M':'CP'}</td>`;\n   else h+=`<td class=\"pen${tc}\" title=\"${esc(p.name)} · en attente\">?</td>`;\n  });\n  h+='</tr>';\n });\n h+='<tr><td class=\"name\"><strong>Présents</strong></td>'+days.map(d=>{const pr=team.length-absentOn(d);const c=pr<set.minPresent?'bad':pr===set.minPresent?'low':'ok';return `<td class=\"tot ${c}${d===todayS?' todaycol':''}\">${pr}</td>`}).join('')+'</tr></tbody></table>';\n $('grid').innerHTML=h;\n // tabs\n const tabs=[['pending','En attente'],['approved','Validées'],['refused','Refusées'],['all','Toutes']];\n $('tabs').innerHTML=tabs.map(([k,l])=>`<button class=\"bs-tab ${filter===k?'active':''}\" data-f=\"${k}\">${l}</button>`).join('');\n // list\n const rows=reqs.filter(r=>filter==='all'||r.status===filter).sort((a,b)=>a.start.localeCompare(b.start));\n if(!rows.length){$('list').innerHTML='<div class=\"bs-empty\"><strong>Aucune demande dans cette catégorie</strong>Utilisez « Nouvelle demande » pour en saisir une.</div>';return}\n $('list').innerHTML=rows.map(r=>{\n  const p=person(r.id&&r.person);\n  let impact='';\n  if(r.status==='pending'){\n   const ds=[];for(let d=P(r.start);iso(d)<=r.end;d=addD(d,1))if(d.getDay()%6!==0)ds.push(iso(d));\n   const saveCp=set.countPending;set.countPending=false;\n   const mn=ds.length?Math.min(...ds.map(s=>team.length-absentOn(s,r))):team.length;set.countPending=saveCp;\n   impact=`<span class=\"bs-badge ${mn<set.minPresent?'danger':mn===set.minPresent?'warning':'success'}\">Si validée : ${mn}/${team.length} présents au plus bas</span>`;\n  }\n  return `<div class=\"bs-list-item\"><div class=\"bs-avatar\" style=\"--c:var(--bs-${p.color});--c-soft:var(--bs-${p.color}-soft)\">${initials(p.name)}</div>\n  <div class=\"req\" style=\"flex:1\"><div><strong>${esc(p.name)}</strong> · ${esc(r.type)}<br><small>${r.start===r.end?fmt(r.start):fmt(r.start)+' → '+fmt(r.end)}${r.note?' · '+esc(r.note):''}</small><div style=\"margin-top:6px\">${impact}</div></div>\n  <div class=\"bs-row\" style=\"flex-wrap:wrap;justify-content:flex-end\"><span class=\"bs-badge ${stCls[r.status]}\">${stLabel[r.status]}</span>\n  ${r.status!=='approved'?`<button class=\"bs-btn bs-btn-sm bs-btn-soft\" data-a=\"approve\" data-id=\"${r.id}\">Valider</button>`:''}\n  ${r.status!=='refused'?`<button class=\"bs-btn bs-btn-sm bs-btn-ghost\" data-a=\"refuse\" data-id=\"${r.id}\">Refuser</button>`:''}\n  <button class=\"bs-btn bs-btn-sm bs-btn-danger\" data-a=\"del\" data-id=\"${r.id}\">Supprimer</button></div></div></div>`}).join('');\n}\ndocument.addEventListener('click',e=>{\n const t=e.target.closest('[data-a],[data-f]');if(!t)return;\n if(t.dataset.f){filter=t.dataset.f;render();return}\n const r=reqs.find(x=>x.id===t.dataset.id);if(!r)return;\n if(t.dataset.a==='approve')r.status='approved';\n else if(t.dataset.a==='refuse')r.status='refused';\n else if(t.dataset.a==='del'){if(!confirm('Supprimer cette demande ?'))return;reqs=reqs.filter(x=>x!==r)}\n save();render();\n});\n$('prev').onclick=()=>{weekStart=addD(weekStart,-7);render()};\n$('next').onclick=()=>{weekStart=addD(weekStart,7);render()};\n$('today').onclick=()=>{weekStart=mondayOf(new Date());render()};\n$('min').onchange=e=>{set.minPresent=Math.max(1,Math.min(team.length,+e.target.value||1));beseem.store.set('settings',set);render()};\n$('cp').onchange=e=>{set.countPending=e.target.checked;beseem.store.set('settings',set);render()};\n$('add').onclick=()=>{$('fp').innerHTML=team.map(p=>`<option value=\"${p.id}\">${esc(p.name)}</option>`).join('');$('formcard').style.display='block';$('fs').value=$('fe').value=todayS;$('ferr').textContent='';$('formcard').scrollIntoView({behavior:'smooth'})};\n$('cancel').onclick=()=>{$('formcard').style.display='none'};\n$('form').onsubmit=e=>{\n e.preventDefault();\n if($('fe').value<$('fs').value){$('ferr').textContent='La date de fin précède la date de début.';return}\n reqs.push({id:'r'+Date.now(),person:$('fp').value,start:$('fs').value,end:$('fe').value,type:$('ft').value,status:'pending',note:$('fn').value.trim()});\n save();$('fn').value='';$('formcard').style.display='none';filter='pending';render();\n};\nbeseem.store.onChange(()=>load());\nload();\n</script></body></html>",
+    "tasks": [],
+    "actions": []
+  },
+  "store": [
+    {
+      "key": "requests",
+      "value": [
+        {
+          "end": "2026-12-04",
+          "id": "r1",
+          "note": "Voyage en famille",
+          "person": "p1",
+          "start": "2026-11-30",
+          "status": "approved",
+          "type": "Congés payés"
+        },
+        {
+          "end": "2026-12-11",
+          "id": "r2",
+          "note": "",
+          "person": "p2",
+          "start": "2026-12-07",
+          "status": "pending",
+          "type": "Congés payés"
+        },
+        {
+          "end": "2026-12-31",
+          "id": "r3",
+          "note": "Fêtes de fin d'année",
+          "person": "p3",
+          "start": "2026-12-21",
+          "status": "approved",
+          "type": "Congés payés"
+        },
+        {
+          "end": "2027-01-02",
+          "id": "r4",
+          "note": "Dépend de la garde des enfants",
+          "person": "p4",
+          "start": "2026-12-23",
+          "status": "pending",
+          "type": "Congés payés"
+        },
+        {
+          "end": "2026-12-24",
+          "id": "r5",
+          "note": "",
+          "person": "p5",
+          "start": "2026-12-24",
+          "status": "approved",
+          "type": "RTT"
+        },
+        {
+          "end": "2026-11-27",
+          "id": "r6",
+          "note": "Pont",
+          "person": "p6",
+          "start": "2026-11-26",
+          "status": "approved",
+          "type": "RTT"
+        },
+        {
+          "end": "2026-12-18",
+          "id": "r7",
+          "note": "Deux semaines au ski",
+          "person": "p7",
+          "start": "2026-12-07",
+          "status": "pending",
+          "type": "Congés payés"
+        },
+        {
+          "end": "2027-01-08",
+          "id": "r8",
+          "note": "",
+          "person": "p8",
+          "start": "2026-12-28",
+          "status": "pending",
+          "type": "Congés payés"
+        },
+        {
+          "end": "2026-12-23",
+          "id": "r9",
+          "note": "",
+          "person": "p1",
+          "start": "2026-12-22",
+          "status": "pending",
+          "type": "RTT"
+        },
+        {
+          "end": "2026-11-25",
+          "id": "r10",
+          "note": "Arrêt d'un jour",
+          "person": "p2",
+          "start": "2026-11-25",
+          "status": "approved",
+          "type": "Maladie"
+        },
+        {
+          "end": "2026-12-15",
+          "id": "r11",
+          "note": "Pic d'activité",
+          "person": "p3",
+          "start": "2026-12-14",
+          "status": "refused",
+          "type": "RTT"
+        },
+        {
+          "end": "2026-12-31",
+          "id": "r12",
+          "note": "",
+          "person": "p5",
+          "start": "2026-12-28",
+          "status": "approved",
+          "type": "Congés payés"
+        },
+        {
+          "end": "2027-01-15",
+          "id": "r13",
+          "note": "",
+          "person": "p6",
+          "start": "2027-01-11",
+          "status": "approved",
+          "type": "Congés payés"
+        }
+      ]
+    },
+    {
+      "key": "settings",
+      "value": {
+        "countPending": false,
+        "minPresent": 5
+      }
+    },
+    {
+      "key": "team",
+      "value": [
+        {
+          "color": "sage",
+          "id": "p1",
+          "name": "Camille Roux",
+          "role": "Responsable support"
+        },
+        {
+          "color": "sky",
+          "id": "p2",
+          "name": "Julien Martin",
+          "role": "Support niveau 2"
+        },
+        {
+          "color": "honey",
+          "id": "p3",
+          "name": "Sofia Benali",
+          "role": "Support niveau 1"
+        },
+        {
+          "color": "clay",
+          "id": "p4",
+          "name": "Thomas Leroy",
+          "role": "Support niveau 1"
+        },
+        {
+          "color": "rose",
+          "id": "p5",
+          "name": "Inès Moreau",
+          "role": "Onboarding clients"
+        },
+        {
+          "color": "teal",
+          "id": "p6",
+          "name": "Hugo Petit",
+          "role": "Support niveau 2"
+        },
+        {
+          "color": "sage",
+          "id": "p7",
+          "name": "Léa Fontaine",
+          "role": "Support niveau 1"
+        },
+        {
+          "color": "sky",
+          "id": "p8",
+          "name": "Karim Haddad",
+          "role": "Onboarding clients"
+        }
+      ]
+    }
+  ],
+  "meta": {
+    "description": "Demandes de congés, validation et couverture de l'équipe jour par jour.",
+    "category": "hr",
+    "locale": "fr"
+  }
+}

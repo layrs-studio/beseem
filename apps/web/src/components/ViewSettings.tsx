@@ -267,7 +267,7 @@ function TasksTab({ view, workspace }: { view: View; workspace: Workspace }) {
         />
       ) : (
         <div>
-          <Button onClick={() => setAdding(true)}>{t("task.add")}</Button>
+          <Button icon="plus" onClick={() => setAdding(true)}>{t("task.add")}</Button>
         </div>
       )}
     </div>

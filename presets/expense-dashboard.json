@@ -1,0 +1,155 @@
+{
+  "format": "beseem.view",
+  "version": 1,
+  "exportedAt": "2026-11-25T22:06:51.173Z",
+  "view": {
+    "title": "Mes notes de frais du mois",
+    "need": "Un tableau de bord de mes notes de frais du mois : le total, ce qui manque comme justificatifs, et la répartition par catégorie.",
+    "layout": {
+      "promptDock": "collapsed"
+    },
+    "html": "<!DOCTYPE html><html lang=\"fr\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<style>\n.cats{display:flex;flex-direction:column;gap:12px}\n.cat-row{display:grid;grid-template-columns:130px 1fr auto;gap:12px;align-items:center;font-size:14px}\n.cat-name{display:flex;align-items:center;gap:8px}\n.donut-wrap{display:flex;gap:24px;align-items:center;flex-wrap:wrap}\n.donut-wrap svg{flex:0 0 auto}\n.tools{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:14px}\n.tools .bs-input{max-width:260px}\n.form-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;align-items:end}\n.miss td{background:var(--bs-warning-soft)}\n.lbl{max-width:340px}\n.note{font-size:12px;color:var(--bs-muted);margin-top:18px}\n.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px}\n</style></head><body>\n<div class=\"bs-page\">\n<div class=\"bs-header\"><div>\n<div class=\"bs-eyebrow\">Novembre 2026</div>\n<h1 class=\"bs-title\">Mes notes de <span class=\"bs-mark\">frais</span></h1>\n<div class=\"bs-subtitle\">Total du mois, justificatifs à récupérer et répartition par catégorie.</div></div>\n<div class=\"bs-spacer\"></div>\n<button class=\"bs-btn bs-btn-primary\" id=\"addToggle\">Ajouter une dépense</button></div>\n\n<div class=\"bs-grid bs-stagger\" id=\"stats\" style=\"margin-bottom:18px\"></div>\n\n<div class=\"bs-card bs-settle\" id=\"formCard\" style=\"display:none;margin-bottom:18px\">\n<form id=\"f\"><div class=\"form-grid\">\n<label class=\"bs-label\">Date<input class=\"bs-input\" type=\"date\" id=\"fd\" required></label>\n<label class=\"bs-label\">Libellé<input class=\"bs-input\" id=\"fl\" required placeholder=\"Ex. Déjeuner client\"></label>\n<label class=\"bs-label\">Catégorie<select class=\"bs-select\" id=\"fc\"></select></label>\n<label class=\"bs-label\">Montant (€)<input class=\"bs-input\" id=\"fa\" type=\"number\" step=\"0.01\" min=\"0\" required></label>\n<label class=\"bs-label\" style=\"flex-direction:row;gap:8px;align-items:center\"><input type=\"checkbox\" id=\"fr\"> Justificatif reçu</label>\n<button class=\"bs-btn bs-btn-primary\" type=\"submit\">Enregistrer</button></div></form></div>\n\n<div id=\"alert\"></div>\n\n<div class=\"two\" style=\"margin-bottom:18px\">\n<div class=\"bs-card\"><div class=\"bs-card-title\">Répartition par catégorie</div><div class=\"donut-wrap\"><div id=\"donut\"></div><div class=\"cats\" id=\"cats\" style=\"flex:1;min-width:240px\"></div></div></div>\n<div class=\"bs-card\"><div class=\"bs-card-title\">Justificatifs par catégorie</div><div class=\"cats\" id=\"rcpt\"></div></div>\n</div>\n\n<div class=\"bs-card\">\n<div class=\"bs-card-title\">Dépenses du mois</div>\n<div class=\"tools\">\n<div class=\"bs-tabs\" id=\"tabs\"><button class=\"bs-tab active\" data-f=\"all\">Toutes</button><button class=\"bs-tab\" data-f=\"missing\">Justificatif manquant</button><button class=\"bs-tab\" data-f=\"ok\">Complètes</button></div>\n<input class=\"bs-input\" id=\"q\" placeholder=\"Rechercher…\">\n<select class=\"bs-select\" id=\"fcat\" style=\"max-width:200px\"></select></div>\n<div class=\"bs-table-wrap\"><table class=\"bs-table\"><thead><tr><th>Date</th><th>Libellé</th><th>Catégorie</th><th style=\"text-align:right\">Montant</th><th>Justificatif</th><th></th></tr></thead><tbody id=\"rows\"></tbody></table></div>\n<div id=\"empty\"></div>\n<div class=\"note\">Données de démonstration, à remplacer par vos propres dépenses.</div>\n</div></div>\n<script>\nconst CATS={\"Transport\":\"sky\",\"Restauration\":\"honey\",\"Hébergement\":\"teal\",\"Fournitures\":\"sage\",\"Abonnements\":\"rose\",\"Représentation\":\"clay\"};\nconst eur=n=>n.toLocaleString(\"fr-FR\",{style:\"currency\",currency:\"EUR\"});\nconst dt=s=>{const[a,b,c]=s.split(\"-\");return c+\"/\"+b+\"/\"+a};\nconst esc=s=>String(s).replace(/[&<>\"']/g,c=>({\"&\":\"&amp;\",\"<\":\"&lt;\",\">\":\"&gt;\",'\"':\"&quot;\",\"'\":\"&#39;\"}[c]));\nconst col=c=>\"var(--bs-\"+CATS[c]+\")\";\nlet data=[],filter=\"all\",first=true;\nconst $=id=>document.getElementById(id);\nasync function save(){await beseem.store.set(\"expenses\",data);render()}\nfunction count(el,v,fmt){if(!first){el.textContent=fmt(v);return}const t0=performance.now();(function s(t){const p=Math.min(1,(t-t0)/600);el.textContent=fmt(v*(1-Math.pow(1-p,3)));if(p<1)requestAnimationFrame(s)})(t0)}\nfunction render(){\nconst total=data.reduce((s,e)=>s+e.amount,0);\nconst miss=data.filter(e=>!e.receipt);const missAmt=miss.reduce((s,e)=>s+e.amount,0);\nconst pct=data.length?Math.round((data.length-miss.length)/data.length*100):0;\n$(\"stats\").innerHTML=`<div class=\"bs-stat terracotta clay\"><div class=\"bs-stat-label\">Total du mois</div><div class=\"bs-stat-value\" id=\"v1\"></div><div class=\"bs-stat-trend\">${data.length} dépenses</div></div>\n<div class=\"bs-stat honey\"><div class=\"bs-stat-label\">Justificatifs manquants</div><div class=\"bs-stat-value\" id=\"v2\"></div><div class=\"bs-stat-trend down\">${eur(missAmt)} non justifiés</div></div>\n<div class=\"bs-stat sage\"><div class=\"bs-stat-label\">Dossier complet à</div><div class=\"bs-stat-value\" id=\"v3\"></div><div class=\"bs-stat-trend up\">${data.length-miss.length} sur ${data.length} avec justificatif</div></div>\n<div class=\"bs-stat sky\"><div class=\"bs-stat-label\">Dépense moyenne</div><div class=\"bs-stat-value\" id=\"v4\"></div><div class=\"bs-stat-trend\">par note</div></div>`;\ncount($(\"v1\"),total,eur);count($(\"v2\"),miss.length,v=>String(Math.round(v)));count($(\"v3\"),pct,v=>Math.round(v)+\" %\");count($(\"v4\"),data.length?total/data.length:0,eur);first=false;\n$(\"alert\").innerHTML=miss.length?`<div class=\"bs-callout warning\" style=\"margin-bottom:18px\"><strong>${miss.length} justificatif${miss.length>1?\"s\":\"\"} à récupérer</strong> pour ${eur(missAmt)}. Les plus anciens : ${miss.slice().sort((a,b)=>a.date<b.date?-1:1).slice(0,3).map(e=>esc(e.label)).join(\" ; \")}.</div>`:`<div class=\"bs-callout success\" style=\"margin-bottom:18px\">Tous les justificatifs sont réunis.</div>`;\nconst by={};Object.keys(CATS).forEach(c=>by[c]={t:0,n:0,m:0});\ndata.forEach(e=>{const b=by[e.category]||(by[e.category]={t:0,n:0,m:0});b.t+=e.amount;b.n++;if(!e.receipt)b.m++});\nconst list=Object.entries(by).filter(([,b])=>b.n).sort((a,b)=>b[1].t-a[1].t);\n$(\"cats\").innerHTML=list.map(([c,b])=>`<div class=\"cat-row\"><span class=\"cat-name\"><i class=\"bs-dot\" style=\"--c:${col(c)}\"></i>${esc(c)}</span><div class=\"bs-progress\"><i style=\"width:${total?b.t/total*100:0}%;--c:${col(c)}\"></i></div><span><strong>${eur(b.t)}</strong> <span style=\"color:var(--bs-muted)\">${total?Math.round(b.t/total*100):0} %</span></span></div>`).join(\"\")||`<div class=\"bs-empty\"><strong>Aucune dépense</strong></div>`;\n$(\"rcpt\").innerHTML=list.map(([c,b])=>`<div class=\"cat-row\"><span class=\"cat-name\"><i class=\"bs-dot\" style=\"--c:${col(c)}\"></i>${esc(c)}</span><div class=\"bs-progress\"><i style=\"width:${(b.n-b.m)/b.n*100}%;--c:var(--bs-success)\"></i></div><span>${b.m?`<span class=\"bs-badge warning\">${b.m} manquant${b.m>1?\"s\":\"\"}</span>`:`<span class=\"bs-badge success\">Complet</span>`}</span></div>`).join(\"\");\nlet a=0,R=52,C=2*Math.PI*R,segs=\"\";\nlist.forEach(([c,b])=>{const l=total?b.t/total*C:0;segs+=`<circle cx=\"70\" cy=\"70\" r=\"${R}\" fill=\"none\" stroke=\"${col(c)}\" stroke-width=\"20\" stroke-dasharray=\"${l} ${C-l}\" stroke-dashoffset=\"${-a}\" transform=\"rotate(-90 70 70)\"/>`;a+=l});\n$(\"donut\").innerHTML=`<svg width=\"140\" height=\"140\" viewBox=\"0 0 140 140\"><circle cx=\"70\" cy=\"70\" r=\"${R}\" fill=\"none\" stroke=\"var(--bs-surface-3)\" stroke-width=\"20\"/>${segs}<text x=\"70\" y=\"68\" text-anchor=\"middle\" font-size=\"15\" font-weight=\"600\" fill=\"var(--bs-text)\" font-family=\"var(--bs-font-serif)\">${eur(total).replace(/ | /g,\" \")}</text><text x=\"70\" y=\"86\" text-anchor=\"middle\" font-size=\"10\" fill=\"var(--bs-muted)\">ce mois</text></svg>`;\nconst q=$(\"q\").value.trim().toLowerCase(),fc=$(\"fcat\").value;\nconst rows=data.filter(e=>(filter==\"all\"||(filter==\"missing\"?!e.receipt:e.receipt))&&(!fc||e.category==fc)&&(!q||(e.label+e.category).toLowerCase().includes(q))).sort((a,b)=>a.date<b.date?1:-1);\n$(\"rows\").innerHTML=rows.map(e=>`<tr class=\"${e.receipt?\"\":\"miss\"}\"><td>${dt(e.date)}</td><td class=\"lbl\">${esc(e.label)}</td><td><span class=\"bs-badge ${CATS[e.category]||\"\"}\">${esc(e.category)}</span></td><td class=\"num\">${eur(e.amount)}</td><td><button class=\"bs-btn bs-btn-sm ${e.receipt?\"bs-btn-ghost\":\"bs-btn-soft\"}\" data-t=\"${e.id}\">${e.receipt?\"Reçu\":\"Marquer reçu\"}</button></td><td><button class=\"bs-btn bs-btn-sm bs-btn-ghost\" data-d=\"${e.id}\" aria-label=\"Supprimer\">Supprimer</button></td></tr>`).join(\"\");\n$(\"empty\").innerHTML=rows.length?\"\":`<div class=\"bs-empty\"><strong>Aucune dépense ne correspond</strong>Changez le filtre ou ajoutez une dépense.</div>`;\n}\ndocument.addEventListener(\"click\",async e=>{\nconst t=e.target.closest(\"[data-t]\"),d=e.target.closest(\"[data-d]\"),tab=e.target.closest(\"[data-f]\");\nif(t){const x=data.find(v=>v.id==t.dataset.t);x.receipt=!x.receipt;save()}\nelse if(d){const x=data.find(v=>v.id==d.dataset.d);if(confirm(\"Supprimer « \"+x.label+\" » ?\")){data=data.filter(v=>v!==x);save()}}\nelse if(tab){filter=tab.dataset.f;document.querySelectorAll(\"#tabs .bs-tab\").forEach(b=>b.classList.toggle(\"active\",b==tab));render()}});\n$(\"q\").oninput=render;$(\"fcat\").onchange=render;\n$(\"addToggle\").onclick=()=>{const c=$(\"formCard\");c.style.display=c.style.display==\"none\"?\"block\":\"none\";$(\"fd\").value=new Date().toISOString().slice(0,10)};\n$(\"f\").onsubmit=e=>{e.preventDefault();data.push({id:\"e\"+Date.now(),date:$(\"fd\").value,label:$(\"fl\").value.trim(),category:$(\"fc\").value,amount:parseFloat($(\"fa\").value)||0,receipt:$(\"fr\").checked});$(\"f\").reset();$(\"formCard\").style.display=\"none\";save()};\nconst opts=Object.keys(CATS).map(c=>`<option>${c}</option>`).join(\"\");\n$(\"fc\").innerHTML=opts;$(\"fcat\").innerHTML='<option value=\"\">Toutes les catégories</option>'+opts;\nbeseem.store.onChange(async k=>{if(k==\"expenses\"){data=(await beseem.store.get(\"expenses\"))||[];render()}});\n(async()=>{data=(await beseem.store.get(\"expenses\"))||[];render()})();\n</script></body></html>",
+    "tasks": [],
+    "actions": []
+  },
+  "store": [
+    {
+      "key": "expenses",
+      "value": [
+        {
+          "amount": 86,
+          "category": "Transport",
+          "date": "2026-11-03",
+          "id": "e1",
+          "label": "Train Paris – Lyon (rendez-vous client)",
+          "receipt": true
+        },
+        {
+          "amount": 62.4,
+          "category": "Restauration",
+          "date": "2026-11-03",
+          "id": "e2",
+          "label": "Déjeuner avec l'équipe Valrex",
+          "receipt": true
+        },
+        {
+          "amount": 23.5,
+          "category": "Transport",
+          "date": "2026-11-04",
+          "id": "e3",
+          "label": "Taxi gare de Lyon – hôtel",
+          "receipt": false
+        },
+        {
+          "amount": 139,
+          "category": "Hébergement",
+          "date": "2026-11-04",
+          "id": "e4",
+          "label": "Hôtel Mercure, 1 nuit",
+          "receipt": true
+        },
+        {
+          "amount": 11.8,
+          "category": "Restauration",
+          "date": "2026-11-05",
+          "id": "e5",
+          "label": "Petit-déjeuner",
+          "receipt": false
+        },
+        {
+          "amount": 47.9,
+          "category": "Fournitures",
+          "date": "2026-11-07",
+          "id": "e6",
+          "label": "Cartouches d'encre et ramettes",
+          "receipt": true
+        },
+        {
+          "amount": 29,
+          "category": "Abonnements",
+          "date": "2026-11-10",
+          "id": "e7",
+          "label": "Abonnement logiciel de signature",
+          "receipt": true
+        },
+        {
+          "amount": 118.5,
+          "category": "Représentation",
+          "date": "2026-11-12",
+          "id": "e8",
+          "label": "Dîner d'affaires – Brasserie Lipp",
+          "receipt": false
+        },
+        {
+          "amount": 41,
+          "category": "Transport",
+          "date": "2026-11-13",
+          "id": "e9",
+          "label": "Parking aéroport Orly",
+          "receipt": true
+        },
+        {
+          "amount": 164.9,
+          "category": "Transport",
+          "date": "2026-11-14",
+          "id": "e10",
+          "label": "Vol Paris – Toulouse",
+          "receipt": true
+        },
+        {
+          "amount": 178,
+          "category": "Hébergement",
+          "date": "2026-11-14",
+          "id": "e11",
+          "label": "Hôtel Ibis Toulouse, 2 nuits",
+          "receipt": false
+        },
+        {
+          "amount": 19.7,
+          "category": "Restauration",
+          "date": "2026-11-17",
+          "id": "e12",
+          "label": "Déjeuner sur place",
+          "receipt": true
+        },
+        {
+          "amount": 96,
+          "category": "Représentation",
+          "date": "2026-11-19",
+          "id": "e13",
+          "label": "Cadeaux clients (coffrets)",
+          "receipt": true
+        },
+        {
+          "amount": 22.3,
+          "category": "Fournitures",
+          "date": "2026-11-20",
+          "id": "e14",
+          "label": "Clé USB et câbles",
+          "receipt": true
+        },
+        {
+          "amount": 12.99,
+          "category": "Abonnements",
+          "date": "2026-11-24",
+          "id": "e15",
+          "label": "Abonnement presse en ligne",
+          "receipt": false
+        },
+        {
+          "amount": 18.4,
+          "category": "Transport",
+          "date": "2026-11-25",
+          "id": "e16",
+          "label": "Péage autoroute A6",
+          "receipt": false
+        }
+      ]
+    }
+  ],
+  "meta": {
+    "description": "Total du mois, justificatifs manquants et répartition par catégorie.",
+    "category": "finance",
+    "locale": "fr"
+  }
+}

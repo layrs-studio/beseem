@@ -99,6 +99,11 @@ export function NewView({ workspace, onOpenSettings }: { workspace: Workspace; o
           </div>
         </form>
         <ErrorNote error={error} />
+        <button type="button" className="catalog-link" onClick={() => navigate({ name: "catalog" })}>
+          <Icon name="book" size={15} />
+          {t("newView.fromCatalog")}
+          <Icon name="arrowRight" size={14} />
+        </button>
         <div className="examples">
           <div className="side-title">{t("newView.examples")}</div>
           <div className="example-grid stagger">

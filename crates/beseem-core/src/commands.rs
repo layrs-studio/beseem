@@ -2,6 +2,7 @@
 //! dispatching the same id twice replays the first result. Ids of entities created
 //! by a command are chosen by the client too, so a retry never creates a duplicate.
 
+use crate::catalog::ViewExport;
 use crate::entities::ModelSelection;
 use crate::memory_graph::{EdgeKind, EdgeStatus, EntityKind};
 use crate::tasks::{ActionDefinition, Author, TaskDefinition};
@@ -207,6 +208,19 @@ pub struct ViewLinkRemove {
     pub action_id: String,
 }
 
+/// Creates a view from an exported file or a preset of the catalog.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ViewImport {
+    pub command_id: String,
+    pub view_id: String,
+    pub workspace_id: String,
+    pub export: ViewExport,
+    /// Also restore the data saved with the view, if the file has it.
+    pub with_data: bool,
+}
+
 /// The user writes or edits a fact of the workspace's profile.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -314,6 +328,8 @@ pub enum Command {
     ViewSendMessage(ViewSendMessage),
     #[serde(rename = "view.restoreVersion")]
     ViewRestoreVersion(ViewRestoreVersion),
+    #[serde(rename = "view.import")]
+    ViewImport(ViewImport),
     #[serde(rename = "view.task.save")]
     ViewTaskSave(ViewTaskSave),
     #[serde(rename = "view.task.remove")]
@@ -415,6 +431,7 @@ impl Command {
             Command::ViewSetModel(c) => &c.command_id,
             Command::ViewSendMessage(c) => &c.command_id,
             Command::ViewRestoreVersion(c) => &c.command_id,
+            Command::ViewImport(c) => &c.command_id,
             Command::ViewTaskSave(c) => &c.command_id,
             Command::ViewTaskRemove(c) => &c.command_id,
             Command::ViewTaskRun(c) => &c.command_id,
@@ -475,6 +492,10 @@ impl Command {
                 if c.version == 0 {
                     return Err(Rejection::invalid(Message::new("rejection.invalid_version")));
                 }
+            }
+            Command::ViewImport(c) => {
+                id(&c.view_id, "viewId")?;
+                id(&c.workspace_id, "workspaceId")?;
             }
             Command::ViewTaskSave(c) => {
                 id(&c.view_id, "viewId")?;

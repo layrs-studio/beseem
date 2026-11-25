@@ -428,6 +428,13 @@ async fn handle(app: &Arc<App>, conn: &Conn, method: &str, params: Value) -> Res
             };
             serde_json::to_value(reply)?
         }
+        "view.export" => {
+            let view_id = id_param(&params, "viewId")?;
+            let with_data = params.get("withData").and_then(Value::as_bool).unwrap_or(false);
+            let export = app.orch.read(|s| crate::catalog::export_view(s, view_id, with_data));
+            serde_json::to_value(export.ok_or_else(|| rpc_error("not_found", "View not found."))?)?
+        }
+        "catalog.list" => serde_json::to_value(crate::catalog::presets())?,
         "memory.snapshot" => {
             let workspace_id = id_param(&params, "workspaceId")?;
             app.orch.read(|s| crate::memory::snapshot(s, workspace_id))

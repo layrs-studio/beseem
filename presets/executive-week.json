@@ -1,0 +1,422 @@
+{
+  "format": "beseem.view",
+  "version": 1,
+  "exportedAt": "2026-11-25T22:08:16.206Z",
+  "view": {
+    "title": "Semaine de la direction",
+    "need": "Organiser la semaine de ma direction : les rendez-vous importants, les priorités de chaque jour et ce qu'il faut préparer avant chaque réunion.",
+    "layout": {
+      "promptDock": "bottom"
+    },
+    "html": "<!DOCTYPE html>\n<html lang=\"fr\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<style>\n.day-tabs{display:flex;gap:6px;flex-wrap:wrap;margin:20px 0 16px}\n.day-tabs .bs-tab small{display:block;font-size:11px;color:var(--bs-muted)}\n.cols{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:16px;align-items:start}\n@media(max-width:900px){.cols{grid-template-columns:1fr}}\n.mt{display:grid;grid-template-columns:70px 1fr;gap:14px;padding:14px 0;border-top:1px solid var(--bs-line)}\n.mt:first-child{border-top:0}\n.mt .time{font-family:var(--bs-font-serif);font-size:18px}\n.mt .time span{display:block;font-family:var(--bs-font);font-size:12px;color:var(--bs-muted)}\n.mt h3{margin:0 0 4px;font-size:16px}\n.meta{font-size:13px;color:var(--bs-text-2);display:flex;gap:6px 12px;flex-wrap:wrap;margin-bottom:8px}\n.prep{background:var(--bs-surface-2);border-radius:var(--bs-radius-sm);padding:8px 12px}\n.prep label{display:flex;gap:8px;align-items:center;font-size:14px;padding:3px 0;cursor:pointer}\n.prep label.done span{text-decoration:line-through;color:var(--bs-muted)}\n.prep .x{margin-left:auto;border:0;background:none;color:var(--bs-muted);cursor:pointer}\n.addline{display:flex;gap:6px;margin-top:6px}\n.addline input{flex:1}\n.acts{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}\n.star{border:0;background:none;cursor:pointer;font-size:18px;color:var(--bs-muted);padding:0}\n.star.on{color:var(--bs-honey)}\n.pr{display:flex;gap:10px;align-items:center;padding:8px 0;border-top:1px solid var(--bs-line);font-size:14px}\n.pr:first-of-type{border-top:0}\n.pr.done span{text-decoration:line-through;color:var(--bs-muted)}\n.pr span{flex:1}\n.wk{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px}\n@media(max-width:900px){.wk{grid-template-columns:1fr}}\n.wk .it{padding:8px 10px;border-radius:var(--bs-radius-sm);background:var(--bs-surface-2);margin-top:8px;font-size:13px;border-left:3px solid var(--c)}\n.wk .it b{display:block;font-weight:600}\n.frm{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}\n.note{font-size:12px;color:var(--bs-muted);margin-top:24px}\n</style></head><body>\n<div class=\"bs-page\">\n<div class=\"bs-header\">\n <div><div class=\"bs-eyebrow\">Direction générale</div>\n <h1 class=\"bs-title\">La semaine <span class=\"bs-mark\">en un coup d'œil</span></h1>\n <p class=\"bs-subtitle\" id=\"sub\"></p></div>\n <div class=\"bs-spacer\"></div>\n <button class=\"bs-btn bs-btn-primary\" id=\"addBtn\">Ajouter un rendez-vous</button>\n</div>\n<div class=\"bs-grid bs-stagger\" id=\"stats\" style=\"grid-template-columns:repeat(auto-fit,minmax(170px,1fr))\"></div>\n<div id=\"formWrap\"></div>\n<div class=\"day-tabs bs-tabs\" id=\"tabs\"></div>\n<div id=\"main\"></div>\n<p class=\"note\">Données de démonstration : remplacez-les par vos propres rendez-vous.</p>\n</div>\n<script>\nconst DAYS=['2026-11-23','2026-11-24','2026-11-25','2026-11-26','2026-11-27'];\nconst DN=['Lundi','Mardi','Mercredi','Jeudi','Vendredi'];\nconst CAT={Interne:'sky',Client:'sage',Externe:'clay',RH:'rose',Finance:'honey'};\nconst TODAY='2026-11-25';\nlet M=[],P=[],sel=DAYS.includes(TODAY)?TODAY:DAYS[0],editing=null,showForm=false;\nconst $=s=>document.querySelector(s);\nconst esc=s=>String(s??'').replace(/[&<>\"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;'}[c]));\nconst fd=d=>{const[y,m,j]=d.split('-');return j+'/'+m};\nconst fl=d=>DN[DAYS.indexOf(d)]+' '+fd(d)+'/'+d.slice(0,4);\nconst uid=()=>Math.random().toString(36).slice(2,9);\nconst save=()=>{beseem.store.set('meetings',M);beseem.store.set('priorities',P)};\nconst col=c=>`--c:var(--bs-${CAT[c]||'sky'});--c-soft:var(--bs-${CAT[c]||'sky'}-soft)`;\n\nasync function load(){M=(await beseem.store.get('meetings'))||[];P=(await beseem.store.get('priorities'))||[];render()}\nbeseem.store.onChange(load);\n\nfunction render(){\n const pending=M.reduce((n,m)=>n+m.prep.filter(p=>!p.d).length,0);\n const imp=M.filter(m=>m.important).length;\n const td=M.filter(m=>m.date===TODAY).length;\n const open=P.filter(p=>!p.done).length;\n $('#sub').textContent=`Du lundi 23/11/2026 au vendredi 27/11/2026 · ${M.length} rendez-vous`;\n $('#stats').innerHTML=[['sky','Rendez-vous',M.length,'cette semaine'],['honey','Importants',imp,'à soigner en priorité'],['clay','À préparer',pending,'tâches de préparation ouvertes'],['sage','Aujourd\\'hui',td,open+' priorités en cours']].map(s=>`<div class=\"bs-stat ${s[0]}\"><div class=\"bs-stat-label\">${s[1]}</div><div class=\"bs-stat-value\">${s[2]}</div><div class=\"bs-stat-trend\">${s[3]}</div></div>`).join('');\n $('#tabs').innerHTML=DAYS.map((d,i)=>{const n=M.filter(m=>m.date===d).length;return `<button class=\"bs-tab ${sel===d?'active':''}\" data-d=\"${d}\">${DN[i]} ${fd(d)}<small>${n} rdv${d===TODAY?' · aujourd\\'hui':''}</small></button>`}).join('')+`<button class=\"bs-tab ${sel==='week'?'active':''}\" data-d=\"week\">Vue semaine<small>5 jours</small></button>`;\n $('#tabs').querySelectorAll('button').forEach(b=>b.onclick=()=>{sel=b.dataset.d;render()});\n renderForm();\n sel==='week'?renderWeek():renderDay();\n}\n\nfunction renderWeek(){\n $('#main').innerHTML=`<div class=\"wk bs-settle\">`+DAYS.map((d,i)=>{\n  const ms=M.filter(m=>m.date===d).sort((a,b)=>a.start.localeCompare(b.start));\n  const pr=P.filter(p=>p.date===d&&!p.done);\n  return `<div class=\"bs-card\"><div class=\"bs-card-title\">${DN[i]} ${fd(d)}</div>\n  ${pr.length?`<div style=\"font-size:12px;color:var(--bs-muted)\">${pr.length} priorité${pr.length>1?'s':''} ouverte${pr.length>1?'s':''}</div>`:''}\n  ${ms.map(m=>{const r=m.prep.filter(p=>!p.d).length;return `<div class=\"it\" style=\"${col(m.cat)}\"><b>${m.important?'★ ':''}${esc(m.title)}</b>${m.start}–${m.end}${r?` · <span style=\"color:var(--bs-danger)\">${r} à préparer</span>`:''}</div>`}).join('')||'<div class=\"it\" style=\"--c:var(--bs-line)\">Aucun rendez-vous</div>'}\n  <button class=\"bs-btn bs-btn-ghost bs-btn-sm\" style=\"margin-top:8px\" data-go=\"${d}\">Ouvrir</button></div>`}).join('')+`</div>`;\n $('#main').querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>{sel=b.dataset.go;render()});\n}\n\nfunction renderDay(){\n const ms=M.filter(m=>m.date===sel).sort((a,b)=>a.start.localeCompare(b.start));\n const pr=P.filter(p=>p.date===sel);\n $('#main').innerHTML=`<div class=\"cols bs-settle\"><div class=\"bs-card\"><div class=\"bs-card-title\">Rendez-vous, ${fl(sel).toLowerCase()}</div>\n ${ms.map(m=>{const r=m.prep.filter(p=>!p.d).length;return `<div class=\"mt\" data-id=\"${m.id}\">\n  <div class=\"time\">${m.start}<span>${m.end}</span></div>\n  <div><h3><button class=\"star ${m.important?'on':''}\" data-a=\"star\" title=\"Marquer comme important\">${m.important?'★':'☆'}</button> ${esc(m.title)}</h3>\n  <div class=\"meta\"><span class=\"bs-badge\" style=\"${col(m.cat)};background:var(--c-soft);color:var(--bs-text)\"><i class=\"bs-dot\" style=\"--c:var(--c)\"></i> ${esc(m.cat)}</span><span>${esc(m.place)}</span><span>${esc(m.people)}</span>${r?`<span class=\"bs-badge warning\">${r} à préparer</span>`:m.prep.length?'<span class=\"bs-badge success\">Prêt</span>':''}</div>\n  <div class=\"prep\"><div style=\"font-size:12px;color:var(--bs-muted);margin-bottom:2px\">À préparer avant la réunion</div>\n  ${m.prep.map((p,i)=>`<label class=\"${p.d?'done':''}\"><input type=\"checkbox\" data-a=\"chk\" data-i=\"${i}\" ${p.d?'checked':''}><span>${esc(p.t)}</span><button class=\"x\" data-a=\"delprep\" data-i=\"${i}\" title=\"Retirer\">×</button></label>`).join('')}\n  <div class=\"addline\"><input class=\"bs-input\" placeholder=\"Ajouter une tâche de préparation\" data-a=\"newprep\"><button class=\"bs-btn bs-btn-soft bs-btn-sm\" data-a=\"addprep\">Ajouter</button></div></div>\n  <div class=\"acts\"><button class=\"bs-btn bs-btn-ghost bs-btn-sm\" data-a=\"edit\">Modifier</button><button class=\"bs-btn bs-btn-ghost bs-btn-sm\" data-a=\"del\">Supprimer</button></div></div></div>`}).join('')||'<div class=\"bs-empty\"><strong>Aucun rendez-vous ce jour</strong>Ajoutez-en un avec le bouton en haut.</div>'}\n </div>\n <div class=\"bs-card\"><div class=\"bs-card-title\">Priorités du jour</div>\n ${pr.map(p=>`<div class=\"pr ${p.done?'done':''}\" data-pid=\"${p.id}\"><input type=\"checkbox\" ${p.done?'checked':''} data-a=\"pchk\"><span>${esc(p.text)}</span><button class=\"x bs-btn bs-btn-ghost bs-btn-sm\" data-a=\"pdel\" title=\"Retirer\">×</button></div>`).join('')||'<div class=\"bs-empty\"><strong>Aucune priorité</strong>Notez ce qui doit absolument être fait.</div>'}\n <div class=\"addline\" style=\"margin-top:12px\"><input class=\"bs-input\" id=\"newPr\" placeholder=\"Nouvelle priorité\"><button class=\"bs-btn bs-btn-primary bs-btn-sm\" id=\"addPr\">Ajouter</button></div></div></div>`;\n const root=$('#main');\n root.querySelectorAll('.mt').forEach(el=>{\n  const m=M.find(x=>x.id===el.dataset.id);\n  el.querySelectorAll('[data-a]').forEach(b=>{\n   const a=b.dataset.a,i=+b.dataset.i;\n   if(a==='chk')b.onchange=()=>{m.prep[i].d=b.checked;save();render()};\n   if(a==='delprep')b.onclick=e=>{e.preventDefault();m.prep.splice(i,1);save();render()};\n   if(a==='star')b.onclick=()=>{m.important=!m.important;save();render()};\n   if(a==='edit')b.onclick=()=>{editing=m.id;showForm=true;render();scrollTo({top:0,behavior:'smooth'})};\n   if(a==='del')b.onclick=()=>{if(confirm('Supprimer ce rendez-vous ?')){M=M.filter(x=>x.id!==m.id);save();render()}};\n   if(a==='addprep'){const inp=el.querySelector('[data-a=newprep]');const go=()=>{const t=inp.value.trim();if(!t)return;m.prep.push({t,d:false});save();render()};b.onclick=go;inp.onkeydown=e=>{if(e.key==='Enter')go()}}\n  });\n });\n root.querySelectorAll('.pr').forEach(el=>{\n  const p=P.find(x=>x.id===el.dataset.pid);\n  el.querySelector('[data-a=pchk]').onchange=e=>{p.done=e.target.checked;save();render()};\n  el.querySelector('[data-a=pdel]').onclick=()=>{P=P.filter(x=>x!==p);save();render()};\n });\n const add=()=>{const v=$('#newPr').value.trim();if(!v)return;P.push({id:uid(),date:sel,text:v,done:false});save();render()};\n $('#addPr').onclick=add;$('#newPr').onkeydown=e=>{if(e.key==='Enter')add()};\n}\n\nfunction renderForm(){\n if(!showForm){$('#formWrap').innerHTML='';return}\n const m=editing?M.find(x=>x.id===editing):{date:sel==='week'?DAYS[0]:sel,start:'09:00',end:'10:00',title:'',place:'',people:'',cat:'Interne',important:false};\n $('#formWrap').innerHTML=`<form class=\"bs-card bs-pop\" id=\"f\" style=\"margin-top:16px\"><div class=\"bs-card-title\">${editing?'Modifier le rendez-vous':'Nouveau rendez-vous'}</div>\n <div class=\"frm\">\n <label class=\"bs-label\">Intitulé<input class=\"bs-input\" name=\"title\" required value=\"${esc(m.title)}\"></label>\n <label class=\"bs-label\">Jour<select class=\"bs-select\" name=\"date\">${DAYS.map((d,i)=>`<option value=\"${d}\" ${d===m.date?'selected':''}>${DN[i]} ${fd(d)}</option>`).join('')}</select></label>\n <label class=\"bs-label\">Début<input class=\"bs-input\" type=\"time\" name=\"start\" required value=\"${m.start}\"></label>\n <label class=\"bs-label\">Fin<input class=\"bs-input\" type=\"time\" name=\"end\" required value=\"${m.end}\"></label>\n <label class=\"bs-label\">Lieu<input class=\"bs-input\" name=\"place\" value=\"${esc(m.place)}\"></label>\n <label class=\"bs-label\">Participants<input class=\"bs-input\" name=\"people\" value=\"${esc(m.people)}\"></label>\n <label class=\"bs-label\">Catégorie<select class=\"bs-select\" name=\"cat\">${Object.keys(CAT).map(c=>`<option ${c===m.cat?'selected':''}>${c}</option>`).join('')}</select></label>\n <label class=\"bs-label\" style=\"flex-direction:row;align-items:center;gap:8px\"><input type=\"checkbox\" name=\"important\" ${m.important?'checked':''}> Rendez-vous important</label></div>\n <div class=\"bs-row\" style=\"margin-top:14px\"><button class=\"bs-btn bs-btn-primary\" type=\"submit\">Enregistrer</button><button class=\"bs-btn bs-btn-ghost\" type=\"button\" id=\"cancel\">Annuler</button></div></form>`;\n $('#cancel').onclick=()=>{showForm=false;editing=null;render()};\n $('#f').onsubmit=e=>{e.preventDefault();const f=new FormData(e.target);\n  const o={date:f.get('date'),start:f.get('start'),end:f.get('end'),title:f.get('title').trim(),place:f.get('place').trim(),people:f.get('people').trim(),cat:f.get('cat'),important:!!f.get('important')};\n  if(o.end<=o.start){alert(\"L'heure de fin doit suivre l'heure de début.\");return}\n  if(editing)Object.assign(M.find(x=>x.id===editing),o);else M.push({id:uid(),...o,prep:[]});\n  sel=o.date;showForm=false;editing=null;save();render()};\n}\n$('#addBtn').onclick=()=>{editing=null;showForm=true;render()};\nload();\n</script></body></html>",
+    "tasks": [],
+    "actions": []
+  },
+  "store": [
+    {
+      "key": "meetings",
+      "value": [
+        {
+          "cat": "Interne",
+          "date": "2026-11-23",
+          "end": "10:00",
+          "id": "m1",
+          "important": true,
+          "people": "Comex",
+          "place": "Salle Étoile",
+          "prep": [
+            {
+              "d": true,
+              "t": "Relire le tableau de bord des ventes"
+            },
+            {
+              "d": true,
+              "t": "Valider l'ordre du jour avec Claire"
+            }
+          ],
+          "start": "09:00",
+          "title": "Comité de direction hebdomadaire"
+        },
+        {
+          "cat": "Finance",
+          "date": "2026-11-23",
+          "end": "12:30",
+          "id": "m2",
+          "important": true,
+          "people": "Marc Lefèvre (Finance)",
+          "place": "Visio",
+          "prep": [
+            {
+              "d": true,
+              "t": "Imprimer le budget consolidé"
+            },
+            {
+              "d": false,
+              "t": "Lister les 3 arbitrages à trancher"
+            }
+          ],
+          "start": "11:00",
+          "title": "Revue du budget 2027"
+        },
+        {
+          "cat": "RH",
+          "date": "2026-11-23",
+          "end": "15:30",
+          "id": "m3",
+          "important": false,
+          "people": "Sophie Armand (RH)",
+          "place": "Bureau 4.12",
+          "prep": [
+            {
+              "d": true,
+              "t": "Relire le CV et la grille d'entretien"
+            }
+          ],
+          "start": "14:30",
+          "title": "Entretien candidat, direction commerciale"
+        },
+        {
+          "cat": "Externe",
+          "date": "2026-11-23",
+          "end": "17:00",
+          "id": "m4",
+          "important": false,
+          "people": "Hélène Roux",
+          "place": "Téléphone",
+          "prep": [
+            {
+              "d": true,
+              "t": "Rappeler les conditions du prêt en cours"
+            }
+          ],
+          "start": "16:30",
+          "title": "Appel Banque Rhône"
+        },
+        {
+          "cat": "Client",
+          "date": "2026-11-24",
+          "end": "10:00",
+          "id": "m5",
+          "important": true,
+          "people": "Paul Delmas",
+          "place": "Hôtel Bellecour",
+          "prep": [
+            {
+              "d": true,
+              "t": "Fiche client à jour (historique, litiges)"
+            },
+            {
+              "d": true,
+              "t": "Réserver la table"
+            }
+          ],
+          "start": "08:30",
+          "title": "Petit-déjeuner client Delmas"
+        },
+        {
+          "cat": "Interne",
+          "date": "2026-11-24",
+          "end": "11:30",
+          "id": "m6",
+          "important": false,
+          "people": "Équipe produit",
+          "place": "Salle Atelier",
+          "prep": [
+            {
+              "d": true,
+              "t": "Lire la note sur la feuille de route"
+            }
+          ],
+          "start": "10:30",
+          "title": "Comité produit"
+        },
+        {
+          "cat": "RH",
+          "date": "2026-11-24",
+          "end": "15:00",
+          "id": "m7",
+          "important": false,
+          "people": "Sophie Armand",
+          "place": "Bureau 4.12",
+          "prep": [
+            {
+              "d": true,
+              "t": "Récupérer le budget formation restant"
+            }
+          ],
+          "start": "14:00",
+          "title": "Point RH, plan de formation"
+        },
+        {
+          "cat": "Interne",
+          "date": "2026-11-24",
+          "end": "17:30",
+          "id": "m8",
+          "important": true,
+          "people": "Claire Duval, Marc Lefèvre",
+          "place": "Salle Étoile",
+          "prep": [
+            {
+              "d": true,
+              "t": "Finaliser les 12 diapositives"
+            },
+            {
+              "d": false,
+              "t": "Préparer les réponses aux questions probables"
+            }
+          ],
+          "start": "16:00",
+          "title": "Répétition de la présentation au conseil"
+        },
+        {
+          "cat": "Interne",
+          "date": "2026-11-25",
+          "end": "11:00",
+          "id": "m9",
+          "important": false,
+          "people": "Directeurs de service",
+          "place": "Salle Atelier",
+          "prep": [
+            {
+              "d": true,
+              "t": "Relire les indicateurs du T4"
+            },
+            {
+              "d": false,
+              "t": "Noter les écarts à commenter"
+            }
+          ],
+          "start": "09:30",
+          "title": "Revue de performance trimestrielle"
+        },
+        {
+          "cat": "Client",
+          "date": "2026-11-25",
+          "end": "14:00",
+          "id": "m10",
+          "important": true,
+          "people": "Nadia Benali (Altéa)",
+          "place": "Restaurant Le Cèdre",
+          "prep": [
+            {
+              "d": false,
+              "t": "Relire le projet de contrat de partenariat"
+            },
+            {
+              "d": false,
+              "t": "Confirmer la réservation"
+            }
+          ],
+          "start": "12:30",
+          "title": "Déjeuner partenaire Altéa"
+        },
+        {
+          "cat": "Interne",
+          "date": "2026-11-25",
+          "end": "16:30",
+          "id": "m11",
+          "important": true,
+          "people": "Claire Duval",
+          "place": "Bureau direction",
+          "prep": [
+            {
+              "d": false,
+              "t": "Vérifier les annexes financières"
+            },
+            {
+              "d": false,
+              "t": "Envoyer le dossier aux administrateurs"
+            }
+          ],
+          "start": "15:30",
+          "title": "Dossier du conseil : relecture finale"
+        },
+        {
+          "cat": "Externe",
+          "date": "2026-11-26",
+          "end": "13:00",
+          "id": "m12",
+          "important": true,
+          "people": "Administrateurs",
+          "place": "Siège, salle du conseil",
+          "prep": [
+            {
+              "d": false,
+              "t": "Dossier papier pour chaque administrateur"
+            },
+            {
+              "d": false,
+              "t": "Valider le déjeuner et l'accueil"
+            },
+            {
+              "d": false,
+              "t": "Relire les points de vote"
+            }
+          ],
+          "start": "10:00",
+          "title": "Conseil d'administration"
+        },
+        {
+          "cat": "Interne",
+          "date": "2026-11-26",
+          "end": "15:15",
+          "id": "m13",
+          "important": false,
+          "people": "Comex",
+          "place": "Salle Étoile",
+          "prep": [
+            {
+              "d": false,
+              "t": "Rédiger les décisions prises en séance"
+            }
+          ],
+          "start": "14:30",
+          "title": "Débrief du conseil avec le comité de direction"
+        },
+        {
+          "cat": "Externe",
+          "date": "2026-11-26",
+          "end": "17:00",
+          "id": "m14",
+          "important": false,
+          "people": "Me Garnier",
+          "place": "Visio",
+          "prep": [
+            {
+              "d": false,
+              "t": "Transmettre les remarques du déjeuner"
+            }
+          ],
+          "start": "16:00",
+          "title": "Point juridique, contrat Altéa"
+        },
+        {
+          "cat": "Interne",
+          "date": "2026-11-27",
+          "end": "12:00",
+          "id": "m15",
+          "important": true,
+          "people": "45 managers",
+          "place": "Centre de conférences",
+          "prep": [
+            {
+              "d": false,
+              "t": "Préparer le discours d'ouverture"
+            },
+            {
+              "d": false,
+              "t": "Vérifier le support de présentation"
+            }
+          ],
+          "start": "09:00",
+          "title": "Séminaire des managers"
+        },
+        {
+          "cat": "RH",
+          "date": "2026-11-27",
+          "end": "14:45",
+          "id": "m16",
+          "important": false,
+          "people": "Marc Lefèvre",
+          "place": "Bureau direction",
+          "prep": [
+            {
+              "d": false,
+              "t": "Relire les objectifs de l'année"
+            }
+          ],
+          "start": "14:00",
+          "title": "Entretien individuel avec le DAF"
+        },
+        {
+          "cat": "Interne",
+          "date": "2026-11-27",
+          "end": "16:45",
+          "id": "m17",
+          "important": false,
+          "people": "Claire Duval (assistante)",
+          "place": "Bureau direction",
+          "prep": [],
+          "start": "16:00",
+          "title": "Bilan de la semaine et plan de la suivante"
+        }
+      ]
+    },
+    {
+      "key": "priorities",
+      "value": [
+        {
+          "date": "2026-11-23",
+          "done": true,
+          "id": "p1",
+          "text": "Boucler les arbitrages du budget 2027"
+        },
+        {
+          "date": "2026-11-23",
+          "done": true,
+          "id": "p2",
+          "text": "Répondre aux candidats présélectionnés"
+        },
+        {
+          "date": "2026-11-24",
+          "done": true,
+          "id": "p3",
+          "text": "Signer les derniers bons de commande"
+        },
+        {
+          "date": "2026-11-24",
+          "done": true,
+          "id": "p4",
+          "text": "Valider la présentation du conseil"
+        },
+        {
+          "date": "2026-11-25",
+          "done": false,
+          "id": "p5",
+          "text": "Envoyer le dossier du conseil avant 17 h"
+        },
+        {
+          "date": "2026-11-25",
+          "done": false,
+          "id": "p6",
+          "text": "Relire le contrat Altéa avant le déjeuner"
+        },
+        {
+          "date": "2026-11-25",
+          "done": false,
+          "id": "p7",
+          "text": "Valider les notes de frais du mois"
+        },
+        {
+          "date": "2026-11-26",
+          "done": false,
+          "id": "p8",
+          "text": "Conduire le conseil d'administration"
+        },
+        {
+          "date": "2026-11-26",
+          "done": false,
+          "id": "p9",
+          "text": "Remercier les administrateurs par courriel"
+        },
+        {
+          "date": "2026-11-27",
+          "done": false,
+          "id": "p10",
+          "text": "Annoncer les priorités 2027 aux managers"
+        },
+        {
+          "date": "2026-11-27",
+          "done": false,
+          "id": "p11",
+          "text": "Préparer l'agenda de la semaine du 30/11"
+        }
+      ]
+    }
+  ],
+  "meta": {
+    "description": "La semaine de la direction : rendez-vous, priorités et préparation des réunions.",
+    "category": "assistant",
+    "locale": "fr"
+  }
+}

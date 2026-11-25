@@ -4,6 +4,7 @@
 
 pub mod actions;
 pub mod app;
+pub mod catalog;
 pub mod db;
 pub mod mcp;
 pub mod memory;

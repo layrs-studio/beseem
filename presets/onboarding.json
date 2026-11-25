@@ -1,0 +1,357 @@
+{
+  "format": "beseem.view",
+  "version": 1,
+  "exportedAt": "2026-11-25T22:08:12.546Z",
+  "view": {
+    "title": "Arrivée des nouveaux collaborateurs",
+    "need": "Suivre l'arrivée des nouveaux collaborateurs : pour chaque personne, une liste de tâches (matériel, accès, formation, rendez-vous) avec l'avancement et ce qui est en retard.",
+    "layout": {
+      "promptDock": "bottom"
+    },
+    "html": "<!DOCTYPE html>\n<html lang=\"fr\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<style>\n.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:16px;align-items:start}\n.task{display:grid;grid-template-columns:auto 1fr auto;gap:10px;align-items:center;padding:9px 0;border-top:1px solid var(--bs-line)}\n.task:first-of-type{border-top:0}\n.task .t{font-size:14px;line-height:1.3}\n.task.done .t{text-decoration:line-through;color:var(--bs-muted)}\n.task .meta{font-size:12px;color:var(--bs-muted);display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:3px}\n.task.late .when{color:var(--bs-danger);font-weight:600}\n.task input[type=checkbox]{width:18px;height:18px;accent-color:var(--bs-accent);cursor:pointer}\n.task input[type=date]{font:inherit;font-size:12px;border:1px solid var(--bs-line);background:var(--bs-surface);color:var(--bs-text);border-radius:6px;padding:2px 4px}\n.x{opacity:.4}.x:hover{opacity:1}\n.head{display:flex;gap:12px;align-items:center;margin-bottom:12px}\n.head h3{margin:0;font-family:var(--bs-font-serif);font-size:18px}\n.sub{font-size:12.5px;color:var(--bs-muted)}\n.bar{display:flex;gap:10px;flex-wrap:wrap;margin:20px 0 16px;align-items:center}\n.bar .bs-input{max-width:260px}\n.form{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;align-items:end}\n.mini{display:grid;grid-template-columns:1fr auto auto auto;gap:6px;margin-top:10px}\n@media(max-width:520px){.mini{grid-template-columns:1fr 1fr}}\n.note{font-size:12px;color:var(--bs-muted);margin-top:28px}\n</style></head><body>\n<div class=\"bs-page\">\n<div class=\"bs-header\"><div><div class=\"bs-eyebrow\">Ressources humaines</div>\n<h1 class=\"bs-title\">Les <span class=\"bs-mark\">arrivées</span> à préparer</h1>\n<div class=\"bs-subtitle\">Matériel, accès, formations et rendez-vous de chaque nouvelle personne, avec ce qui est en retard.</div></div>\n<div class=\"bs-spacer\"></div><button class=\"bs-btn bs-btn-primary\" id=\"addHire\">Nouvelle arrivée</button></div>\n\n<div class=\"bs-grid bs-stagger\" id=\"stats\" style=\"margin-top:20px\"></div>\n<div id=\"formZone\"></div>\n<div class=\"bar\">\n<input class=\"bs-input\" id=\"q\" type=\"search\" placeholder=\"Rechercher une personne ou une tâche\">\n<select class=\"bs-select\" id=\"fc\" style=\"max-width:190px\"><option value=\"\">Toutes les catégories</option><option value=\"materiel\">Matériel</option><option value=\"acces\">Accès</option><option value=\"formation\">Formation</option><option value=\"rdv\">Rendez-vous</option></select>\n<div class=\"bs-tabs\" id=\"tabs\"><button class=\"bs-tab active\" data-m=\"all\">Tous</button><button class=\"bs-tab\" data-m=\"late\">En retard</button><button class=\"bs-tab\" data-m=\"open\">À faire</button></div>\n</div>\n<div id=\"list\" class=\"cards\"></div>\n<div class=\"note\">Données de démonstration, à remplacer par vos propres arrivées.</div>\n</div>\n<script>\nconst CATS={materiel:['Matériel','--bs-sky'],acces:['Accès','--bs-teal'],formation:['Formation','--bs-honey'],rdv:['Rendez-vous','--bs-rose']};\nconst OWNERS=['Informatique','Ressources humaines','Services généraux','Manager'];\nconst pad=n=>String(n).padStart(2,'0');\nconst d0=new Date();const TODAY=d0.getFullYear()+'-'+pad(d0.getMonth()+1)+'-'+pad(d0.getDate());\nlet hires=[],mode='all',adding=null,showForm=false;\nconst esc=s=>String(s??'').replace(/[&<>\"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[c]));\nconst fmt=s=>{if(!s)return'';const[y,m,d]=s.split('-');return d+'/'+m+'/'+y};\nconst days=(a,b)=>Math.round((new Date(b)-new Date(a))/864e5);\nconst addDays=(s,n)=>{const d=new Date(s+'T12:00:00');d.setDate(d.getDate()+n);return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())};\nconst late=t=>!t.done&&t.due&&t.due<TODAY;\nconst save=()=>beseem.store.set('hires',hires);\nconst $=id=>document.getElementById(id);\nfunction startLabel(s){const n=days(TODAY,s);if(n===0)return\"Arrive aujourd'hui\";if(n===1)return'Arrive demain';if(n>1)return'Arrive dans '+n+' jours';if(n===-1)return'Arrivé hier';return'Arrivé depuis '+(-n)+' jours'}\nfunction stats(){\nconst all=hires.flatMap(h=>h.tasks);const done=all.filter(t=>t.done).length;const l=all.filter(late).length;\nconst soon=hires.filter(h=>{const n=days(TODAY,h.start);return n>=0&&n<=7}).length;\nconst pct=all.length?Math.round(done/all.length*100):0;\n$('stats').innerHTML=\n`<div class=\"bs-stat sky\"><div class=\"bs-stat-label\">Personnes suivies</div><div class=\"bs-stat-value\">${hires.length}</div></div>\n<div class=\"bs-stat sage\"><div class=\"bs-stat-label\">Avancement global</div><div class=\"bs-stat-value\">${pct} %</div><div class=\"bs-stat-trend\">${done} tâches sur ${all.length}</div></div>\n<div class=\"bs-stat rose\"><div class=\"bs-stat-label\">Tâches en retard</div><div class=\"bs-stat-value\">${l}</div></div>\n<div class=\"bs-stat honey\"><div class=\"bs-stat-label\">Arrivées sous 7 jours</div><div class=\"bs-stat-value\">${soon}</div></div>`;}\nfunction card(h){\nconst q=$('q').value.trim().toLowerCase(),fc=$('fc').value;\nlet ts=h.tasks.filter(t=>(!fc||t.cat===fc)&&(mode==='all'||(mode==='late'?late(t):!t.done)));\nconst personMatch=q&&(h.name+' '+h.role+' '+h.team).toLowerCase().includes(q);\nif(q&&!personMatch)ts=ts.filter(t=>(t.title+' '+t.owner).toLowerCase().includes(q));\nif(!ts.length&&(mode!=='all'||fc||(q&&!personMatch)))return'';\nts.sort((a,b)=>(a.done-b.done)||(a.due||'').localeCompare(b.due||''));\nconst done=h.tasks.filter(t=>t.done).length,nl=h.tasks.filter(late).length,pct=h.tasks.length?Math.round(done/h.tasks.length*100):0;\nconst ini=h.name.split(' ').map(w=>w[0]).slice(0,2).join('');\nconst rows=ts.map(t=>{const c=CATS[t.cat]||CATS.rdv;return `<div class=\"task ${t.done?'done':''} ${late(t)?'late':''}\">\n<input type=\"checkbox\" ${t.done?'checked':''} data-tog=\"${h.id}|${t.id}\" aria-label=\"Terminée\">\n<div><div class=\"t\">${esc(t.title)}</div><div class=\"meta\"><span class=\"bs-badge\" style=\"--c:var(${c[1]})\"><span class=\"bs-dot\" style=\"--c:var(${c[1]})\"></span> ${c[0]}</span><span>${esc(t.owner)}</span><span class=\"when\">${late(t)?'En retard · ':''}<input type=\"date\" value=\"${t.due||''}\" data-due=\"${h.id}|${t.id}\"></span></div></div>\n<button class=\"bs-btn bs-btn-ghost bs-btn-sm x\" data-del=\"${h.id}|${t.id}\" title=\"Supprimer la tâche\" aria-label=\"Supprimer la tâche\">×</button></div>`}).join('')||'<div class=\"sub\">Aucune tâche à afficher.</div>';\nconst form=adding===h.id?`<form class=\"mini\" data-add=\"${h.id}\"><input class=\"bs-input\" name=\"title\" placeholder=\"Nouvelle tâche\" required>\n<select class=\"bs-select\" name=\"cat\">${Object.entries(CATS).map(([k,v])=>`<option value=\"${k}\">${v[0]}</option>`).join('')}</select>\n<input class=\"bs-input\" type=\"date\" name=\"due\" value=\"${addDays(TODAY,3)}\"><button class=\"bs-btn bs-btn-primary bs-btn-sm\">Ajouter</button></form>`:'';\nreturn `<div class=\"bs-card bs-settle\"><div class=\"head\"><div class=\"bs-avatar\" style=\"--c:var(--bs-${h.color});--c-soft:var(--bs-${h.color}-soft)\">${esc(ini)}</div>\n<div style=\"flex:1;min-width:0\"><h3>${esc(h.name)}</h3><div class=\"sub\">${esc(h.role)} · ${esc(h.team)}</div></div>\n<button class=\"bs-btn bs-btn-ghost bs-btn-sm x\" data-rm=\"${h.id}\" title=\"Retirer cette personne\" aria-label=\"Retirer cette personne\">×</button></div>\n<div class=\"row sub\" style=\"display:flex;justify-content:space-between;gap:8px;margin-bottom:6px\"><span>${startLabel(h.start)} · ${fmt(h.start)}</span><span>Manager : ${esc(h.manager)}</span></div>\n<div class=\"bs-progress\"><i style=\"width:${pct}%;--c:var(--bs-${nl?'danger':'sage'})\"></i></div>\n<div class=\"bs-row\" style=\"margin:8px 0 8px;gap:8px\"><span class=\"sub\">${done}/${h.tasks.length} terminées</span>${nl?`<span class=\"bs-badge danger\">${nl} en retard</span>`:(pct===100?'<span class=\"bs-badge success\">Prêt</span>':'')}</div>\n${rows}${form}\n<div style=\"margin-top:10px\"><button class=\"bs-btn bs-btn-soft bs-btn-sm\" data-show=\"${h.id}\">${adding===h.id?'Fermer':'Ajouter une tâche'}</button></div></div>`}\nfunction render(){stats();\nconst html=[...hires].sort((a,b)=>a.start.localeCompare(b.start)).map(card).join('');\n$('list').innerHTML=html||`<div class=\"bs-empty\" style=\"grid-column:1/-1\"><strong>${hires.length?'Rien ne correspond à ce filtre':'Aucune arrivée suivie'}</strong>${hires.length?'Modifiez la recherche ou le filtre.':'Ajoutez une première personne avec « Nouvelle arrivée ».'}</div>`;}\nfunction renderForm(){$('formZone').innerHTML=showForm?`<form class=\"bs-card bs-pop\" id=\"hf\" style=\"margin-top:16px\"><div class=\"bs-card-title\">Nouvelle arrivée</div><div class=\"form\">\n<label class=\"bs-label\">Nom<input class=\"bs-input\" name=\"name\" required></label>\n<label class=\"bs-label\">Poste<input class=\"bs-input\" name=\"role\" required></label>\n<label class=\"bs-label\">Équipe<input class=\"bs-input\" name=\"team\"></label>\n<label class=\"bs-label\">Manager<input class=\"bs-input\" name=\"manager\"></label>\n<label class=\"bs-label\">Date d'arrivée<input class=\"bs-input\" type=\"date\" name=\"start\" required value=\"${addDays(TODAY,14)}\"></label>\n<div class=\"bs-row\"><button class=\"bs-btn bs-btn-primary\">Créer avec les tâches habituelles</button><button type=\"button\" class=\"bs-btn bs-btn-ghost\" id=\"cancel\">Annuler</button></div></div></form>`:'';}\ndocument.addEventListener('submit',async e=>{e.preventDefault();const f=e.target;\nif(f.id==='hf'){const v=Object.fromEntries(new FormData(f));const id='h'+Date.now();const cols=['sage','clay','sky','rose','honey','teal'];const s=v.start;\nconst T=[['Ordinateur portable et téléphone','materiel','Informatique',-4],['Badge d\\'accès au bâtiment','materiel','Services généraux',-2],['Compte de messagerie et agenda','acces','Informatique',-2],['Accès aux outils du poste','acces','Informatique',-1],['Formation sécurité informatique','formation','Informatique',5],['Accueil par le manager','rdv','Manager',0],['Point à la fin de la première semaine','rdv','Manager',5]];\nhires.push({id,name:v.name,role:v.role,team:v.team||'',manager:v.manager||'',start:s,color:cols[hires.length%6],tasks:T.map((t,i)=>({id:id+'t'+i,title:t[0],cat:t[1],owner:t[2]==='Manager'?(v.manager||'Manager'):t[2],due:addDays(s,t[3]),done:false}))});\nshowForm=false;renderForm();await save();render();}\nelse if(f.dataset.add){const v=Object.fromEntries(new FormData(f));const h=hires.find(x=>x.id===f.dataset.add);h.tasks.push({id:'t'+Date.now(),title:v.title,cat:v.cat,owner:h.manager||'Manager',due:v.due,done:false});adding=null;await save();render();}});\ndocument.addEventListener('click',async e=>{const b=e.target.closest('[data-del],[data-rm],[data-show],#addHire,#cancel,[data-m]');if(!b)return;\nif(b.id==='addHire'){showForm=true;renderForm();}\nelse if(b.id==='cancel'){showForm=false;renderForm();}\nelse if(b.dataset.m){mode=b.dataset.m;document.querySelectorAll('#tabs .bs-tab').forEach(t=>t.classList.toggle('active',t===b));render();}\nelse if(b.dataset.show){adding=adding===b.dataset.show?null:b.dataset.show;render();}\nelse if(b.dataset.rm){const h=hires.find(x=>x.id===b.dataset.rm);if(confirm('Retirer '+h.name+' et toutes ses tâches ?')){hires=hires.filter(x=>x!==h);await save();render();}}\nelse if(b.dataset.del){const[hi,ti]=b.dataset.del.split('|');const h=hires.find(x=>x.id===hi);const t=h.tasks.find(x=>x.id===ti);if(confirm('Supprimer la tâche « '+t.title+' » ?')){h.tasks=h.tasks.filter(x=>x!==t);await save();render();}}});\ndocument.addEventListener('change',async e=>{const t=e.target;\nif(t.dataset.tog){const[hi,ti]=t.dataset.tog.split('|');hires.find(x=>x.id===hi).tasks.find(x=>x.id===ti).done=t.checked;await save();render();}\nelse if(t.dataset.due){const[hi,ti]=t.dataset.due.split('|');hires.find(x=>x.id===hi).tasks.find(x=>x.id===ti).due=t.value;await save();render();}\nelse if(t.id==='fc')render();});\n$('q').addEventListener('input',render);\nbeseem.store.onChange(async k=>{if(k==='hires'){hires=(await beseem.store.get('hires'))||[];render();}});\n(async()=>{hires=(await beseem.store.get('hires'))||[];render();})();\n</script></body></html>",
+    "tasks": [],
+    "actions": []
+  },
+  "store": [
+    {
+      "key": "hires",
+      "value": [
+        {
+          "color": "sage",
+          "id": "h1",
+          "manager": "Nadia Berger",
+          "name": "Camille Roux",
+          "role": "Comptable fournisseurs",
+          "start": "2026-11-16",
+          "tasks": [
+            {
+              "cat": "materiel",
+              "done": true,
+              "due": "2026-11-13",
+              "id": "a1",
+              "owner": "Informatique",
+              "title": "Ordinateur portable et écran"
+            },
+            {
+              "cat": "materiel",
+              "done": true,
+              "due": "2026-11-13",
+              "id": "a2",
+              "owner": "Services généraux",
+              "title": "Badge d'accès au bâtiment"
+            },
+            {
+              "cat": "acces",
+              "done": true,
+              "due": "2026-11-13",
+              "id": "a3",
+              "owner": "Informatique",
+              "title": "Compte de messagerie et agenda"
+            },
+            {
+              "cat": "acces",
+              "done": false,
+              "due": "2026-11-18",
+              "id": "a4",
+              "owner": "Informatique",
+              "title": "Accès au logiciel comptable"
+            },
+            {
+              "cat": "formation",
+              "done": false,
+              "due": "2026-11-20",
+              "id": "a5",
+              "owner": "Nadia Berger",
+              "title": "Formation procédure de paiement"
+            },
+            {
+              "cat": "rdv",
+              "done": true,
+              "due": "2026-11-20",
+              "id": "a6",
+              "owner": "Nadia Berger",
+              "title": "Point de fin de première semaine"
+            },
+            {
+              "cat": "rdv",
+              "done": false,
+              "due": "2026-12-02",
+              "id": "a7",
+              "owner": "Nadia Berger",
+              "title": "Rencontre avec le directeur financier"
+            }
+          ],
+          "team": "Finance"
+        },
+        {
+          "color": "clay",
+          "id": "h2",
+          "manager": "Julie Moreau",
+          "name": "Thomas Duval",
+          "role": "Commercial grands comptes",
+          "start": "2026-11-23",
+          "tasks": [
+            {
+              "cat": "materiel",
+              "done": true,
+              "due": "2026-11-20",
+              "id": "b1",
+              "owner": "Informatique",
+              "title": "Ordinateur portable et téléphone"
+            },
+            {
+              "cat": "acces",
+              "done": true,
+              "due": "2026-11-23",
+              "id": "b2",
+              "owner": "Informatique",
+              "title": "Accès au CRM"
+            },
+            {
+              "cat": "materiel",
+              "done": false,
+              "due": "2026-11-24",
+              "id": "b3",
+              "owner": "Services généraux",
+              "title": "Carte carburant"
+            },
+            {
+              "cat": "formation",
+              "done": false,
+              "due": "2026-11-27",
+              "id": "b4",
+              "owner": "Julie Moreau",
+              "title": "Formation produits et tarifs"
+            },
+            {
+              "cat": "rdv",
+              "done": false,
+              "due": "2026-12-04",
+              "id": "b5",
+              "owner": "Julie Moreau",
+              "title": "Accompagnement chez un client"
+            },
+            {
+              "cat": "rdv",
+              "done": true,
+              "due": "2026-11-23",
+              "id": "b6",
+              "owner": "Ressources humaines",
+              "title": "Signature des documents RH"
+            }
+          ],
+          "team": "Ventes"
+        },
+        {
+          "color": "sky",
+          "id": "h3",
+          "manager": "Karim Haddad",
+          "name": "Hugo Lefèvre",
+          "role": "Développeur back-end",
+          "start": "2026-11-30",
+          "tasks": [
+            {
+              "cat": "materiel",
+              "done": true,
+              "due": "2026-11-26",
+              "id": "c1",
+              "owner": "Informatique",
+              "title": "Ordinateur portable (config développeur)"
+            },
+            {
+              "cat": "acces",
+              "done": false,
+              "due": "2026-11-27",
+              "id": "c2",
+              "owner": "Karim Haddad",
+              "title": "Accès au dépôt de code et à l'intégration continue"
+            },
+            {
+              "cat": "acces",
+              "done": false,
+              "due": "2026-11-24",
+              "id": "c3",
+              "owner": "Informatique",
+              "title": "Accès VPN et environnement de test"
+            },
+            {
+              "cat": "formation",
+              "done": false,
+              "due": "2026-12-04",
+              "id": "c4",
+              "owner": "Informatique",
+              "title": "Formation sécurité informatique"
+            },
+            {
+              "cat": "rdv",
+              "done": false,
+              "due": "2026-11-30",
+              "id": "c5",
+              "owner": "Karim Haddad",
+              "title": "Déjeuner d'accueil avec l'équipe"
+            },
+            {
+              "cat": "materiel",
+              "done": false,
+              "due": "2026-11-27",
+              "id": "c6",
+              "owner": "Services généraux",
+              "title": "Badge d'accès au bâtiment"
+            }
+          ],
+          "team": "Technique"
+        },
+        {
+          "color": "rose",
+          "id": "h4",
+          "manager": "Paul Girard",
+          "name": "Inès Marchand",
+          "role": "Chargée de recrutement",
+          "start": "2026-12-07",
+          "tasks": [
+            {
+              "cat": "materiel",
+              "done": false,
+              "due": "2026-12-03",
+              "id": "d1",
+              "owner": "Informatique",
+              "title": "Ordinateur portable"
+            },
+            {
+              "cat": "acces",
+              "done": false,
+              "due": "2026-12-04",
+              "id": "d2",
+              "owner": "Paul Girard",
+              "title": "Accès au logiciel de suivi des candidatures"
+            },
+            {
+              "cat": "formation",
+              "done": false,
+              "due": "2026-12-11",
+              "id": "d3",
+              "owner": "Paul Girard",
+              "title": "Formation droit du travail (bases)"
+            },
+            {
+              "cat": "rdv",
+              "done": false,
+              "due": "2026-12-07",
+              "id": "d4",
+              "owner": "Paul Girard",
+              "title": "Présentation des postes ouverts"
+            },
+            {
+              "cat": "rdv",
+              "done": true,
+              "due": "2026-11-24",
+              "id": "d5",
+              "owner": "Ressources humaines",
+              "title": "Contrat signé et dossier complet"
+            }
+          ],
+          "team": "Ressources humaines"
+        },
+        {
+          "color": "honey",
+          "id": "h5",
+          "manager": "Élise Fontaine",
+          "name": "Sofia Benali",
+          "role": "Responsable marketing",
+          "start": "2026-12-14",
+          "tasks": [
+            {
+              "cat": "materiel",
+              "done": false,
+              "due": "2026-12-09",
+              "id": "e1",
+              "owner": "Informatique",
+              "title": "Ordinateur portable et licences de création"
+            },
+            {
+              "cat": "acces",
+              "done": false,
+              "due": "2026-12-11",
+              "id": "e2",
+              "owner": "Élise Fontaine",
+              "title": "Accès aux réseaux sociaux de l'entreprise"
+            },
+            {
+              "cat": "formation",
+              "done": false,
+              "due": "2026-12-16",
+              "id": "e3",
+              "owner": "Élise Fontaine",
+              "title": "Formation charte graphique"
+            },
+            {
+              "cat": "rdv",
+              "done": false,
+              "due": "2026-12-15",
+              "id": "e4",
+              "owner": "Élise Fontaine",
+              "title": "Présentation à l'équipe de direction"
+            },
+            {
+              "cat": "rdv",
+              "done": false,
+              "due": "2026-12-18",
+              "id": "e5",
+              "owner": "Élise Fontaine",
+              "title": "Réunion avec l'agence partenaire"
+            }
+          ],
+          "team": "Marketing"
+        },
+        {
+          "color": "teal",
+          "id": "h6",
+          "manager": "Karim Haddad",
+          "name": "Marc Olivier",
+          "role": "Technicien support",
+          "start": "2027-01-04",
+          "tasks": [
+            {
+              "cat": "materiel",
+              "done": false,
+              "due": "2026-12-18",
+              "id": "f1",
+              "owner": "Informatique",
+              "title": "Ordinateur portable et casque"
+            },
+            {
+              "cat": "acces",
+              "done": false,
+              "due": "2026-12-22",
+              "id": "f2",
+              "owner": "Informatique",
+              "title": "Accès à l'outil de tickets"
+            },
+            {
+              "cat": "formation",
+              "done": false,
+              "due": "2027-01-08",
+              "id": "f3",
+              "owner": "Karim Haddad",
+              "title": "Formation relation client"
+            },
+            {
+              "cat": "rdv",
+              "done": false,
+              "due": "2027-01-04",
+              "id": "f4",
+              "owner": "Services généraux",
+              "title": "Visite des locaux"
+            }
+          ],
+          "team": "Technique"
+        }
+      ]
+    }
+  ],
+  "meta": {
+    "description": "L'arrivée des nouveaux collaborateurs, tâche par tâche.",
+    "category": "hr",
+    "locale": "fr"
+  }
+}

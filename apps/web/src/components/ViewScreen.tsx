@@ -6,11 +6,78 @@ import { Canvas } from "./Canvas.tsx";
 import { Avatar, Icon } from "./icons.tsx";
 import { ModelPicker } from "./ModelPicker.tsx";
 import { ViewSettings } from "./ViewSettings.tsx";
-import { Button, ErrorNote, IconButton, Spinner, Thinking, errorMessage } from "./ui.tsx";
+import { Button, Dialog, ErrorNote, IconButton, Spinner, Thinking, errorMessage } from "./ui.tsx";
 
-function versionSummary(summary: string, restoredFrom: number | null): string {
+function versionSummary(summary: string, restoredFrom: number | null, author?: string): string {
   if (restoredFrom !== null) return t("version.restored", { version: restoredFrom });
+  if (!summary && author === "system") return t("version.imported");
   return summary || t("version.updated");
+}
+
+/** Saves a JSON file in the user's downloads. */
+function downloadJson(filename: string, data: unknown) {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function fileName(title: string) {
+  const base = title.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-zA-Z0-9]+/g, "-").replace(/^-|-$/g, "").toLowerCase();
+  return `${base || "vue"}.beseem.json`;
+}
+
+/** Export as a file, with or without the view's data, or copy the JSON. */
+function ExportDialog({ view, onClose }: { view: View; onClose: () => void }) {
+  const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState<string | null>(null);
+  const act = async (withData: boolean, copy = false) => {
+    setError(null);
+    try {
+      const exported = await store.rpc.call("view.export", { viewId: view.id, withData });
+      if (copy) {
+        await navigator.clipboard.writeText(JSON.stringify(exported, null, 2));
+        setDone(t("export.copied"));
+      } else {
+        downloadJson(fileName(view.title), exported);
+        setDone(t("export.saved"));
+      }
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  };
+  return (
+    <Dialog title={t("export.title", { view: view.title })} onClose={onClose}>
+      <div className="stack">
+        <p className="muted small">{t("export.help")}</p>
+        <button className="export-choice" onClick={() => void act(false)}>
+          <span className="example-icon"><Icon name="layout" size={16} /></span>
+          <span className="stack tight">
+            <strong>{t("export.template")}</strong>
+            <span className="muted small">{t("export.templateHint")}</span>
+          </span>
+        </button>
+        <button className="export-choice" onClick={() => void act(true)}>
+          <span className="example-icon"><Icon name="download" size={16} /></span>
+          <span className="stack tight">
+            <strong>{t("export.withData")}</strong>
+            <span className="muted small">{t("export.withDataHint")}</span>
+          </span>
+        </button>
+        <div className="row between">
+          <button className="link-btn small" onClick={() => void act(true, true)}>
+            <Icon name="copy" size={14} /> {t("export.copy")}
+          </button>
+          {done && <span className="success-note small">{done}</span>}
+        </div>
+        <ErrorNote error={error} />
+      </div>
+    </Dialog>
+  );
 }
 
 function toolLabel(name: string | null): string {
@@ -76,7 +143,7 @@ function VersionMenu({ view, data }: { view: View; data: ViewData }) {
             {versions.map((v) => (
               <li key={v.version} className={v.version === view.currentVersion ? "current" : ""}>
                 <div className="grow">
-                  <span className="version-number">v{v.version}</span> {versionSummary(v.summary, v.restoredFrom)}
+                  <span className="version-number">v{v.version}</span> {versionSummary(v.summary, v.restoredFrom, v.author)}
                   <div className="muted small">
                     {t(v.author === "ai" ? "version.byAi" : "version.byYou")} · {dateTimeFormat.format(new Date(v.createdAt))}
                   </div>
@@ -203,6 +270,15 @@ function PromptBox({
   };
 
   const history = dock === "right" || showHistory;
+  // The floating conversation closes with Escape, like any popover.
+  useEffect(() => {
+    if (dock === "right" || !showHistory) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShowHistory(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [dock, showHistory]);
   return (
     <div className={`prompt-box dock-${dock}`}>
       {dock === "right" && (
@@ -210,7 +286,14 @@ function PromptBox({
           <Icon name="chat" size={13} /> {t("view.conversation")}
         </div>
       )}
-      {history && <Timeline items={items} />}
+      {history &&
+        (dock === "right" ? (
+          <Timeline items={items} />
+        ) : (
+          <div className={`timeline-panel ${dock === "top" ? "below" : ""}`}>
+            <Timeline items={items} />
+          </div>
+        ))}
       <form
         className="prompt-form"
         onSubmit={(e) => {
@@ -288,6 +371,7 @@ export function ViewScreen({ viewId }: { viewId: string }) {
   const data = useViewData(viewId);
   const [expanded, setExpanded] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
 
   const items = useMemo(
     () => (data ? Object.values(data.items).sort((a, b) => a.createdAt.localeCompare(b.createdAt)) : []),
@@ -327,6 +411,7 @@ export function ViewScreen({ viewId }: { viewId: string }) {
         </div>
         <div className="view-actions">
           <VersionMenu view={view} data={data} />
+          {view.currentVersion > 0 && <IconButton icon="download" label={t("export.open")} onClick={() => setExportOpen(true)} />}
           <button className="chip" onClick={() => setSettingsOpen(true)} title={t("viewSettings.open")}>
             <Icon name="sliders" size={14} />
             {t("viewSettings.button")}
@@ -335,6 +420,7 @@ export function ViewScreen({ viewId }: { viewId: string }) {
         </div>
       </header>
       {settingsOpen && <ViewSettings view={view} workspace={workspace} onClose={() => setSettingsOpen(false)} />}
+      {exportOpen && <ExportDialog view={view} onClose={() => setExportOpen(false)} />}
       <div className="view-body">
         <div className="canvas-wrap">
           <div className={`canvas-frame ${activeRun && data.html ? "updating" : ""}`}>

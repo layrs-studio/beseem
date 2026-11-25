@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { SettingsDialog } from "./components/Accounts.tsx";
+import { CatalogPage } from "./components/CatalogPage.tsx";
 import { MemoryPage } from "./components/MemoryPage.tsx";
 import { NewView } from "./components/NewView.tsx";
 import { Sidebar } from "./components/Sidebar.tsx";
@@ -89,6 +90,8 @@ export function App() {
           <ViewScreen key={route.viewId} viewId={route.viewId} />
         ) : route.name === "memory" ? (
           <MemoryPage key={workspace.id} workspace={workspace} />
+        ) : route.name === "catalog" ? (
+          <CatalogPage workspace={workspace} />
         ) : (
           <NewView key={workspace.id} workspace={workspace} onOpenSettings={() => setSettingsOpen(true)} />
         )}
