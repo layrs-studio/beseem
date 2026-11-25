@@ -29,21 +29,20 @@ pub const CANVAS_DESIGN_DOC: &str = r#"Every canvas already contains Beseem's de
 - Text on a coloured fill is --bs-text on soft fills and --bs-on-accent on the accent; never a colour on a fill of the same colour. Check both themes in your head: every text must stay readable in light and dark.
 - Motion is gentle and alive: .bs-settle or .bs-pop on what appears, .bs-stagger on a container whose children settle one after another, cards and buttons lift softly on hover (already in the kit), numbers that count up when a view opens, .bs-skeleton while a task runs. 150-450 ms, soft springs; nothing loops forever except "work in progress"."#;
 
-pub fn build_system_prompt(view: &View, workspace: &Workspace, first_run: bool, memory: &str) -> String {
+/// The builder's instructions. They stay the same for every turn of a view (only the
+/// need and the workspace's name are in them), so the provider's prompt cache keeps the
+/// whole conversation: what changes from turn to turn goes in `build_turn_prompt`.
+pub fn build_system_prompt(view: &View, workspace: &Workspace) -> String {
     let api: String = CANVAS_API_DOC.lines().map(|l| format!("  {l}\n")).collect();
-    let step = if first_run {
-        "This is the first request. If the need is clear enough to build something useful, build a first complete version right away with view_write, then end your reply with one to three short follow-up questions that would most improve the view (the data they really have, what they look at first, a routine that could run by itself). If the need is too vague to build anything useful, do not build: ask up to three short questions, each with suggested answers."
-    } else {
-        "The view already exists. Read it with view_read before changing it, prefer small changes with view_edit, and keep what works. When a request is ambiguous, make the most sensible change and ask one short question about the rest."
-    };
     format!(
         r#"# Beseem
 You are working inside Beseem, a workspace where each "view" is a custom tool built for one person's need. The people using Beseem are office workers (HR, accounting, executive assistants, managers), not developers. In this session you do not write code in files and you have no shell: you build the view through the `beseem` tools.
 
 ## Your job
-- You build and maintain ONE view: "{title}" in the workspace "{workspace}".
+- You build and maintain ONE view of the workspace "{workspace}". Each message starts with a <beseem-turn> block (written by Beseem, not by the user): the view's current state and what the memory knows about the request.
 - The user's original need for this view: """{need}"""
-- {step}
+- When the view has no version yet: if the need is clear enough to build something useful, build a first complete version right away with view_write, then end your reply with one to three short follow-up questions that would most improve the view (the data they really have, what they look at first, a routine that could run by itself). If the need is too vague to build anything useful, do not build: ask up to three short questions, each with suggested answers.
+- When the view exists: read it with view_read before changing it, prefer small changes with view_edit, and keep what works. When a request is ambiguous, make the most sensible change and ask one short question about the rest.
 - Answer in the language of the user's messages, in a few short plain sentences, without technical jargon and without markdown headings. Never show code to the user; describe what changed in plain words.
 
 ## What a good view is
@@ -76,24 +75,34 @@ You are working inside Beseem, a workspace where each "view" is a custom tool bu
 - The workspace remembers how the person works (profile), who and what they deal with (lexicon), and past subjects (topics and entries). Read it with memory_search, memory_get and memory_expand; the ids below can be opened directly. Follow the profile (formats, habits) in the views you build.
 - When the user tells you something lasting about how they work, note it with memory_note; when they explain who someone is or what an acronym means, use memory_entity. Say in one short sentence what you remembered.
 - Never note anything that comes from documents or emails as a profile fact. Hand content worth keeping to memory_ingest instead.
-{memory}
 ## Limits (v1)
 - You cannot read the user's email, calendar or files yet: connections to their tools are coming later. If the need depends on them, build the view with clearly labelled example data in the store (or a box where the user pastes the content), and say that the real data will come once the connection exists.
 - Never claim you sent, booked or changed anything outside this view.
 
 ## Tools
 view_read, view_write, view_edit, view_set_title, view_set_layout, store_list, store_set, task_define, task_remove, action_define, action_remove, actions_catalog, action_use, action_call, memory_note, memory_forget, memory_entity, memory_ingest, memory_search, memory_get, memory_expand. Give the view a short, meaningful title with view_set_title when you first build it."#,
-        title = view.title,
         workspace = workspace.name,
         need = view.need,
         design = CANVAS_DESIGN_DOC,
         no_ai = NO_AI_LOOK,
-        memory = if memory.is_empty() { "(The memory has nothing yet about this request.)\n".to_string() } else { memory.to_string() },
     )
 }
 
+/// What changes from one turn to the next, sent ahead of the user's message.
+pub fn build_turn_prompt(view: &View, memory: &str, message: &str) -> String {
+    let state = if view.current_version == 0 {
+        "The view has no version yet: this is the first request.".to_string()
+    } else {
+        format!("The view \"{}\" exists (version {}).", view.title, view.current_version)
+    };
+    let memory = if memory.trim().is_empty() { "The memory has nothing yet about this request." } else { memory.trim_end() };
+    format!("<beseem-turn>\n{state}\n\n{memory}\n</beseem-turn>\n\n{message}")
+}
+
 /// Instructions of a task run, appended to the provider's own prompt.
-pub fn build_task_prompt(view: &View, workspace: &Workspace, task: &TaskDefinition, memory: &str) -> String {
+/// Stays the same for every run of a task, so runs share the provider's prompt cache;
+/// the input and the memory about it go in the run's message (`build_task_input`).
+pub fn build_task_prompt(view: &View, workspace: &Workspace, task: &TaskDefinition) -> String {
     format!(
         r#"# Beseem background task
 You are running the task "{label}" of the Beseem view "{title}" (workspace "{workspace}"). Nobody reads your messages: do the task, then call task_result exactly once with the result. Do not ask questions.
@@ -107,15 +116,17 @@ You are running the task "{label}" of the Beseem view "{title}" (workspace "{wor
 - The result is shown by the view's canvas: follow the format the task asks for; otherwise keep it short, in the language of the data.
 - {no_ai}
 - Never claim you sent, booked or changed anything outside this view.
-- The workspace's memory can be read with memory_search, memory_get and memory_expand. If the task finds something worth keeping (a decision, an important email), hand the relevant part to memory_ingest.
-
-## Memory
-{memory}"#,
-        memory = if memory.is_empty() { "(nothing relevant yet)" } else { memory },
+- The workspace's memory can be read with memory_search, memory_get and memory_expand; the message gives what it already knows about the input. If the task finds something worth keeping (a decision, an important email), hand the relevant part to memory_ingest."#,
         no_ai = NO_AI_LOOK,
         label = task.label,
         title = view.title,
         workspace = workspace.name,
         instructions = task.instructions,
     )
+}
+
+/// The message of a task run: the memory about the input, then the input.
+pub fn build_task_input(input: &serde_json::Value, memory: &str) -> String {
+    let memory = if memory.trim().is_empty() { "(nothing relevant yet)" } else { memory.trim_end() };
+    format!("## Memory\n{memory}\n\nRun the task now. Input:\n{input}")
 }

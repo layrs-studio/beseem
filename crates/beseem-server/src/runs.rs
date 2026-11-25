@@ -6,7 +6,7 @@
 
 use crate::mcp::McpGateway;
 use crate::orchestrator::{Commit, Orchestrator};
-use crate::prompt::{build_system_prompt, build_task_prompt};
+use crate::prompt::{build_system_prompt, build_task_input, build_task_prompt, build_turn_prompt};
 use crate::providers::accounts::AccountService;
 use crate::providers::{is_lost_session, Adapters, ProviderEvent, Steer, SteerInbox, TurnInput};
 use crate::tools::{ToolkitKind, ViewToolkit};
@@ -425,12 +425,12 @@ impl RunExecutor {
             Some(task) => {
                 let input = run.task_input.clone().unwrap_or(serde_json::Value::Null);
                 let memory = self.orch.read(|s| crate::memory::prompt_context(s, &workspace.id, &input.to_string()));
-                (build_task_prompt(&view, &workspace, &task.definition, &memory), format!("Run the task now. Input:\n{input}"))
+                (build_task_prompt(&view, &workspace, &task.definition), build_task_input(&input, &memory))
             }
             None => {
                 let about = if view.current_version == 0 { format!("{}\n{}", view.need, run.prompt) } else { run.prompt.clone() };
                 let memory = self.orch.read(|s| crate::memory::prompt_context(s, &workspace.id, &about));
-                (build_system_prompt(&view, &workspace, view.current_version == 0, &memory), run.prompt.clone())
+                (build_system_prompt(&view, &workspace), build_turn_prompt(&view, &memory, &run.prompt))
             }
         };
         // A conversation turn takes the messages sent while it runs, if its provider can.

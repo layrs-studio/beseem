@@ -1,7 +1,7 @@
-//! Real-provider check of steering: a message sent while Claude builds a view must be
-//! taken by the running turn. Uses your subscription (two small Haiku turns at most).
+//! Real-provider check of steering: a message sent while the AI builds a view must be
+//! taken by the running turn. Uses your subscription (one small turn, two at most).
 //!
-//!   cargo run -p beseem-server --example smoke_steer
+//!   cargo run -p beseem-server --example smoke_steer -- [claude|codex]
 
 use beseem_core::decide::ReadModel;
 use beseem_core::*;
@@ -17,16 +17,18 @@ async fn main() -> anyhow::Result<()> {
     let server = serve(app.clone(), ServeOptions { host: "127.0.0.1".into(), port: 0, web_dir: None, allowed_origins: vec![], token: None }).await?;
     app.start().await?;
 
+    let provider = if std::env::args().nth(1).as_deref() == Some("codex") { ProviderKind::Codex } else { ProviderKind::Claude };
+    let model = if provider == ProviderKind::Claude { "haiku".to_string() } else { String::new() };
     let accounts = app.accounts.detect().await?;
-    let Some(account) = accounts.iter().find(|a| a.provider == ProviderKind::Claude && a.status == AccountStatus::Ready) else {
-        anyhow::bail!("no Claude account ready on this PC");
+    let Some(account) = accounts.iter().find(|a| a.provider == provider && a.status == AccountStatus::Ready) else {
+        anyhow::bail!("no {} account ready on this PC", provider.as_str());
     };
     app.orch.dispatch(json!({ "type": "workspace.create", "commandId": "c1", "workspaceId": "ws", "name": "Steer" }));
     let started = Instant::now();
     let created = app.orch.dispatch(json!({
         "type": "view.create", "commandId": "v1", "viewId": "v", "runId": "r1", "workspaceId": "ws",
         "need": "Une liste de courses avec trois articles d'exemple, qu'on peut cocher.",
-        "modelSelection": { "accountId": account.id, "model": "haiku" }
+        "modelSelection": { "accountId": account.id, "model": model }
     }));
     anyhow::ensure!(created.ok, "rejected: {:?}", created.code);
     while app.orch.run("r1").is_some_and(|r| r.status != RunStatus::Running) {
@@ -36,7 +38,7 @@ async fn main() -> anyhow::Result<()> {
     let sent = app.orch.dispatch(json!({
         "type": "view.sendMessage", "commandId": "m2", "viewId": "v", "runId": "r2",
         "text": "Ajoute aussi une colonne « Prix » avec un prix d'exemple pour chaque article.",
-        "modelSelection": { "accountId": account.id, "model": "haiku" }
+        "modelSelection": { "accountId": account.id, "model": model }
     }));
     println!("message sent at {}s (ok={})", started.elapsed().as_secs(), sent.ok);
 

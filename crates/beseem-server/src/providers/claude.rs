@@ -309,6 +309,14 @@ async fn run(input: &TurnInput, tx: &mpsc::Sender<ProviderEvent>) -> anyhow::Res
                     }
                 }
                 if value["type"] == "result" {
+                    let usage = &value["usage"];
+                    tracing::info!(
+                        input = usage["input_tokens"].as_u64(),
+                        cache_read = usage["cache_read_input_tokens"].as_u64(),
+                        cache_write = usage["cache_creation_input_tokens"].as_u64(),
+                        output = usage["output_tokens"].as_u64(),
+                        "claude turn usage"
+                    );
                     if taken >= written || stdin.is_none() {
                         // Done: no more messages accepted, Claude Code exits.
                         stdin = None;

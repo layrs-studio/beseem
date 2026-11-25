@@ -244,9 +244,8 @@ function PromptBox({
   const [showHistory, setShowHistory] = useState(dock === "right");
   const input = useAutoGrow(text);
   const runs = useStore((s) => s.runs);
-  const accounts = useStore((s) => s.accounts);
-  // Messages sent during a turn: Claude Code reads them at its next step (same model
-  // only); otherwise they wait for the turn to end.
+  // Messages sent during a turn join it (same model only); otherwise they wait for the
+  // turn to end.
   const pending = useMemo(() => {
     const mine = Object.values(runs).filter((r) => r.viewId === view.id && r.kind !== "task");
     const running = mine.find((r) => r.status === "running");
@@ -255,12 +254,11 @@ function PromptBox({
       const same =
         running &&
         running.modelSelection.accountId === r.modelSelection.accountId &&
-        running.modelSelection.model === r.modelSelection.model &&
-        accounts[r.modelSelection.accountId]?.provider === "claude";
+        running.modelSelection.model === r.modelSelection.model;
       out[r.id] = same ? "steer" : "queue";
     }
     return out;
-  }, [runs, accounts, view.id]);
+  }, [runs, view.id]);
   // Follow the view's model when it really changes (not on every view update).
   const viewAccount = view.modelSelection?.accountId;
   const viewModel = view.modelSelection?.model;

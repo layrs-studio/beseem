@@ -1,14 +1,17 @@
-//! Codex, driven directly through `codex exec --experimental-json` (the same command
-//! the Codex SDK runs), logged in with the user's own account. The sandbox is
-//! read-only without network, approvals are off, and Beseem's tools are reached over
-//! the MCP endpoint, pre-approved since they only touch the turn's view.
+//! Codex, driven directly through its app server (`codex app-server`, JSON-RPC over
+//! stdio, the protocol of Codex's own IDE extension), logged in with the user's own
+//! account. One app server per turn: start or resume the view's thread, start the turn,
+//! stream its items. Messages sent meanwhile join the running turn (`turn/steer`). The
+//! sandbox is read-only, approvals are off, and Beseem's tools are reached over the MCP
+//! endpoint, pre-approved since they only touch the turn's view.
 
 use super::process::spawn_group;
-use super::{friendly_error, ProviderAdapter, ProviderEvent, TurnInput};
+use super::{friendly_error, ProviderAdapter, ProviderEvent, Steer, TurnInput};
 use crate::tools::MCP_SERVER_NAME;
 use beseem_core::rpc::ModelOption;
 use beseem_core::{Account, Message, ProviderKind, ToolCallStatus};
-use serde_json::Value;
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
@@ -54,78 +57,160 @@ fn dirs_home() -> Option<PathBuf> {
     std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
 }
 
-pub fn turn_args(input: &TurnInput) -> Vec<String> {
+/// Command line of the app server: Beseem's MCP server and the settings of every turn.
+pub fn app_server_args(input: &TurnInput) -> Vec<String> {
     let server = format!("mcp_servers.{MCP_SERVER_NAME}");
-    let mut args: Vec<String> = vec!["exec".into(), "--experimental-json".into()];
+    let mut args: Vec<String> = vec!["app-server".into()];
     let mut config = |key: String, value: String| {
         args.push("--config".into());
         args.push(format!("{key}={value}"));
     };
-    config("developer_instructions".into(), toml_string(&input.instructions));
     config(format!("{server}.url"), toml_string(&input.mcp_url));
     config(format!("{server}.bearer_token_env_var"), toml_string(TOKEN_ENV));
     config(format!("{server}.tool_timeout_sec"), "120".into());
     config(format!("{server}.default_tools_approval_mode"), toml_string("approve"));
     config("web_search".into(), toml_string("disabled"));
-    config("approval_policy".into(), toml_string("never"));
-    if !input.model.is_empty() {
-        args.extend(["--model".into(), input.model.clone()]);
-    }
-    args.extend([
-        "--sandbox".into(),
-        "read-only".into(),
-        "--cd".into(),
-        input.working_directory.to_string_lossy().into_owned(),
-        "--skip-git-repo-check".into(),
-    ]);
-    if let Some(thread) = &input.resume_session_id {
-        args.extend(["resume".into(), thread.clone()]);
-    }
     args
 }
 
-/// Maps one JSONL event of `codex exec` to provider events.
-pub fn parse_event(event: &Value) -> Option<ProviderEvent> {
-    match event.get("type")?.as_str()? {
-        "thread.started" => Some(ProviderEvent::Session(event.get("thread_id")?.as_str()?.into())),
-        kind @ ("item.started" | "item.updated" | "item.completed") => {
-            let item = event.get("item")?;
-            let id = item.get("id")?.as_str()?.to_string();
-            match item.get("type")?.as_str()? {
-                "agent_message" => Some(ProviderEvent::Text {
-                    key: id,
-                    text: item.get("text").and_then(Value::as_str).unwrap_or_default().into(),
-                    done: kind == "item.completed",
-                }),
-                "mcp_tool_call" => {
-                    let status = match item.get("status").and_then(Value::as_str) {
-                        Some("completed") => ToolCallStatus::Completed,
-                        Some("failed") => ToolCallStatus::Failed,
-                        _ => ToolCallStatus::Running,
-                    };
-                    Some(ProviderEvent::Tool { key: id, name: item.get("tool")?.as_str()?.into(), status })
-                }
-                // Non-fatal notices (a fatal error ends the turn with turn.failed): log, don't show.
-                "error" => {
-                    if kind == "item.completed" {
-                        let notice = item.get("message").and_then(|m| m.as_str()).unwrap_or_default();
-                        tracing::warn!(notice, "codex notice");
-                    }
-                    None
-                }
-                _ => None,
+fn text_input(text: &str) -> Value {
+    json!([{ "type": "text", "text": text, "text_elements": [] }])
+}
+
+/// What a request sent to the app server was for.
+#[derive(Debug, Clone, PartialEq)]
+enum Pending {
+    Initialize,
+    Thread,
+    Turn,
+    Steer(String),
+    Interrupt,
+}
+
+/// One turn's view of the app server's messages: turns notifications into provider
+/// events and says what to send next. No I/O, so it is tested on its own.
+#[derive(Default)]
+pub struct TurnState {
+    texts: HashMap<String, String>,
+    steers: HashSet<String>,
+    pub thread_id: Option<String>,
+    pub turn_id: Option<String>,
+    last_error: Option<String>,
+    pub finished: bool,
+}
+
+impl TurnState {
+    /// A notification of the app server. Items of other turns (none expected) are ignored.
+    pub fn notification(&mut self, method: &str, params: &Value) -> Vec<ProviderEvent> {
+        let mut out = Vec::new();
+        let of_other_turn = || {
+            let turn = params.get("turnId").and_then(Value::as_str);
+            matches!((turn, self.turn_id.as_deref()), (Some(a), Some(b)) if a != b)
+        };
+        match method {
+            "item/agentMessage/delta" if !of_other_turn() => {
+                let id = params["itemId"].as_str().unwrap_or_default().to_string();
+                let text = self.texts.entry(id.clone()).or_default();
+                text.push_str(params["delta"].as_str().unwrap_or_default());
+                out.push(ProviderEvent::Text { key: id, text: text.clone(), done: false });
             }
+            "item/started" | "item/completed" if !of_other_turn() => {
+                let item = &params["item"];
+                let id = item["id"].as_str().unwrap_or_default().to_string();
+                let done = method == "item/completed";
+                match item["type"].as_str() {
+                    Some("agentMessage") if done => {
+                        self.texts.remove(&id);
+                        out.push(ProviderEvent::Text { key: id, text: item["text"].as_str().unwrap_or_default().into(), done: true });
+                    }
+                    Some("mcpToolCall") => {
+                        let status = match item["status"].as_str() {
+                            Some("completed") => ToolCallStatus::Completed,
+                            Some("failed") => ToolCallStatus::Failed,
+                            _ => ToolCallStatus::Running,
+                        };
+                        out.push(ProviderEvent::Tool { key: id, name: item["tool"].as_str().unwrap_or("tool").into(), status });
+                    }
+                    // A message sent during the turn is now part of it.
+                    Some("userMessage") => {
+                        if let Some(client_id) = item["clientId"].as_str() {
+                            if self.steers.remove(client_id) {
+                                out.push(ProviderEvent::Steered(client_id.into()));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            "thread/tokenUsage/updated" => {
+                let total = &params["tokenUsage"]["total"];
+                tracing::info!(
+                    input = total["inputTokens"].as_u64(),
+                    cache_read = total["cachedInputTokens"].as_u64(),
+                    output = total["outputTokens"].as_u64(),
+                    "codex thread usage"
+                );
+            }
+            // Fatal errors also end the turn (turn/completed, failed); retried ones are noise.
+            "error" if params["willRetry"] != true => {
+                self.last_error = params.pointer("/error/message").and_then(Value::as_str).map(str::to_string);
+            }
+            "turn/completed" if !of_other_turn() => {
+                let turn = &params["turn"];
+                if self.turn_id.is_some() && turn["id"].as_str() != self.turn_id.as_deref() {
+                    return out;
+                }
+                self.finished = true;
+                match turn["status"].as_str() {
+                    Some("completed") => out.push(ProviderEvent::Completed),
+                    Some("interrupted") => {}
+                    _ => {
+                        let detail = turn
+                            .pointer("/error/message")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                            .or_else(|| self.last_error.clone())
+                            .unwrap_or_else(|| "failed".into());
+                        out.push(ProviderEvent::Failed(friendly_error(ProviderKind::Codex, &detail)));
+                    }
+                }
+            }
+            _ => {}
         }
-        "turn.completed" => Some(ProviderEvent::Completed),
-        "turn.failed" => Some(ProviderEvent::Failed(friendly_error(
-            ProviderKind::Codex,
-            event.pointer("/error/message").and_then(Value::as_str).unwrap_or("failed"),
-        ))),
-        "error" => Some(ProviderEvent::Failed(friendly_error(
-            ProviderKind::Codex,
-            event.get("message").and_then(Value::as_str).unwrap_or("failed"),
-        ))),
-        _ => None,
+        out
+    }
+
+    /// A steering message sent to the turn, waiting for its item.
+    fn steering(&mut self, id: &str) {
+        self.steers.insert(id.into());
+    }
+}
+
+/// Writes JSON-RPC messages to the app server.
+struct Rpc {
+    stdin: tokio::process::ChildStdin,
+    next_id: i64,
+    pending: HashMap<i64, Pending>,
+}
+
+impl Rpc {
+    async fn write(&mut self, message: Value) -> anyhow::Result<()> {
+        self.stdin.write_all(format!("{message}\n").as_bytes()).await?;
+        self.stdin.flush().await?;
+        Ok(())
+    }
+
+    async fn request(&mut self, method: &str, params: Value, purpose: Pending) -> anyhow::Result<()> {
+        self.next_id += 1;
+        self.pending.insert(self.next_id, purpose);
+        self.write(json!({ "jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params })).await
+    }
+
+    async fn steer(&mut self, state: &mut TurnState, message: Steer) -> anyhow::Result<()> {
+        let (Some(thread), Some(turn)) = (state.thread_id.clone(), state.turn_id.clone()) else { return Ok(()) };
+        state.steering(&message.id);
+        let params = json!({ "threadId": thread, "expectedTurnId": turn, "clientUserMessageId": message.id, "input": text_input(&message.text) });
+        self.request("turn/steer", params, Pending::Steer(message.id)).await
     }
 }
 
@@ -184,6 +269,10 @@ impl ProviderAdapter for CodexAdapter {
         ProviderKind::Codex
     }
 
+    fn can_steer(&self) -> bool {
+        true
+    }
+
     fn models(&self, account: &Account) -> Vec<ModelOption> {
         let mut list = vec![ModelOption { id: String::new(), label: Message::new("model.default"), hint: Some(Message::new("model.hint.default")) }];
         list.extend(cached_models(account));
@@ -214,11 +303,8 @@ async fn run(input: &TurnInput, tx: &mpsc::Sender<ProviderEvent>) -> anyhow::Res
         env.insert(key, std::env::join_paths(parts)?.to_string_lossy().into_owned());
     }
 
-    let mut child = spawn_group(&input.executable.path, &turn_args(input), &env, Some(&input.working_directory))?;
-    let mut stdin = child.inner().stdin.take().expect("piped stdin");
-    stdin.write_all(input.prompt.as_bytes()).await?;
-    drop(stdin);
-
+    let mut child = spawn_group(&input.executable.path, &app_server_args(input), &env, Some(&input.working_directory))?;
+    let mut rpc = Rpc { stdin: child.inner().stdin.take().expect("piped stdin"), next_id: 0, pending: HashMap::new() };
     let mut stderr = child.inner().stderr.take().expect("piped stderr");
     let stderr_task = tokio::spawn(async move {
         let mut buf = String::new();
@@ -226,29 +312,123 @@ async fn run(input: &TurnInput, tx: &mpsc::Sender<ProviderEvent>) -> anyhow::Res
         buf
     });
     let mut lines = BufReader::new(child.inner().stdout.take().expect("piped stdout")).lines();
-    let mut finished = false;
+    let client = json!({ "name": "beseem", "title": "Beseem", "version": env!("CARGO_PKG_VERSION") });
+    rpc.request("initialize", json!({ "clientInfo": client, "capabilities": { "experimentalApi": true, "requestAttestation": false } }), Pending::Initialize)
+        .await?;
+
+    let mut state = TurnState::default();
+    // Messages sent before the turn has an id wait here.
+    let mut early: Vec<Steer> = Vec::new();
+    let mut steer = match &input.steer {
+        Some(inbox) => Some(inbox.lock().await),
+        None => None,
+    };
+    let send = |event: ProviderEvent| async { tx.send(event).await.is_ok() };
     loop {
+        let next_steer = async {
+            match steer.as_mut() {
+                Some(inbox) if !state.finished => inbox.recv().await,
+                _ => std::future::pending::<Option<Steer>>().await,
+            }
+        };
         tokio::select! {
             _ = input.cancel.cancelled() => {
+                if let (Some(thread), Some(turn)) = (state.thread_id.clone(), state.turn_id.clone()) {
+                    let _ = rpc.request("turn/interrupt", json!({ "threadId": thread, "turnId": turn }), Pending::Interrupt).await;
+                }
                 let _ = child.kill().await;
                 return Ok(());
             }
+            message = next_steer => match message {
+                Some(message) if state.turn_id.is_some() => rpc.steer(&mut state, message).await?,
+                Some(message) => early.push(message),
+                None => steer = None,
+            },
             line = lines.next_line() => {
                 let Some(line) = line? else { break };
                 let Ok(value) = serde_json::from_str::<Value>(&line) else { continue };
-                if let Some(event) = parse_event(&value) {
-                    finished |= matches!(event, ProviderEvent::Completed | ProviderEvent::Failed(_));
-                    if tx.send(event).await.is_err() {
-                        let _ = child.kill().await;
-                        return Ok(());
+                let method = value.get("method").and_then(Value::as_str);
+                match (value.get("id"), method) {
+                    // A request from the app server (approval, question…): nobody is there to answer.
+                    (Some(id), Some(_)) => {
+                        rpc.write(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": "Not supported by Beseem." } })).await?;
                     }
+                    // A response to one of ours.
+                    (Some(id), None) => {
+                        let purpose = id.as_i64().and_then(|id| rpc.pending.remove(&id));
+                        let error = value.pointer("/error/message").and_then(Value::as_str).map(str::to_string);
+                        match (purpose, error) {
+                            (Some(Pending::Initialize), None) => {
+                                rpc.write(json!({ "jsonrpc": "2.0", "method": "initialized" })).await?;
+                                let mut params = json!({
+                                    "cwd": input.working_directory.to_string_lossy(),
+                                    "approvalPolicy": "never",
+                                    "sandbox": "read-only",
+                                    "developerInstructions": input.instructions,
+                                });
+                                if !input.model.is_empty() {
+                                    params["model"] = json!(input.model);
+                                }
+                                match &input.resume_session_id {
+                                    Some(thread) => {
+                                        params["threadId"] = json!(thread);
+                                        rpc.request("thread/resume", params, Pending::Thread).await?;
+                                    }
+                                    None => rpc.request("thread/start", params, Pending::Thread).await?,
+                                }
+                            }
+                            (Some(Pending::Thread), None) => {
+                                let Some(thread) = value.pointer("/result/thread/id").and_then(Value::as_str).map(str::to_string) else {
+                                    anyhow::bail!("Codex did not open a conversation.");
+                                };
+                                state.thread_id = Some(thread.clone());
+                                if !send(ProviderEvent::Session(thread.clone())).await {
+                                    break;
+                                }
+                                let params = json!({ "threadId": thread, "clientUserMessageId": "prompt", "input": text_input(&input.prompt) });
+                                rpc.request("turn/start", params, Pending::Turn).await?;
+                            }
+                            (Some(Pending::Turn), None) => {
+                                state.turn_id = value.pointer("/result/turn/id").and_then(Value::as_str).map(str::to_string);
+                                for message in std::mem::take(&mut early) {
+                                    rpc.steer(&mut state, message).await?;
+                                }
+                            }
+                            // Too late for this turn: the message keeps its place in the queue.
+                            (Some(Pending::Steer(id)), Some(error)) => {
+                                state.steers.remove(&id);
+                                tracing::debug!(%error, "steering refused");
+                            }
+                            (Some(Pending::Steer(_) | Pending::Interrupt), None) | (None, _) => {}
+                            (Some(_), Some(error)) => {
+                                let _ = tx.send(ProviderEvent::Failed(friendly_error(ProviderKind::Codex, &error))).await;
+                                let _ = child.kill().await;
+                                return Ok(());
+                            }
+                        }
+                    }
+                    (None, Some(method)) => {
+                        let params = value.get("params").cloned().unwrap_or(Value::Null);
+                        for event in state.notification(method, &params) {
+                            if !send(event).await {
+                                let _ = child.kill().await;
+                                return Ok(());
+                            }
+                        }
+                        if state.finished {
+                            break;
+                        }
+                    }
+                    (None, None) => {}
                 }
             }
         }
     }
-    let status = child.wait().await?;
-    let stderr = stderr_task.await.unwrap_or_default();
-    if !finished {
+    // The app server keeps running between turns: this one is done.
+    let _ = child.kill().await;
+    if !state.finished {
+        let status = child.wait().await?;
+        let stderr = stderr_task.await.unwrap_or_default();
         let tail: Vec<&str> = stderr.lines().filter(|l| !l.trim().is_empty()).collect();
         let tail = tail[tail.len().saturating_sub(5)..].join("\n");
         let detail = if tail.is_empty() { format!("Codex exited ({status}).") } else { tail };
@@ -260,21 +440,49 @@ async fn run(input: &TurnInput, tx: &mpsc::Sender<ProviderEvent>) -> anyhow::Res
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
-    fn maps_codex_events() {
-        assert_eq!(parse_event(&json!({"type":"thread.started","thread_id":"t1"})), Some(ProviderEvent::Session("t1".into())));
+    fn maps_app_server_notifications() {
+        let mut state = TurnState { turn_id: Some("turn1".into()), ..Default::default() };
+        let delta = |d: &str| json!({ "turnId": "turn1", "itemId": "m1", "delta": d });
+        state.notification("item/agentMessage/delta", &delta("Fi"));
         assert_eq!(
-            parse_event(&json!({"type":"item.completed","item":{"id":"i1","type":"agent_message","text":"Fini"}})),
-            Some(ProviderEvent::Text { key: "i1".into(), text: "Fini".into(), done: true })
+            state.notification("item/agentMessage/delta", &delta("ni")),
+            vec![ProviderEvent::Text { key: "m1".into(), text: "Fini".into(), done: false }]
         );
         assert_eq!(
-            parse_event(&json!({"type":"item.started","item":{"id":"c1","type":"mcp_tool_call","server":"beseem","tool":"view_write","status":"in_progress"}})),
-            Some(ProviderEvent::Tool { key: "c1".into(), name: "view_write".into(), status: ToolCallStatus::Running })
+            state.notification("item/completed", &json!({ "turnId": "turn1", "item": { "type": "agentMessage", "id": "m1", "text": "Fini." } })),
+            vec![ProviderEvent::Text { key: "m1".into(), text: "Fini.".into(), done: true }]
         );
-        assert_eq!(parse_event(&json!({"type":"item.completed","item":{"id":"e","type":"error","message":"x"}})), None);
-        assert_eq!(parse_event(&json!({"type":"turn.completed","usage":{}})), Some(ProviderEvent::Completed));
-        assert!(matches!(parse_event(&json!({"type":"turn.failed","error":{"message":"401 Unauthorized"}})), Some(ProviderEvent::Failed(m)) if m.key == "provider.not_logged_in"));
+        assert_eq!(
+            state.notification("item/started", &json!({ "turnId": "turn1", "item": { "type": "mcpToolCall", "id": "c1", "tool": "view_write", "status": "inProgress" } })),
+            vec![ProviderEvent::Tool { key: "c1".into(), name: "view_write".into(), status: ToolCallStatus::Running }]
+        );
+        // Items of another turn are not ours.
+        assert!(state.notification("item/completed", &json!({ "turnId": "turn0", "item": { "type": "agentMessage", "id": "x", "text": "old" } })).is_empty());
+        assert_eq!(state.notification("turn/completed", &json!({ "turn": { "id": "turn1", "status": "completed" } })), vec![ProviderEvent::Completed]);
+        assert!(state.finished);
+    }
+
+    #[test]
+    fn a_steering_message_is_confirmed_by_its_item() {
+        let mut state = TurnState { turn_id: Some("t".into()), ..Default::default() };
+        let item = |client: &str| json!({ "turnId": "t", "item": { "type": "userMessage", "id": "u", "clientId": client, "content": [] } });
+        // The turn's own prompt is not a steering message.
+        assert!(state.notification("item/started", &item("prompt")).is_empty());
+        state.steering("r2");
+        assert_eq!(state.notification("item/started", &item("r2")), vec![ProviderEvent::Steered("r2".into())]);
+        assert!(state.notification("item/completed", &item("r2")).is_empty(), "confirmed once");
+    }
+
+    #[test]
+    fn a_failed_turn_reports_its_error() {
+        let mut state = TurnState::default();
+        state.notification("error", &json!({ "willRetry": true, "error": { "message": "reconnecting" } }));
+        state.notification("error", &json!({ "willRetry": false, "error": { "message": "401 Unauthorized" } }));
+        let events = state.notification("turn/completed", &json!({ "turn": { "id": "t", "status": "failed", "error": null } }));
+        assert!(matches!(&events[0], ProviderEvent::Failed(m) if m.key == "provider.not_logged_in"));
+        let mut state = TurnState::default();
+        assert!(state.notification("turn/completed", &json!({ "turn": { "id": "t", "status": "interrupted" } })).is_empty());
     }
 }

@@ -79,13 +79,17 @@ impl ProviderAdapter for FakeAdapter {
                 let _ = tx.send(ProviderEvent::Completed).await;
                 return;
             }
+            // The user's own words, without the turn's context block.
+            let message = input.prompt.rsplit("</beseem-turn>
+
+").next().unwrap_or(&input.prompt).to_string();
             let tool = |key: &str, name: &str, status| ProviderEvent::Tool { key: key.into(), name: name.into(), status };
             let _ = tx.send(tool("c1", "store_set", ToolCallStatus::Running)).await;
-            input.toolkit.call("store_set", json!({ "key": "last_message", "value": input.prompt })).await;
+            input.toolkit.call("store_set", json!({ "key": "last_message", "value": message })).await;
             let _ = tx.send(tool("c1", "store_set", ToolCallStatus::Completed)).await;
 
             let _ = tx.send(tool("c2", "view_write", ToolCallStatus::Running)).await;
-            let escaped = input.prompt.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+            let escaped = message.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
             let html = format!(
                 "<!doctype html><html><head><meta charset=\"utf-8\"><title>Demo</title></head><body>\
                  <div class=\"bs-page bs-stagger\"><div class=\"bs-header\"><div><h1 class=\"bs-title\">Demo view</h1>\

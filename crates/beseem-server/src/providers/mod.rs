@@ -138,7 +138,7 @@ pub async fn read_json_until<T>(
 /// Provider errors meaning the conversation to resume no longer exists.
 pub fn is_lost_session(message: &Message) -> bool {
     let re = regex::Regex::new(
-        r"(?i)no conversation found|(session|thread|conversation)[^.]{0,40}(not found|does not exist)|not found[^.]{0,20}(session|thread)",
+        r"(?i)no conversation found|no rollout found|(session|thread|conversation)[^.]{0,40}(not found|does not exist)|not found[^.]{0,20}(session|thread)",
     )
     .expect("valid regex");
     message.params.get("detail").or_else(|| message.params.get("text")).is_some_and(|raw| re.is_match(raw))
@@ -191,6 +191,7 @@ mod tests {
         let error = |raw| friendly_error(ProviderKind::Claude, raw);
         assert!(is_lost_session(&error("No conversation found with session ID: abc")));
         assert!(is_lost_session(&error("thread 019a not found")));
+        assert!(is_lost_session(&error("no rollout found for thread id 019a")));
         assert!(!is_lost_session(&error("429 rate limit reached")));
         assert_eq!(error("401 Unauthorized").key, "provider.not_logged_in");
         assert_eq!(error("usage limit reached").key, "provider.usage_limit");
