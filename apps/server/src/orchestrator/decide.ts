@@ -61,10 +61,14 @@ function resolveModel(
   explicit: ModelSelection | null | undefined,
   viewModel: ModelSelection | null,
 ): ModelSelection {
+  // A remembered choice (the view's model) that is no longer usable falls back to the
+  // workspace default; only an explicit choice is refused.
+  const usable = (m: ModelSelection | null | undefined): m is ModelSelection =>
+    !!m && ws.accountIds.includes(m.accountId) && !!store.getAccount(m.accountId);
   const candidate =
     explicit ??
-    viewModel ??
-    ws.defaultModel ??
+    (usable(viewModel) ? viewModel : null) ??
+    (usable(ws.defaultModel) ? ws.defaultModel : null) ??
     (ws.accountIds[0] ? { accountId: ws.accountIds[0], model: "" } : null);
   if (!candidate) {
     return reject(

@@ -9,7 +9,7 @@ import {
 } from "@beseem/contracts";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { extname, join, normalize, resolve } from "node:path";
+import { extname, isAbsolute, join, normalize, relative, resolve } from "node:path";
 import { WebSocketServer, type WebSocket } from "ws";
 import { z } from "zod";
 import type { App } from "../App.ts";
@@ -148,9 +148,17 @@ export class RpcServer {
         .end("Beseem server is running. Start the web app with `pnpm dev`.");
       return;
     }
-    const safe = normalize(decodeURIComponent(path)).replace(/^([/\\])+/, "");
-    let file = resolve(root, safe);
-    if (!file.startsWith(resolve(root)) || !existsSync(file) || statSync(file).isDirectory()) {
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(path);
+    } catch {
+      decoded = "/";
+    }
+    const base = resolve(root);
+    let file = resolve(base, normalize(decoded).replace(/^([/\\])+/, ""));
+    const rel = relative(base, file);
+    const inside = rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+    if (!inside || !existsSync(file) || statSync(file).isDirectory()) {
       file = join(root, "index.html"); // SPA fallback
     }
     res.writeHead(200, {

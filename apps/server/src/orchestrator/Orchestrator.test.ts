@@ -4,6 +4,7 @@ import { createHarness, waitFor, type Harness } from "../testing/harness.ts";
 let h: Harness;
 afterEach(async () => {
   await h?.close();
+  h = undefined as unknown as Harness;
 });
 
 describe("commands", () => {

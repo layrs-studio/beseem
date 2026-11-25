@@ -21,6 +21,7 @@ function scripted(calls: { name: string; args: Record<string, unknown> }[], resu
 let h: Harness;
 afterEach(async () => {
   await h?.close();
+  h = undefined as unknown as Harness;
 });
 
 describe("view tools", () => {

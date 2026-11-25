@@ -17,15 +17,18 @@ const here = dirname(fileURLToPath(import.meta.url));
 const dataDir = defaultDataDir();
 const port = Number(process.env.BESEEM_PORT ?? 4317);
 const fakeProviders = process.env.BESEEM_FAKE_PROVIDER === "1";
+const devMode = process.argv.includes("--dev");
 
 const app = new App({ dataDir, fakeProviders });
 const server = new RpcServer(app, {
   host: "127.0.0.1",
   port,
   webDir: process.env.BESEEM_WEB_DIR ?? resolve(here, "../../web/dist"),
-  allowedOrigins: (process.env.BESEEM_DEV_ORIGINS ?? "http://localhost:5173,http://127.0.0.1:5173")
-    .split(",")
-    .filter(Boolean),
+  // The Vite dev server's origin is trusted only in dev mode: in production any other
+  // local app on that port could otherwise drive Beseem.
+  allowedOrigins: devMode
+    ? (process.env.BESEEM_DEV_ORIGINS ?? "http://localhost:5173,http://127.0.0.1:5173").split(",").filter(Boolean)
+    : [],
 });
 
 await server.listen();

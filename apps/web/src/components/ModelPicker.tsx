@@ -42,9 +42,25 @@ export function ModelPicker({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [usable.map((a) => a.id).join(",")]);
 
-  if (usable.length === 0) return <span className="muted small">Aucun compte IA</span>;
-  const current = value ?? workspace.defaultModel ?? { accountId: usable[0]!.id, model: "" };
-  const encoded = `${current.accountId}::${current.model}`;
+  // A choice pointing at an account the workspace no longer uses falls back to a usable one,
+  // and the parent is told, so what is shown is what will be sent.
+  const isUsable = (m: ModelSelection | null) => !!m && usable.some((a) => a.id === m.accountId);
+  const current: ModelSelection | null = isUsable(value)
+    ? value
+    : isUsable(workspace.defaultModel)
+      ? workspace.defaultModel
+      : usable[0]
+        ? { accountId: usable[0].id, model: "" }
+        : null;
+  const valueKey = value ? `${value.accountId}::${value.model}` : "";
+  const currentKey = current ? `${current.accountId}::${current.model}` : "";
+  useEffect(() => {
+    if (current && valueKey !== currentKey) onChange(current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [valueKey, currentKey]);
+
+  if (!current) return <span className="muted small">Aucun compte IA</span>;
+  const encoded = currentKey;
 
   return (
     <select

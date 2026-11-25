@@ -138,7 +138,10 @@ function PromptBox({
   const [model, setModel] = useState<ModelSelection | null>(view.modelSelection);
   const [error, setError] = useState<string | null>(null);
   const [showHistory, setShowHistory] = useState(dock === "right");
-  useEffect(() => setModel(view.modelSelection), [view.modelSelection]);
+  // Follow the view's model when it really changes (not on every view update).
+  const viewAccount = view.modelSelection?.accountId;
+  const viewModel = view.modelSelection?.model;
+  useEffect(() => setModel(view.modelSelection), [viewAccount, viewModel]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const send = async () => {
     const value = text.trim();

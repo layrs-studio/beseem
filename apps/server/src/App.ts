@@ -75,9 +75,15 @@ export class App {
 
   async start(): Promise<void> {
     await this.worker.recover();
+    await this.executor.reconcile((key) => this.worker.statusOf(key));
     this.worker.start();
-    // The event log is a replay buffer: keep a week of it.
-    this.maintenance = setInterval(() => this.sink.prune(7 * 24 * 3600_000), 3600_000);
+    let ticks = 0;
+    this.maintenance = setInterval(() => {
+      // Runs that nothing will ever move again (e.g. a failed settle) are settled.
+      void this.executor.reconcile((key) => this.worker.statusOf(key)).catch(() => undefined);
+      // The event log is a replay buffer: keep a week of it.
+      if (++ticks % 60 === 0) this.sink.prune(7 * 24 * 3600_000);
+    }, 60_000);
     this.maintenance.unref();
   }
 

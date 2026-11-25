@@ -22,6 +22,13 @@ const TOOL_LABELS: Record<string, string> = {
   store_set: "Enregistrement des données",
 };
 
+/** Provider errors meaning the conversation to resume no longer exists. */
+export function isLostSession(message: string): boolean {
+  return /no conversation found|(session|thread|conversation)[^.]{0,40}(not found|does not exist|introuvable)|not found[^.]{0,20}(session|thread)/i.test(
+    message,
+  );
+}
+
 export interface RunExecutorOptions {
   dataDir: string;
   /** Public base URL of this server, for the MCP endpoint. */
@@ -49,9 +56,16 @@ export class RunExecutor implements EffectHandler {
 
   interrupt(runId: string): void {
     const entry = this.controllers.get(runId);
-    if (!entry) return;
-    entry.interrupted = true;
-    entry.controller.abort();
+    if (entry) {
+      entry.interrupted = true;
+      entry.controller.abort();
+      return;
+    }
+    // No live turn holds this run (left behind by an earlier failure): settle it now.
+    const run = this.store.getRun(runId);
+    if (run && (run.status === "running" || run.status === "queued")) {
+      this.finish(runId, "interrupted", null).catch((e) => console.error("[runs] settle failed", e));
+    }
   }
 
   async recover(effect: EffectRow): Promise<"requeue" | "settled"> {
@@ -61,6 +75,26 @@ export class RunExecutor implements EffectHandler {
       await this.finish(run.id, "interrupted", "Interrompu par le redémarrage de Beseem.");
     }
     return "settled";
+  }
+
+  async giveUp(effect: EffectRow, error: string): Promise<void> {
+    await this.finish(String(effect.payload.runId), "failed", `Impossible de lancer l'IA : ${error}`);
+  }
+
+  /**
+   * Settles runs that are queued or running while no effect will ever move them
+   * (their outbox row is done, failed or missing). Safe to call at any time.
+   */
+  async reconcile(effectStatus: (dedupeKey: string) => string | null): Promise<number> {
+    let settled = 0;
+    for (const run of this.store.listActiveRuns()) {
+      if (this.controllers.has(run.id)) continue;
+      const status = effectStatus(`run.start:${run.id}`);
+      if (status === "pending" || status === "leased") continue;
+      await this.finish(run.id, "interrupted", "Exécution interrompue de façon inattendue.");
+      settled++;
+    }
+    return settled;
   }
 
   async run(effect: EffectRow, signal: AbortSignal): Promise<void> {
@@ -80,19 +114,13 @@ export class RunExecutor implements EffectHandler {
       return;
     }
 
+    // Registered before the run is marked running, so an interrupt always finds it.
     const entry = { controller: new AbortController(), interrupted: false };
     this.controllers.set(runId, entry);
     const onShutdown = () => entry.controller.abort();
     signal.addEventListener("abort", onShutdown, { once: true });
 
     const isFirstRun = view.currentVersion === 0;
-    await this.markRunning(runId);
-
-    const tools = createViewToolkit(this.orchestrator, runId);
-    const token = this.gateway.issue(tools);
-    const workingDirectory = join(this.options.dataDir, "views", view.id);
-    mkdirSync(workingDirectory, { recursive: true });
-
     const texts = new Map<string, { text: string; done: boolean }>();
     let flushTimer: NodeJS.Timeout | null = null;
     const flushTexts = async () => {
@@ -109,12 +137,22 @@ export class RunExecutor implements EffectHandler {
       flushTimer ??= setTimeout(() => void flushTexts(), TEXT_FLUSH_MS);
     };
 
-    let outcome: { status: RunStatus; error: string | null } = { status: "completed", error: null };
+    let token: string | null = null;
+    let outcome: { status: RunStatus; error: string | null } | null = { status: "completed", error: null };
     const resumeSessionId = view.providerSessions[account.id] ?? null;
     try {
+      if (!(await this.markRunning(runId))) {
+        outcome = null; // no longer queued: it was settled elsewhere
+        return;
+      }
+      const tools = createViewToolkit(this.orchestrator, runId);
+      const mcpToken = this.gateway.issue(tools);
+      token = mcpToken;
+      const workingDirectory = join(this.options.dataDir, "views", view.id);
+      mkdirSync(workingDirectory, { recursive: true });
       const exe = await this.accounts.executable(account.provider);
-      const attempt = async (resume: string | null): Promise<{ failed: string | null; producedOutput: boolean }> => {
-        let producedOutput = false;
+
+      const attempt = async (resume: string | null): Promise<{ failed: string | null }> => {
         let failed: string | null = null;
         let completed = false;
         const events = this.adapters[account.provider].runTurn({
@@ -125,7 +163,7 @@ export class RunExecutor implements EffectHandler {
           prompt: run.prompt,
           resumeSessionId: resume,
           tools,
-          mcp: { url: `${this.options.baseUrl()}/mcp`, token },
+          mcp: { url: `${this.options.baseUrl()}/mcp`, token: mcpToken },
           workingDirectory,
           env: this.accounts.env(account),
           signal: entry.controller.signal,
@@ -133,19 +171,19 @@ export class RunExecutor implements EffectHandler {
         for await (const event of events) {
           if (entry.controller.signal.aborted) break;
           await this.handleEvent(run, event, texts, scheduleFlush, flushTexts);
-          if (event.type === "text" || event.type === "tool") producedOutput = true;
           if (event.type === "failed") failed = event.message;
           if (event.type === "completed") completed = true;
         }
         if (!failed && !completed && !entry.controller.signal.aborted) {
           failed = "Le fournisseur s'est arrêté sans terminer.";
         }
-        return { failed, producedOutput };
+        return { failed };
       };
 
       let result = await attempt(resumeSessionId);
-      // A lost provider conversation must not block the view: start a fresh one.
-      if (result.failed && resumeSessionId && !result.producedOutput && !entry.controller.signal.aborted) {
+      // Only a conversation the provider no longer knows is dropped; any other
+      // failure (usage limit, login…) keeps the view's history for the next turn.
+      if (result.failed && resumeSessionId && isLostSession(result.failed) && !entry.controller.signal.aborted) {
         await this.forgetSession(view.id, account.id);
         result = await attempt(null);
       }
@@ -162,10 +200,16 @@ export class RunExecutor implements EffectHandler {
         : { status: "failed", error: error instanceof Error ? error.message : String(error) };
     } finally {
       await flushTexts().catch(() => undefined);
-      this.gateway.revoke(token);
+      if (token) this.gateway.revoke(token);
       signal.removeEventListener("abort", onShutdown);
+      if (outcome) {
+        // If settling fails (database busy…), reconcile() or a Stop settles it later.
+        await this.finish(runId, outcome.status, outcome.error).catch((e) =>
+          console.error("[runs] could not settle run", runId, e),
+        );
+      }
+      // Removed only after settling, so a Stop arriving meanwhile cannot overwrite the outcome.
       this.controllers.delete(runId);
-      await this.finish(runId, outcome.status, outcome.error);
     }
   }
 
@@ -269,12 +313,14 @@ export class RunExecutor implements EffectHandler {
     });
   }
 
-  private markRunning(runId: string): Promise<void> {
+  private async markRunning(runId: string): Promise<boolean> {
     const run = this.store.getRun(runId)!;
-    return this.orchestrator.write(runLane(run.viewId), () => {
+    let started = false;
+    await this.orchestrator.write(runLane(run.viewId), () => {
       const current = this.store.getRun(runId);
       const view = this.store.getView(run.viewId);
       if (!current || current.status !== "queued" || !view) return null;
+      started = true;
       const now = new Date().toISOString();
       return {
         events: [
@@ -283,6 +329,7 @@ export class RunExecutor implements EffectHandler {
         ],
       };
     });
+    return started;
   }
 
   /** Settles a run and its view; closes any item still marked as streaming. */

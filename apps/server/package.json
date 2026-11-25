@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "tsx watch src/main.ts",
+    "dev": "tsx watch src/main.ts --dev",
     "start": "tsx src/main.ts",
     "typecheck": "tsc --noEmit -p .",
     "test": "vitest run",

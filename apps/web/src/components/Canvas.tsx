@@ -1,22 +1,43 @@
-import { buildCanvasDocument, type CanvasRequest, type CanvasResponse } from "@beseem/contracts";
-import { useEffect, useMemo, useRef } from "react";
+import { buildCanvasDocument, type CanvasRequest } from "@beseem/contracts";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { newId, run, store } from "../state/store.ts";
+
+const ASK_MIN_INTERVAL_MS = 3000;
+
+function hasActiveRun(viewId: string): boolean {
+  return Object.values(store.getState().runs).some(
+    (r) => r.viewId === viewId && (r.status === "queued" || r.status === "running"),
+  );
+}
 
 /**
  * Renders a view's canvas in a sandboxed iframe (opaque origin: no access to the app,
  * its cookies or its socket) and answers the canvas' `window.beseem` requests.
+ *
+ * Each rendered document gets a fresh nonce. If the frame loads a second time (the
+ * canvas navigated or reloaded itself), it is reset to its own document with a new
+ * nonce, so a foreign page can never use the bridge.
  */
 export function Canvas({ viewId, html }: { viewId: string; html: string }) {
   const frame = useRef<HTMLIFrameElement>(null);
-  const doc = useMemo(() => buildCanvasDocument(html), [html]);
+  const [generation, setGeneration] = useState(0);
+  const nonce = useMemo(() => crypto.randomUUID(), [html, generation]);
+  const doc = useMemo(() => buildCanvasDocument(html, nonce), [html, nonce]);
+  const loads = useRef(0);
+  const lastAsk = useRef(0);
 
   useEffect(() => {
-    const reply = (message: CanvasResponse) => frame.current?.contentWindow?.postMessage(message, "*");
+    loads.current = 0;
+  }, [doc]);
+
+  useEffect(() => {
+    const reply = (message: { id: number; ok: true; result: unknown } | { id: number; ok: false; error: string }) =>
+      frame.current?.contentWindow?.postMessage({ beseem: 1, nonce, ...message }, "*");
 
     const onMessage = async (event: MessageEvent) => {
       if (event.source !== frame.current?.contentWindow) return;
       const data = event.data as CanvasRequest;
-      if (!data || data.beseem !== 1 || typeof data.id !== "number") return;
+      if (!data || data.beseem !== 1 || data.nonce !== nonce || typeof data.id !== "number") return;
       try {
         let result: unknown = null;
         switch (data.method) {
@@ -36,7 +57,12 @@ export function Canvas({ viewId, html }: { viewId: string; html: string }) {
           case "store.list":
             result = await store.rpc.call("store.list", { viewId });
             break;
-          case "ask":
+          case "ask": {
+            // The AI may only be asked from a real click, never in a loop.
+            if (!navigator.userActivation?.isActive) throw new Error("ask() doit suivre un clic de l'utilisateur.");
+            if (Date.now() - lastAsk.current < ASK_MIN_INTERVAL_MS) throw new Error("Trop de demandes rapprochées.");
+            if (hasActiveRun(viewId)) throw new Error("L'IA travaille déjà sur cette vue.");
+            lastAsk.current = Date.now();
             await run({
               type: "view.sendMessage",
               commandId: newId("cmd"),
@@ -46,34 +72,41 @@ export function Canvas({ viewId, html }: { viewId: string; html: string }) {
             });
             result = true;
             break;
+          }
           default:
             throw new Error(`Méthode inconnue : ${String(data.method)}`);
         }
-        reply({ beseem: 1, id: data.id, ok: true, result });
+        reply({ id: data.id, ok: true, result });
       } catch (error) {
-        reply({ beseem: 1, id: data.id, ok: false, error: error instanceof Error ? error.message : String(error) });
+        reply({ id: data.id, ok: false, error: error instanceof Error ? error.message : String(error) });
       }
     };
 
     window.addEventListener("message", onMessage);
     const offStore = store.onStoreChange((changedViewId, key) => {
       if (changedViewId === viewId) {
-        frame.current?.contentWindow?.postMessage({ beseem: 1, push: "store.changed", key }, "*");
+        frame.current?.contentWindow?.postMessage({ beseem: 1, nonce, push: "store.changed", key }, "*");
       }
     });
     return () => {
       window.removeEventListener("message", onMessage);
       offStore();
     };
-  }, [viewId]);
+  }, [viewId, nonce]);
 
   return (
     <iframe
+      key={generation}
       ref={frame}
       className="canvas"
       title="Vue"
+      // allow-forms keeps submit events working; CSP form-action 'none' blocks real submissions.
       sandbox="allow-scripts allow-forms allow-modals"
       srcDoc={doc}
+      onLoad={() => {
+        loads.current += 1;
+        if (loads.current > 1) setGeneration((g) => g + 1);
+      }}
     />
   );
 }

@@ -16,6 +16,8 @@ export interface EffectHandler {
    * Process-bound effects (an AI turn) cannot be resumed: the handler settles them.
    */
   recover(effect: EffectRow): Promise<"requeue" | "settled">;
+  /** Called once when the effect will not be retried any more. */
+  giveUp(effect: EffectRow, error: string): Promise<void>;
 }
 
 export class PermanentEffectError extends Error {}
@@ -186,6 +188,9 @@ export class EffectWorker {
               "UPDATE outbox SET status = 'failed', lease_owner = NULL, lease_until = NULL, last_error = ? WHERE id = ?",
               [message, effect.id],
             );
+            void this.handlers[effect.kind]
+              .giveUp(effect, message)
+              .catch((e) => console.error(`[effects] giveUp failed for #${effect.id}`, e));
           }
           if (!this.stopped) console.error(`[effects] ${effect.kind} #${effect.id} failed: ${message}`);
         },
@@ -196,6 +201,13 @@ export class EffectWorker {
         this.running.delete(effect.id);
         this.pump();
       });
+  }
+
+  /** Status of the effect enqueued with this dedupe key, or null if there is none. */
+  statusOf(dedupeKey: string): string | null {
+    return (
+      this.db.get<{ status: string }>("SELECT status FROM outbox WHERE dedupe_key = ?", [dedupeKey])?.status ?? null
+    );
   }
 
   /** Waits until no effect is pending or running (tests). */

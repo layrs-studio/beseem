@@ -1,24 +1,30 @@
 /**
  * The bridge between a view's canvas (a sandboxed iframe, opaque origin, no network
- * access to the app) and the host window. The canvas only talks to the host through
+ * access) and the host window. The canvas only talks to the host through
  * `window.beseem`, which posts messages to the parent.
+ *
+ * Every document gets a random nonce: requests, replies and pushes carry it, so a
+ * reply meant for a previous version of the canvas, or a document the frame
+ * navigated to, is never mixed up with the current one.
  */
 
 export type CanvasRequestMethod = "store.get" | "store.set" | "store.list" | "ask";
 
 export interface CanvasRequest {
   beseem: 1;
+  nonce: string;
   id: number;
   method: CanvasRequestMethod;
   params: Record<string, unknown>;
 }
 
 export type CanvasResponse =
-  | { beseem: 1; id: number; ok: true; result: unknown }
-  | { beseem: 1; id: number; ok: false; error: string };
+  | { beseem: 1; nonce: string; id: number; ok: true; result: unknown }
+  | { beseem: 1; nonce: string; id: number; ok: false; error: string };
 
 export interface CanvasPush {
   beseem: 1;
+  nonce: string;
   push: "store.changed";
   key: string;
 }
@@ -29,17 +35,20 @@ export const CANVAS_API_DOC = `window.beseem (available in the canvas):
 - await beseem.store.set(key, value)     -> saves a JSON value for this view
 - await beseem.store.list()              -> [{ key, value, updatedAt }]
 - beseem.store.onChange((key) => {...})  -> called when a value changes (from the AI or another window)
-- await beseem.ask(text)                 -> sends a request to the view's AI, as if typed in the prompt box
-The canvas has no network access: all data goes through beseem.store.`;
+- await beseem.ask(text)                 -> sends a request to the view's AI; only allowed right after a user click, never automatically
+The canvas has no network access and cannot submit forms to a server or navigate away: all data goes through beseem.store. Handle form submit events in JS (event.preventDefault()).`;
 
 /** Script injected at the top of every canvas document. Must stay dependency-free. */
-export const CANVAS_BRIDGE_SCRIPT = `(() => {
+export function canvasBridgeScript(nonce: string): string {
+  return `(() => {
+  const NONCE = ${JSON.stringify(nonce)};
   let nextId = 1;
   const pending = new Map();
   const listeners = new Set();
   window.addEventListener("message", (event) => {
+    if (event.source !== parent) return;
     const data = event.data;
-    if (!data || data.beseem !== 1) return;
+    if (!data || data.beseem !== 1 || data.nonce !== NONCE) return;
     if (data.push === "store.changed") { listeners.forEach((fn) => { try { fn(data.key); } catch (e) { console.error(e); } }); return; }
     const entry = pending.get(data.id);
     if (!entry) return;
@@ -49,7 +58,7 @@ export const CANVAS_BRIDGE_SCRIPT = `(() => {
   const call = (method, params) => new Promise((resolve, reject) => {
     const id = nextId++;
     pending.set(id, { resolve, reject });
-    parent.postMessage({ beseem: 1, id, method, params }, "*");
+    parent.postMessage({ beseem: 1, nonce: NONCE, id, method, params }, "*");
   });
   window.beseem = Object.freeze({
     store: Object.freeze({
@@ -61,13 +70,25 @@ export const CANVAS_BRIDGE_SCRIPT = `(() => {
     ask: (text) => call("ask", { text }),
   });
 })();`;
+}
+
+const CSP = [
+  "default-src 'none'",
+  "script-src 'unsafe-inline'",
+  "style-src 'unsafe-inline'",
+  "img-src data: blob:",
+  "font-src data:",
+  "media-src data: blob:",
+  // Not covered by default-src: forms and <base> must be locked explicitly.
+  "form-action 'none'",
+  "base-uri 'none'",
+].join("; ");
 
 /** Wraps a canvas document with the bridge and a strict CSP (no network). */
-export function buildCanvasDocument(html: string): string {
-  const csp =
-    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:";
-  const head = `<meta http-equiv="Content-Security-Policy" content="${csp}"><script>${CANVAS_BRIDGE_SCRIPT}</script>`;
-  if (/<head[^>]*>/i.test(html)) return html.replace(/<head[^>]*>/i, (m) => `${m}${head}`);
-  if (/<html[^>]*>/i.test(html)) return html.replace(/<html[^>]*>/i, (m) => `${m}<head>${head}</head>`);
+export function buildCanvasDocument(html: string, nonce: string): string {
+  const head = `<meta http-equiv="Content-Security-Policy" content="${CSP}"><script>${canvasBridgeScript(nonce)}</script>`;
+  // `\b` would also match <header>; a CSP meta outside <head> is ignored by browsers.
+  if (/<head(\s[^>]*)?>/i.test(html)) return html.replace(/<head(\s[^>]*)?>/i, (m) => `${m}${head}`);
+  if (/<html(\s[^>]*)?>/i.test(html)) return html.replace(/<html(\s[^>]*)?>/i, (m) => `${m}<head>${head}</head>`);
   return `<!doctype html><html><head><meta charset="utf-8">${head}</head><body>${html}</body></html>`;
 }
