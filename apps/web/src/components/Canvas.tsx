@@ -1,6 +1,6 @@
 import { buildCanvasDocument, type CanvasRequest } from "@beseem/contracts";
-import displayFont from "@fontsource-variable/bricolage-grotesque/files/bricolage-grotesque-latin-wght-normal.woff2?inline";
-import textFont from "@fontsource-variable/instrument-sans/files/instrument-sans-latin-wght-normal.woff2?inline";
+import textFont from "@fontsource-variable/dm-sans/files/dm-sans-latin-wght-normal.woff2?inline";
+import displayFont from "@fontsource-variable/fraunces/files/fraunces-latin-wght-normal.woff2?inline";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CallReply } from "@beseem/contracts";
 import { t, tm } from "../i18n/index.ts";
@@ -10,8 +10,8 @@ const ASK_MIN_INTERVAL_MS = 3000;
 
 /** The app's fonts, embedded: a canvas cannot load anything from outside. */
 const FONT_FACES =
-  `@font-face{font-family:"Bricolage Grotesque Variable";font-weight:200 800;font-display:swap;src:url(${displayFont}) format("woff2")}` +
-  `@font-face{font-family:"Instrument Sans Variable";font-weight:400 700;font-display:swap;src:url(${textFont}) format("woff2")}`;
+  `@font-face{font-family:"Fraunces Variable";font-weight:100 900;font-display:swap;src:url(${displayFont}) format("woff2")}` +
+  `@font-face{font-family:"DM Sans Variable";font-weight:100 1000;font-display:swap;src:url(${textFont}) format("woff2")}`;
 /** Background calls a canvas may start per minute (tasks and other views' actions). */
 const CALLS_PER_MINUTE = 20;
 

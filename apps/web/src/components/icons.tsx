@@ -65,22 +65,22 @@ export function Icon({ name, size = 16, ...props }: { name: IconName; size?: num
   );
 }
 
-/** The Beseem mark: three panes of colour, outlined in ink. They move on hover. */
+/** The Beseem mark: a B made of three panes, in the app's soft colours. They move on hover. */
 export function Logo({ size = 28 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 32 32" aria-hidden="true" className="logo">
-      <rect className="pane-a" x="2" y="3" width="13" height="26" rx="3.5" fill="#ff5a36" stroke="#1a1814" strokeWidth="2" />
-      <rect className="pane-b" x="17" y="3" width="13" height="12" rx="3.5" fill="#2f5bff" stroke="#1a1814" strokeWidth="2" />
-      <rect className="pane-c" x="17" y="17" width="13" height="12" rx="3.5" fill="#ffc21a" stroke="#1a1814" strokeWidth="2" />
+      <rect className="pane-a" x="2" y="3" width="13" height="26" rx="4" />
+      <rect className="pane-b" x="17" y="3" width="13" height="12" rx="4" />
+      <rect className="pane-c" x="17" y="17" width="13" height="12" rx="4" />
     </svg>
   );
 }
 
-/** The brand colours, in the order views receive them. */
-export const VIEW_COLORS = ["var(--tomato)", "var(--cobalt)", "var(--sun)", "var(--mint)", "var(--pink)", "var(--teal)"];
+/** The soft colours, in the order views receive them (a strong tone and a soft fill each). */
+export const VIEW_COLORS = ["sage", "sky", "honey", "clay", "rose", "teal"] as const;
 
 /** The colour of a view (or workspace), stable for its id. */
-export function colorOf(id: string): string {
+export function colorOf(id: string): (typeof VIEW_COLORS)[number] {
   let hash = 0;
   for (const c of id) hash = (hash * 31 + c.charCodeAt(0)) >>> 0;
   return VIEW_COLORS[hash % VIEW_COLORS.length]!;
@@ -90,7 +90,10 @@ export function colorOf(id: string): string {
 export function Avatar({ id, label, size = 22 }: { id: string; label: string; size?: number }) {
   const initial = label.trim().charAt(0).toUpperCase() || "·";
   return (
-    <span className="avatar" style={{ width: size, height: size, ["--c" as string]: colorOf(id), fontSize: size * 0.5 }}>
+    <span
+      className="avatar"
+      style={{ width: size, height: size, ["--c" as string]: `var(--${colorOf(id)})`, ["--c-soft" as string]: `var(--${colorOf(id)}-soft)`, fontSize: size * 0.52 }}
+    >
       {initial}
     </span>
   );
