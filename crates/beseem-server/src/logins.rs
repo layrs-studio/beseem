@@ -184,6 +184,33 @@ impl LoginService {
         Ok(login)
     }
 
+    /// Keeps the session (cookies) after a connector's run, so the next run skips the login.
+    pub fn keep_session(&self, id: &str, cookies_json: &str) -> Result<()> {
+        let vault = self.vault()?;
+        vault.set(id, SecretField::Session, cookies_json)?;
+        self.refresh(id, None)
+    }
+
+    /// The site refused the login: the user should check it.
+    pub fn mark_attention(&self, id: &str) -> Result<()> {
+        if let Some(vault) = &self.vault {
+            vault.remove(id, SecretField::Session)?;
+        }
+        self.refresh(id, Some(SiteLoginStatus::NeedsAttention))
+    }
+
+    /// Publishes the record again when what the vault holds (or the status) changed.
+    fn refresh(&self, id: &str, status: Option<SiteLoginStatus>) -> Result<()> {
+        let Some(login) = self.login(id) else { return Ok(()) };
+        let secrets = self.vault()?.secrets(id);
+        let status = status.unwrap_or(login.status);
+        if secrets == login.secrets && status == login.status {
+            return Ok(());
+        }
+        let login = SiteLogin { secrets, status, updated_at: now_iso(), ..login };
+        self.orch.commit(|_| Ok(Some(Commit::events(vec![DomainEvent::LoginUpserted { login: login.clone() }]))))
+    }
+
     /// The user says no to a request.
     pub fn decline(&self, id: &str) -> Result<SiteLogin> {
         let login = self.login(id).ok_or_else(|| anyhow!("not_found"))?;

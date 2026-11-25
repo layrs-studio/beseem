@@ -3,6 +3,7 @@
 
 pub mod catalog;
 pub mod commands;
+pub mod connectors;
 pub mod decide;
 pub mod entities;
 pub mod events;
@@ -14,6 +15,7 @@ pub mod rpc;
 pub mod tasks;
 
 pub use catalog::*;
+pub use connectors::*;
 pub use commands::{Command, CommandResult};
 pub use decide::{decide, Decision, EffectKind, EffectRequest, ReadModel, Signal, Write};
 pub use entities::*;

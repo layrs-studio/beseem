@@ -39,6 +39,11 @@ opener = "0.7"
 command-group = { version = "5", features = ["with-tokio"] }
 chacha20poly1305 = "0.10"
 zeroize = "1"
+rquickjs = "0.9"
+tempfile = "3"
+tokio-tungstenite = "0.26"
+hmac = "0.12"
+sha1 = "0.10"
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 keyring = { version = "3", features = ["windows-native", "apple-native"] }
