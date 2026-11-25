@@ -94,7 +94,7 @@ button,input,select,textarea { font: inherit; color: inherit; }
 
 .bs-input,.bs-select,.bs-textarea { width: 100%; border: 1px solid var(--bs-line-strong); background: var(--bs-surface); color: var(--bs-text); border-radius: 12px; padding: 9px 13px; transition: border-color .15s, box-shadow .26s var(--bs-out); }
 .bs-input:hover,.bs-select:hover,.bs-textarea:hover { border-color: var(--bs-muted); }
-.bs-input:focus,.bs-select:focus,.bs-textarea:focus { outline: none; border-color: var(--bs-accent); box-shadow: 0 0 0 4px var(--bs-focus); }
+.bs-input:focus,.bs-select:focus,.bs-textarea:focus { outline: none; border-color: var(--bs-accent); box-shadow: inset 0 0 0 .5px var(--bs-accent); }
 .bs-label { display: flex; flex-direction: column; gap: 5px; font-size: 13px; font-weight: 600; color: var(--bs-text-2); }
 input[type=checkbox],input[type=radio] { accent-color: var(--bs-accent); }
 
