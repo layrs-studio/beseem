@@ -51,7 +51,11 @@ impl MemoryModel {
             DomainEvent::MemoryEdgeRemoved { edge_id, .. } => {
                 self.memory_edges.remove(edge_id);
             }
-            DomainEvent::ViewVersionAdded { .. } | DomainEvent::ViewStoreChanged { .. } | DomainEvent::LoginUpserted { .. } | DomainEvent::LoginRemoved { .. } => {}
+            DomainEvent::ViewVersionAdded { .. } | DomainEvent::ViewStoreChanged { .. } | DomainEvent::LoginUpserted { .. }
+            | DomainEvent::LoginRemoved { .. }
+            | DomainEvent::ConnectorUpserted { .. }
+            | DomainEvent::ConnectorRemoved { .. }
+            | DomainEvent::ConnectorRunRecorded { .. } => {}
         }
     }
 

@@ -18,6 +18,7 @@ pub struct ShellSnapshot {
     pub accounts: Vec<Account>,
     /// Logins to websites (records only: secrets never leave the server).
     pub logins: Vec<crate::logins::SiteLogin>,
+    pub connectors: Vec<crate::connectors::Connector>,
     /// Runs that are queued or running.
     pub active_runs: Vec<Run>,
 }

@@ -67,6 +67,7 @@ pub struct App {
     pub executor: Arc<RunExecutor>,
     pub memory: Arc<MemoryService>,
     pub logins: Arc<crate::logins::LoginService>,
+    pub connectors: Arc<crate::connectors::service::ConnectorService>,
     pub worker: Arc<EffectWorker<EffectRouter>>,
     base_url: Arc<Mutex<String>>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
@@ -114,6 +115,7 @@ impl App {
         let accounts = Arc::new(AccountService::new(orch.clone(), config.data_dir.clone(), adapters.clone(), runtimes.clone(), fake));
         let vault = if config.in_memory { crate::vault::Vault::in_memory()? } else { crate::vault::Vault::open(&config.data_dir)? };
         let logins = Arc::new(crate::logins::LoginService::new(orch.clone(), vault));
+        let connectors = Arc::new(crate::connectors::service::ConnectorService::new(orch.clone(), logins.clone()));
         let base_url = Arc::new(Mutex::new("http://127.0.0.1:0".to_string()));
         let executor = Arc::new(RunExecutor::new(
             orch.clone(),
@@ -122,6 +124,7 @@ impl App {
             gateway.clone(),
             config.data_dir.clone(),
             base_url.clone(),
+            connectors.clone(),
         ));
         let memory = Arc::new(MemoryService {
             orch: orch.clone(),
@@ -141,7 +144,7 @@ impl App {
             Signal::InterruptRun(run_id) => interrupts.interrupt(&run_id),
             Signal::SteerRun(run_id) => interrupts.steer(&run_id),
         });
-        Ok(Arc::new(Self { _instance_lock: instance_lock, config, orch, gateway, runtimes, accounts, executor, memory, logins, worker, base_url, tasks: Mutex::new(Vec::new()) }))
+        Ok(Arc::new(Self { _instance_lock: instance_lock, config, orch, gateway, runtimes, accounts, executor, memory, logins, connectors, worker, base_url, tasks: Mutex::new(Vec::new()) }))
     }
 
     pub fn set_base_url(&self, url: String) {

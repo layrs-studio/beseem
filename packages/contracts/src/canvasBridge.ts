@@ -10,7 +10,7 @@ import { CANVAS_THEME_CSS } from "./canvasTheme";
  * navigated to, is never mixed up with the current one.
  */
 
-export type CanvasRequestMethod = "store.get" | "store.set" | "store.list" | "ask" | "tasks.run" | "views.call";
+export type CanvasRequestMethod = "store.get" | "store.set" | "store.list" | "ask" | "tasks.run" | "views.call" | "connectors.call";
 
 export interface CanvasRequest {
   beseem: 1;
@@ -40,6 +40,7 @@ export const CANVAS_API_DOC = `window.beseem (available in the canvas):
 - await beseem.ask(text)                 -> sends a request to the view's AI; only allowed right after a user click, never automatically
 - await beseem.tasks.run(taskId, input)  -> runs one of this view's tasks in the background and resolves with its result (also saved under the task's output key); can take a minute
 - await beseem.views.call(viewId, actionId, input) -> calls an action another view exposes (declare it first with action_use)
+- await beseem.connectors.call(connectorId, actionId, input, { idempotencyKey }) -> runs an action of a website connector of this workspace (can take up to a minute; a writing action needs the user's approval; pass an idempotencyKey for writes so a repeated click never acts twice)
 The canvas has no network access and cannot submit forms to a server or navigate away: all data goes through beseem.store. Handle form submit events in JS (event.preventDefault()).`;
 
 /** Script injected at the top of every canvas document. Must stay dependency-free. */
@@ -74,6 +75,9 @@ export function canvasBridgeScript(nonce: string): string {
     ask: (text) => call("ask", { text }),
     tasks: Object.freeze({ run: (taskId, input) => call("tasks.run", { taskId, input }) }),
     views: Object.freeze({ call: (viewId, actionId, input) => call("views.call", { viewId, actionId, input }) }),
+    connectors: Object.freeze({
+      call: (connectorId, actionId, input, options) => call("connectors.call", { connectorId, actionId, input, idempotencyKey: options && options.idempotencyKey }),
+    }),
   });
 })();`;
 }

@@ -30,6 +30,47 @@ use sha2::Digest;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// How scripts are written, for the AI.
+pub const CONNECTOR_API_DOC: &str = r##"A connector script is plain JavaScript (no import, no require, no network of its own) that calls connector() once:
+
+connector({
+  name: "Portail fournisseurs",
+  start: "https://portail.exemple.fr/",          // opened first on every run
+  hosts: ["portail.exemple.fr"],                  // every site the page needs; the login's site is allowed, others need the user's approval
+  isLoggedIn() { return page.exists("#logout"); },
+  login() {                                       // only when isLoggedIn() is false; the only step of a reading action allowed to send a form
+    page.fillSecret("#email", "username");        // Beseem types the secret itself; the script never sees it
+    page.fillSecret("#password", "password");
+    if (page.exists("#otp")) page.fillSecret("#otp", "totp"); // a fresh two-step code
+    page.clickAndWait("button[type=submit]");
+  },
+  actions: {
+    invoices: {
+      kind: "read",                               // "read": cannot send data; "write": runs once the user approved it
+      label: "Lire les factures",
+      description: "Les factures des 3 derniers mois, avec montant et statut.",
+      run(input) {
+        page.goto("https://portail.exemple.fr/factures");
+        page.waitFor("table.factures");
+        return page.evaluate(() => [...document.querySelectorAll("table.factures tbody tr")].map((r) => ({
+          number: r.cells[0].innerText.trim(), amount: r.cells[2].innerText.trim(), status: r.cells[3].innerText.trim(),
+        })));
+      },
+    },
+  },
+});
+
+page (every call is synchronous and returns its value; errors throw):
+- page.goto(url), page.url()
+- page.exists(selector) -> bool, page.waitFor(selector, timeoutMs?), page.text(selector) -> string
+- page.click(selector), page.clickAndWait(selector) (click, then wait for the next page), page.waitForNavigation()
+- page.fill(selector, text), page.select(selector, value), page.check(selector, checked?)
+- page.fillSecret(selector, "username" | "password" | "totp")
+- page.evaluate(fn, arg?) -> runs fn(arg) inside the page (DOM access), returns its JSON value
+- page.fetch(url, { method, headers, body }) -> { status, ok, url, text }, with the page's session (for sites with a JSON API)
+- log(...values) shows lines in the run's report; sleep(ms) up to 5000
+The action's return value must be JSON (keep it to what the view needs). Each action has its own run(input) code: an approval of a writing action holds for its exact code."##;
+
 const PRELUDE: &str = r#"
 "use strict";
 const __call = (op, payload) => {

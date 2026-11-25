@@ -39,6 +39,13 @@ pub enum DomainEvent {
     LoginUpserted { login: crate::logins::SiteLogin },
     #[serde(rename = "login.removed", rename_all = "camelCase")]
     LoginRemoved { login_id: String },
+    #[serde(rename = "connector.upserted")]
+    ConnectorUpserted { connector: crate::connectors::Connector },
+    #[serde(rename = "connector.removed", rename_all = "camelCase")]
+    ConnectorRemoved { connector_id: String },
+    /// A run was added to a connector's journal.
+    #[serde(rename = "connector.run.recorded")]
+    ConnectorRunRecorded { run: crate::connectors::ConnectorRun },
 }
 
 impl DomainEvent {
@@ -57,6 +64,9 @@ impl DomainEvent {
             DomainEvent::MemoryEdgeUpserted { .. } => "memory.edge.upserted",
             DomainEvent::LoginUpserted { .. } => "login.upserted",
             DomainEvent::LoginRemoved { .. } => "login.removed",
+            DomainEvent::ConnectorUpserted { .. } => "connector.upserted",
+            DomainEvent::ConnectorRemoved { .. } => "connector.removed",
+            DomainEvent::ConnectorRunRecorded { .. } => "connector.run.recorded",
             DomainEvent::MemoryEdgeRemoved { .. } => "memory.edge.removed",
         }
     }

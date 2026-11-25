@@ -143,6 +143,31 @@ const MIGRATIONS: &[(u32, &str, &str)] = &[
     CREATE TABLE logins (id TEXT PRIMARY KEY, data TEXT NOT NULL);
     "#,
     ),
+    (
+        5,
+        "connectors",
+        r#"
+    CREATE TABLE connectors (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, data TEXT NOT NULL);
+    CREATE TABLE connector_versions (
+        connector_id TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        script TEXT NOT NULL,
+        author TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (connector_id, version)
+    );
+    CREATE TABLE connector_runs (
+        id TEXT PRIMARY KEY,
+        connector_id TEXT NOT NULL,
+        action_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        idempotency_key TEXT,
+        started_at TEXT NOT NULL,
+        data TEXT NOT NULL
+    );
+    CREATE INDEX connector_runs_by_action ON connector_runs(connector_id, action_id, started_at);
+    "#,
+    ),
 ];
 
 /// One connection behind a mutex: every state change is a short synchronous

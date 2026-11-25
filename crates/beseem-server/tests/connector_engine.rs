@@ -191,3 +191,83 @@ async fn a_connector_logs_in_reads_and_acts_only_where_allowed() {
     secret_free(&failed);
     h.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn connector_calls_respect_approval_pause_and_repeats() {
+    use beseem_server::connectors::service::{CallRequest, SaveRequest};
+    if find_browser().is_none() {
+        eprintln!("no Edge or Chrome on this machine: skipped");
+        return;
+    }
+    let h = harness().await;
+    let (ws, _) = h.setup_workspace("Travail").await;
+    let (port, site) = start_site().await;
+    let login = h
+        .app
+        .logins
+        .save(LoginInput {
+            label: "Site de test".into(),
+            domain: "localhost".into(),
+            workspace_ids: vec![ws.clone()],
+            username: Some("moi@exemple.fr".into()),
+            password: Some("s3cret-pw".into()),
+            totp: Some(TOTP_KEY.into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let service = h.app.connectors.clone();
+    let saved = service
+        .save(SaveRequest { connector_id: None, workspace_id: ws.clone(), login_id: Some(login.id.clone()), script: script(port), author: "ai".into() })
+        .unwrap();
+    assert_eq!(saved.version, 1);
+    assert_eq!(saved.pending_writes().iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), vec!["pay"]);
+    let call = |action: &str, input: Value, key: Option<&str>| {
+        service.call(CallRequest {
+            connector_id: saved.id.clone(),
+            workspace_id: ws.clone(),
+            action_id: action.into(),
+            input,
+            caller: "view:test".into(),
+            idempotency_key: key.map(str::to_string),
+        })
+    };
+
+    let read = call("invoices", json!({}), None).await.unwrap();
+    assert_eq!(read.output, Some(json!(["F-001", "F-002"])), "{read:?}");
+    let refused = call("pay", json!({ "id": "1" }), Some("k1")).await.unwrap();
+    assert_eq!((refused.status, refused.code.as_deref()), (ConnectorRunStatus::Refused, Some("needs_approval")));
+
+    service.approve(&saved.id, &[], &["pay".into()]).unwrap();
+    let first = call("pay", json!({ "id": "1" }), Some("k1")).await.unwrap();
+    let repeated = call("pay", json!({ "id": "1" }), Some("k1")).await.unwrap();
+    assert_eq!((first.output.clone(), repeated.output), (Some(json!(200)), Some(json!(200))));
+    assert_eq!(site.lock().unwrap().paid, vec!["1"], "a repeated call does not act twice");
+
+    // A new version that only changes a reading action keeps the approval; changing the
+    // writing action's code withdraws it.
+    let v2 = service
+        .save(SaveRequest { connector_id: Some(saved.id.clone()), workspace_id: ws.clone(), login_id: None, script: script(port).replace("Factures", "Les factures"), author: "ai".into() })
+        .unwrap();
+    assert_eq!((v2.version, v2.pending_writes().len()), (2, 0));
+    let v3 = service
+        .save(SaveRequest { connector_id: Some(saved.id.clone()), workspace_id: ws.clone(), login_id: None, script: script(port).replace("/paid", "/paid?again=1"), author: "ai".into() })
+        .unwrap();
+    assert_eq!(v3.pending_writes().len(), 1);
+
+    service.set_paused(&saved.id, true).unwrap();
+    let paused = call("invoices", json!({}), None).await.unwrap();
+    assert_eq!(paused.code.as_deref(), Some("paused"));
+
+    let journal = service.journal(&saved.id, 50);
+    // Read, refused write, write, paused read: the repeated write was answered from the journal.
+    assert_eq!(journal.len(), 4);
+    let write = journal.iter().find(|r| r.action_id == "pay" && r.status == ConnectorRunStatus::Completed).unwrap();
+    assert_eq!(write.input, Some(json!({ "id": "1" })));
+    // Another workspace cannot use it.
+    let (other, _) = h.setup_workspace("Perso").await;
+    assert!(service
+        .call(CallRequest { connector_id: saved.id.clone(), workspace_id: other, action_id: "invoices".into(), input: json!({}), caller: "x".into(), idempotency_key: None })
+        .await
+        .is_err());
+    h.close().await;
+}

@@ -3,6 +3,8 @@ import type {
   Account,
   CallReply,
   CatalogEntry,
+  Connector,
+  ConnectorRun,
   Command,
   CommandResult,
   IngestRequest,
@@ -70,6 +72,15 @@ export interface RpcMethods {
     };
     result: SiteLogin;
   };
+  "connectors.call": {
+    params: { viewId: string; connectorId: string; actionId: string; input: unknown; idempotencyKey: string | null };
+    result: CallReply;
+  };
+  "connectors.approve": { params: { connectorId: string; hosts: string[]; writes: string[] }; result: Connector };
+  "connectors.revoke": { params: { connectorId: string; actionId: string }; result: Connector };
+  "connectors.pause": { params: { connectorId: string; paused: boolean }; result: Connector };
+  "connectors.remove": { params: { connectorId: string }; result: { removed: boolean } };
+  "connectors.journal": { params: { connectorId: string }; result: ConnectorRun[] };
   "logins.decline": { params: { loginId: string }; result: SiteLogin };
   "logins.remove": { params: { loginId: string }; result: { removed: boolean } };
   "memory.ingest": { params: { workspaceId: string; request: IngestRequest }; result: { ingestId: string } };

@@ -1,0 +1,224 @@
+import type { Connector, ConnectorRun } from "@beseem/contracts";
+import { useEffect, useMemo, useState } from "react";
+import { dateTimeFormat, t } from "../i18n/index.ts";
+import { store, useStore } from "../state/store.ts";
+import { Icon } from "./icons.tsx";
+import { Button, Dialog, ErrorNote, Spinner, errorMessage } from "./ui.tsx";
+
+/** Sites and writing actions of a connector still waiting for the user. */
+export function pendingOf(connector: Connector, loginDomain: string | undefined) {
+  const own = (host: string) => !!loginDomain && (host === loginDomain || host.endsWith(`.${loginDomain}`));
+  const hosts = connector.manifest.hosts.filter((h) => !own(h) && !connector.approvedHosts.includes(h));
+  const writes = connector.manifest.actions.filter(
+    (a) => a.kind === "write" && !connector.approvedWrites.some((w) => w.actionId === a.id && w.sourceHash === a.sourceHash),
+  );
+  return { hosts, writes };
+}
+
+function useLoginDomain(connector: Connector) {
+  return useStore((s) => (connector.loginId ? s.siteLogins[connector.loginId]?.domain : undefined));
+}
+
+function status(connector: Connector, waiting: boolean): { key: "paused" | "approval" | "error" | "ready"; className: string } {
+  if (connector.paused) return { key: "paused", className: "status-declined" };
+  if (waiting) return { key: "approval", className: "status-requested" };
+  if (connector.lastError) return { key: "error", className: "status-error" };
+  return { key: "ready", className: "status-ready" };
+}
+
+function ApproveDialog({ connector, onClose }: { connector: Connector; onClose: () => void }) {
+  const domain = useLoginDomain(connector);
+  const { hosts, writes } = pendingOf(connector, domain);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const approve = async () => {
+    setBusy(true);
+    try {
+      await store.rpc.call("connectors.approve", { connectorId: connector.id, hosts, writes: writes.map((w) => w.id) });
+      onClose();
+    } catch (e) {
+      setError(errorMessage(e));
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog title={t("connectors.approveTitle", { name: connector.name })} onClose={onClose}>
+      <div className="stack">
+        <p className="muted small">{t("connectors.approveIntro")}</p>
+        {writes.length > 0 && (
+          <div className="stack tight">
+            <span className="field-label">{t("connectors.approveWrites")}</span>
+            {writes.map((a) => (
+              <div key={a.id} className="approve-item">
+                <Icon name="pencil" size={14} />
+                <div className="stack tight">
+                  <strong>{a.label}</strong>
+                  {a.description && <span className="muted small">{a.description}</span>}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+        {hosts.length > 0 && (
+          <div className="stack tight">
+            <span className="field-label">{t("connectors.approveHosts")}</span>
+            {hosts.map((h) => (
+              <div key={h} className="approve-item">
+                <Icon name="globe" size={14} />
+                <strong>{h}</strong>
+              </div>
+            ))}
+          </div>
+        )}
+        <p className="vault-note">
+          <Icon name="lock" size={13} />
+          {t("connectors.approveNote")}
+        </p>
+        <ErrorNote error={error} />
+        <div className="row end">
+          <Button variant="ghost" onClick={onClose}>
+            {t("common.cancel")}
+          </Button>
+          <Button variant="primary" icon="check" disabled={busy} onClick={() => void approve()}>
+            {t("connectors.approve")}
+          </Button>
+        </div>
+      </div>
+    </Dialog>
+  );
+}
+
+function JournalDialog({ connector, onClose }: { connector: Connector; onClose: () => void }) {
+  const [runs, setRuns] = useState<ConnectorRun[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    store.rpc.call("connectors.journal", { connectorId: connector.id }).then(setRuns, (e) => setError(errorMessage(e)));
+  }, [connector.id, connector.lastRunAt]);
+  const label = (id: string) => connector.manifest.actions.find((a) => a.id === id)?.label ?? id;
+  return (
+    <Dialog title={t("connectors.journalTitle", { name: connector.name })} onClose={onClose} wide>
+      <ErrorNote error={error} />
+      {runs === null ? (
+        <Spinner />
+      ) : runs.length === 0 ? (
+        <p className="muted">{t("connectors.journalEmpty")}</p>
+      ) : (
+        <div className="journal">
+          {runs.map((run) => (
+            <div key={run.id} className={`journal-row run-${run.status}`}>
+              <span className="journal-time">{dateTimeFormat.format(new Date(run.startedAt))}</span>
+              <span className={`kind-chip kind-${run.kind}`}>{t(`connectors.kind.${run.kind}`)}</span>
+              <span className="grow">
+                {label(run.actionId)}
+                {run.error && <span className="journal-error">{run.error}</span>}
+              </span>
+              <span className={`status-pill ${run.status === "completed" ? "status-ready" : run.status === "failed" ? "status-error" : "status-declined"}`}>
+                {t(`connectors.run.${run.status}`)}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+    </Dialog>
+  );
+}
+
+function ConnectorCard({ connector, index }: { connector: Connector; index: number }) {
+  const domain = useLoginDomain(connector);
+  const login = useStore((s) => (connector.loginId ? s.siteLogins[connector.loginId] : undefined));
+  const pending = pendingOf(connector, domain);
+  const waiting = pending.hosts.length + pending.writes.length > 0;
+  const state = status(connector, waiting);
+  const [dialog, setDialog] = useState<"approve" | "journal" | "remove" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const act = (p: Promise<unknown>) => p.catch((e) => setError(errorMessage(e)));
+  return (
+    <article className="login-card connector-card" style={{ animationDelay: `${index * 50}ms` }}>
+      <span className="login-mark connector-mark">
+        <Icon name="bolt" size={18} />
+      </span>
+      <div className="stack tight grow">
+        <div className="row gap wrap">
+          <strong className="login-label">{connector.name}</strong>
+          <span className={`status-pill ${state.className}`}>{t(`connectors.status.${state.key}`)}</span>
+          <span className="muted small">{t("connectors.version", { version: connector.version })}</span>
+        </div>
+        <span className="muted small">
+          {login ? t("connectors.withLogin", { label: login.label, domain: login.domain }) : connector.manifest.hosts.join(", ")}
+        </span>
+        <div className="row gap wrap small">
+          {connector.manifest.actions.map((a) => {
+            const approved = a.kind === "read" || !pending.writes.some((w) => w.id === a.id);
+            return (
+              <span key={a.id} className={`kind-chip kind-${a.kind} ${approved ? "" : "waiting"}`} title={a.description}>
+                {a.label}
+              </span>
+            );
+          })}
+        </div>
+        {connector.lastError && !connector.paused && <span className="journal-error">{connector.lastError}</span>}
+        <ErrorNote error={error} />
+      </div>
+      <div className="row gap">
+        {waiting && (
+          <Button size="sm" variant="primary" icon="check" onClick={() => setDialog("approve")}>
+            {t("connectors.review")}
+          </Button>
+        )}
+        <Button size="sm" icon="history" onClick={() => setDialog("journal")}>
+          {t("connectors.journal")}
+        </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          icon={connector.paused ? "play" : "stop"}
+          onClick={() => void act(store.rpc.call("connectors.pause", { connectorId: connector.id, paused: !connector.paused }))}
+        >
+          {t(connector.paused ? "connectors.resume" : "connectors.pause")}
+        </Button>
+        <button className="icon-btn" onClick={() => setDialog("remove")} title={t("connectors.delete")} aria-label={t("connectors.delete")}>
+          <Icon name="trash" size={15} />
+        </button>
+      </div>
+      {dialog === "approve" && <ApproveDialog connector={connector} onClose={() => setDialog(null)} />}
+      {dialog === "journal" && <JournalDialog connector={connector} onClose={() => setDialog(null)} />}
+      {dialog === "remove" && (
+        <Dialog title={t("connectors.deleteTitle", { name: connector.name })} onClose={() => setDialog(null)}>
+          <div className="stack">
+            <p className="muted">{t("connectors.deleteConfirm")}</p>
+            <div className="row end">
+              <Button variant="ghost" onClick={() => setDialog(null)}>
+                {t("common.cancel")}
+              </Button>
+              <Button variant="danger" icon="trash" onClick={() => void act(store.rpc.call("connectors.remove", { connectorId: connector.id }))}>
+                {t("connectors.delete")}
+              </Button>
+            </div>
+          </div>
+        </Dialog>
+      )}
+    </article>
+  );
+}
+
+/** The website connectors of a workspace, on the Connections page. */
+export function ConnectorsSection({ workspaceId }: { workspaceId: string }) {
+  const connectors = useStore((s) => s.connectors);
+  const list = useMemo(
+    () => Object.values(connectors).filter((c) => c.workspaceId === workspaceId).sort((a, b) => a.name.localeCompare(b.name)),
+    [connectors, workspaceId],
+  );
+  return (
+    <section className="stack">
+      <div className="section-head">
+        <h2>{t("connectors.title")}</h2>
+        <span className="muted small">{t("connectors.intro")}</span>
+      </div>
+      {list.length === 0 ? (
+        <p className="muted small">{t("connectors.empty")}</p>
+      ) : (
+        list.map((connector, index) => <ConnectorCard key={connector.id} connector={connector} index={index} />)
+      )}
+    </section>
+  );
+}

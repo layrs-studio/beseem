@@ -78,6 +78,8 @@ pub enum Write {
     QueueIngest { id: String, workspace_id: String, request: IngestRequest, at: String },
     /// Records how an ingestion ended.
     SettleIngest { id: String, status: String, entry_id: Option<String>, error: Option<String>, at: String },
+    /// A new version of a connector's script.
+    InsertConnectorVersion { connector_id: String, version: u32, script: String, author: String, at: String },
 }
 
 /// Out-of-band signals acted on after commit (no state of their own).

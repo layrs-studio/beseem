@@ -98,7 +98,8 @@ export function Canvas({ viewId, html }: { viewId: string; html: string }) {
             break;
           }
           case "tasks.run":
-          case "views.call": {
+          case "views.call":
+          case "connectors.call": {
             const now = Date.now();
             calls.current = calls.current.filter((at) => now - at < 60_000);
             if (calls.current.length >= CALLS_PER_MINUTE) throw new Error("Too many background calls; wait a minute.");
@@ -106,7 +107,15 @@ export function Canvas({ viewId, html }: { viewId: string; html: string }) {
             const reply =
               data.method === "tasks.run"
                 ? await store.rpc.call("tasks.run", { viewId, taskId: String(data.params.taskId), input: data.params.input ?? {} })
-                : await store.rpc.call("actions.call", {
+                : data.method === "connectors.call"
+                  ? await store.rpc.call("connectors.call", {
+                      viewId,
+                      connectorId: String(data.params.connectorId),
+                      actionId: String(data.params.actionId),
+                      input: data.params.input ?? {},
+                      idempotencyKey: typeof data.params.idempotencyKey === "string" ? data.params.idempotencyKey : null,
+                    })
+                  : await store.rpc.call("actions.call", {
                     callerViewId: viewId,
                     viewId: String(data.params.viewId),
                     actionId: String(data.params.actionId),

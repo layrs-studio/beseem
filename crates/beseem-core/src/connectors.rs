@@ -44,3 +44,99 @@ pub struct ConnectorManifest {
 
 pub const MAX_CONNECTOR_SCRIPT_BYTES: usize = 200_000;
 pub const MAX_CONNECTOR_OUTPUT_BYTES: usize = 1_000_000;
+
+/// Reads per day and per action, then writes: a runaway view or task stops there.
+pub const MAX_CONNECTOR_READS_PER_DAY: usize = 500;
+pub const MAX_CONNECTOR_WRITES_PER_DAY: usize = 50;
+
+/// A writing action the user allowed, for one exact version of its code.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ApprovedWrite {
+    pub action_id: String,
+    pub source_hash: String,
+}
+
+/// A website connector of a workspace.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct Connector {
+    pub id: String,
+    pub workspace_id: String,
+    pub name: String,
+    /// The login it types (its site is always allowed).
+    pub login_id: Option<String>,
+    /// Current version of the script.
+    pub version: u32,
+    pub manifest: ConnectorManifest,
+    /// Other sites the user allowed the page to reach.
+    pub approved_hosts: Vec<String>,
+    pub approved_writes: Vec<ApprovedWrite>,
+    /// Stopped by the user: nothing runs.
+    pub paused: bool,
+    pub last_run_at: Option<String>,
+    /// Why the last run failed, if it did.
+    pub last_error: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+impl Connector {
+    /// Sites of the script the user has not allowed yet (the login's site needs no approval).
+    pub fn pending_hosts(&self, login_domain: Option<&str>) -> Vec<String> {
+        self.manifest
+            .hosts
+            .iter()
+            .filter(|h| !login_domain.is_some_and(|d| crate::logins::domain_matches(d, h)))
+            .filter(|h| !self.approved_hosts.contains(h))
+            .cloned()
+            .collect()
+    }
+
+    /// Writing actions whose current code the user has not approved.
+    pub fn pending_writes(&self) -> Vec<&ConnectorAction> {
+        self.manifest.actions.iter().filter(|a| !self.allowed(a)).collect()
+    }
+
+    /// A reading action always runs; a writing one once the user approved its current code.
+    pub fn allowed(&self, action: &ConnectorAction) -> bool {
+        action.kind == ConnectorActionKind::Read
+            || self.approved_writes.iter().any(|w| w.action_id == action.id && w.source_hash == action.source_hash)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ConnectorRunStatus {
+    Completed,
+    Failed,
+    /// Not run: paused, not approved, or over the daily limit.
+    Refused,
+}
+
+/// One line of a connector's journal.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ConnectorRun {
+    pub id: String,
+    pub connector_id: String,
+    pub action_id: String,
+    pub kind: ConnectorActionKind,
+    pub version: u32,
+    pub status: ConnectorRunStatus,
+    /// Who asked: "view:<id>", "ai:<run id>" or "user".
+    pub caller: String,
+    /// For writing actions: what was sent, and the result (kept to answer a repeated call).
+    #[ts(type = "unknown")]
+    pub input: Option<serde_json::Value>,
+    #[ts(type = "unknown")]
+    pub output: Option<serde_json::Value>,
+    pub idempotency_key: Option<String>,
+    pub error: Option<String>,
+    pub started_at: String,
+    pub finished_at: String,
+}

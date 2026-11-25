@@ -43,6 +43,7 @@ pub struct RunExecutor {
     gateway: Arc<McpGateway>,
     data_dir: PathBuf,
     base_url: Arc<Mutex<String>>,
+    connectors: Arc<crate::connectors::service::ConnectorService>,
     live: Mutex<HashMap<String, LiveRun>>,
 }
 
@@ -60,8 +61,9 @@ impl RunExecutor {
         gateway: Arc<McpGateway>,
         data_dir: PathBuf,
         base_url: Arc<Mutex<String>>,
+        connectors: Arc<crate::connectors::service::ConnectorService>,
     ) -> Self {
-        Self { orch, accounts, adapters, gateway, data_dir, base_url, live: Mutex::new(HashMap::new()) }
+        Self { orch, accounts, adapters, gateway, data_dir, base_url, connectors, live: Mutex::new(HashMap::new()) }
     }
 
     fn live(&self) -> std::sync::MutexGuard<'_, HashMap<String, LiveRun>> {
@@ -413,7 +415,7 @@ impl RunExecutor {
             (model, _) => model.to_string(),
         };
         let kind = if is_task { ToolkitKind::Task } else { ToolkitKind::Builder };
-        let toolkit = Arc::new(ViewToolkit::new(self.orch.clone(), run.id.clone(), kind));
+        let toolkit = Arc::new(ViewToolkit::new(self.orch.clone(), run.id.clone(), kind).with_connectors(self.connectors.clone()));
         let token = self.gateway.issue(toolkit.clone());
         let _revoke = Revoke { gateway: self.gateway.clone(), token: token.clone() };
         let working_directory = self.data_dir.join("views").join(&view.id);

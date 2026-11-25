@@ -3,6 +3,7 @@ import { useMemo, useState } from "react";
 import { t, type Key } from "../i18n/index.ts";
 import { navigate } from "../router.ts";
 import { store, useStore } from "../state/store.ts";
+import { ConnectorsSection } from "./ConnectorsSection.tsx";
 import { Icon } from "./icons.tsx";
 import { Button, Dialog, ErrorNote, errorMessage } from "./ui.tsx";
 
@@ -294,6 +295,9 @@ export function LoginsPage({ workspaceId }: { workspaceId: string }) {
             ))}
           </div>
         )}
+      </div>
+      <div className="memory-inner connectors-block">
+        <ConnectorsSection workspaceId={workspaceId} />
       </div>
       {editing && <LoginDialog login={editing === "new" ? null : editing} workspaceId={workspaceId} onClose={() => setEditing(null)} />}
       {removing && <RemoveDialog login={removing} onClose={() => setRemoving(null)} />}

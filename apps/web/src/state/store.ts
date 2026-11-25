@@ -2,15 +2,16 @@ import type {
   Account,
   Command,
   CommandResult,
+  Connector,
   DomainEvent,
   Item,
-  SiteLogin,
   LoginState,
   MemoryEdge,
   MemoryNode,
   Message,
   Run,
   RuntimeProgress,
+  SiteLogin,
   View,
   ViewVersionInfo,
   Workspace,
@@ -47,6 +48,8 @@ export interface State {
   logins: Record<string, LoginState>;
   /** Logins to websites (records only: their secrets never leave the server). */
   siteLogins: Record<string, SiteLogin>;
+  /** Website connectors (their scripts stay on the server). */
+  connectors: Record<string, Connector>;
   /** Provider CLIs being downloaded or updated. */
   runtimes: Partial<Record<RuntimeProgress["provider"], RuntimeProgress>>;
   memory: Record<string, MemoryData>;
@@ -63,6 +66,7 @@ const initial: State = {
   viewData: {},
   logins: {},
   siteLogins: {},
+  connectors: {},
   runtimes: {},
   memory: {},
 };
@@ -141,6 +145,7 @@ class AppStore {
       views: byId(snapshot.views),
       accounts: byId(snapshot.accounts),
       siteLogins: byId(snapshot.logins),
+      connectors: byId(snapshot.connectors),
       runs,
     });
     await this.rpc.call("events.subscribe", { afterSequence: snapshot.sequence });
@@ -260,6 +265,16 @@ class AppStore {
         return;
       case "memory.edge.upserted":
         this.patchMemory(event.edge.workspaceId, (d) => ({ ...d, edges: { ...d.edges, [event.edge.id]: event.edge } }));
+        return;
+      case "connector.upserted":
+        this.set({ connectors: { ...s.connectors, [event.connector.id]: event.connector } });
+        return;
+      case "connector.removed": {
+        const { [event.connectorId]: _gone, ...connectors } = s.connectors;
+        this.set({ connectors });
+        return;
+      }
+      case "connector.run.recorded":
         return;
       case "login.upserted":
         this.set({ siteLogins: { ...s.siteLogins, [event.login.id]: event.login } });

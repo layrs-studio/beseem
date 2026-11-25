@@ -337,6 +337,7 @@ async fn handle(app: &Arc<App>, conn: &Conn, method: &str, params: Value) -> Res
                 views: s.views(),
                 accounts: s.accounts(),
                 logins: s.logins(),
+                connectors: s.connectors(),
                 active_runs: s.active_runs(),
             });
             serde_json::to_value(snapshot)?
@@ -454,6 +455,57 @@ async fn handle(app: &Arc<App>, conn: &Conn, method: &str, params: Value) -> Res
         }
         // Secrets arrive here from Beseem's own forms and go straight to the vault: they
         // are never logged, never put in an event, and never sent back.
+        // A view's canvas calls a connector of its workspace.
+        "connectors.call" => {
+            let view_id = id_param(&params, "viewId")?;
+            let view = app.orch.read(|s| s.view(view_id)).ok_or_else(|| rpc_error("not_found", "View not found."))?;
+            let outcome = app
+                .connectors
+                .call(crate::connectors::service::CallRequest {
+                    connector_id: id_param(&params, "connectorId")?.into(),
+                    workspace_id: view.workspace_id.clone(),
+                    action_id: id_param(&params, "actionId")?.into(),
+                    input: params.get("input").cloned().unwrap_or_else(|| json!({})),
+                    caller: format!("view:{view_id}"),
+                    idempotency_key: params.get("idempotencyKey").and_then(Value::as_str).map(|k| k.chars().take(200).collect()),
+                })
+                .await
+                .map_err(|e| rpc_error("refused", &e.to_string()))?;
+            let reply = match (outcome.status, outcome.code.as_deref()) {
+                (beseem_core::ConnectorRunStatus::Completed, _) => CallReply::value(outcome.output.unwrap_or(Value::Null)),
+                (_, code) => CallReply::refused(
+                    beseem_core::Message::new(format!("connector.{}", code.unwrap_or("failed"))).with("detail", outcome.error.unwrap_or_default()),
+                ),
+            };
+            serde_json::to_value(reply)?
+        }
+        "connectors.approve" => {
+            let strings = |key: &str| -> Vec<String> {
+                params.get(key).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect()
+            };
+            let connector = app
+                .connectors
+                .approve(id_param(&params, "connectorId")?, &strings("hosts"), &strings("writes"))
+                .map_err(|e| rpc_error("refused", &e.to_string()))?;
+            serde_json::to_value(connector)?
+        }
+        "connectors.revoke" => {
+            let connector = app
+                .connectors
+                .revoke(id_param(&params, "connectorId")?, id_param(&params, "actionId")?)
+                .map_err(|e| rpc_error("refused", &e.to_string()))?;
+            serde_json::to_value(connector)?
+        }
+        "connectors.pause" => {
+            let paused = params.get("paused").and_then(Value::as_bool).unwrap_or(true);
+            let connector = app.connectors.set_paused(id_param(&params, "connectorId")?, paused).map_err(|e| rpc_error("refused", &e.to_string()))?;
+            serde_json::to_value(connector)?
+        }
+        "connectors.remove" => {
+            app.connectors.remove(id_param(&params, "connectorId")?).map_err(|e| rpc_error("refused", &e.to_string()))?;
+            json!({ "removed": true })
+        }
+        "connectors.journal" => serde_json::to_value(app.connectors.journal(id_param(&params, "connectorId")?, 50))?,
         "logins.save" => {
             let input: crate::logins::LoginInput =
                 serde_json::from_value(params).map_err(|_| rpc_error("invalid_params", "Invalid login."))?;

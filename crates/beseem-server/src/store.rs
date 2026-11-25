@@ -73,6 +73,46 @@ impl<'c> Store<'c> {
         list
     }
 
+    pub fn connectors(&self) -> Vec<Connector> {
+        self.many("SELECT data FROM connectors ORDER BY id", [])
+    }
+
+    pub fn connector(&self, id: &str) -> Option<Connector> {
+        self.one("SELECT data FROM connectors WHERE id = ?1", id)
+    }
+
+    pub fn connector_script(&self, id: &str, version: u32) -> Option<String> {
+        self.conn
+            .query_row("SELECT script FROM connector_versions WHERE connector_id = ?1 AND version = ?2", params![id, version], |r| r.get(0))
+            .ok()
+    }
+
+    /// The journal, newest first.
+    pub fn connector_runs(&self, id: &str, limit: u32) -> Vec<ConnectorRun> {
+        self.many("SELECT data FROM connector_runs WHERE connector_id = ?1 ORDER BY started_at DESC LIMIT ?2", params![id, limit])
+    }
+
+    /// Runs of an action since a time (daily limits); refused calls do not count.
+    pub fn connector_runs_since(&self, id: &str, action: &str, since: &str) -> usize {
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM connector_runs WHERE connector_id = ?1 AND action_id = ?2 AND started_at >= ?3 AND status != ?4",
+                params![id, action, since, json(&ConnectorRunStatus::Refused)],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or(0) as usize
+    }
+
+    /// A completed run with this key (a repeated writing call gets its result back).
+    pub fn connector_run_by_key(&self, id: &str, action: &str, key: &str) -> Option<ConnectorRun> {
+        self.many::<ConnectorRun>(
+            "SELECT data FROM connector_runs WHERE connector_id = ?1 AND action_id = ?2 AND idempotency_key = ?3 AND status = ?4 LIMIT 1",
+            params![id, action, key, json(&ConnectorRunStatus::Completed)],
+        )
+        .into_iter()
+        .next()
+    }
+
     pub fn login(&self, id: &str) -> Option<SiteLogin> {
         self.one("SELECT data FROM logins WHERE id = ?1", id)
     }
@@ -191,6 +231,23 @@ impl<'c> Store<'c> {
             DomainEvent::LoginRemoved { login_id } => {
                 self.conn.execute("DELETE FROM logins WHERE id = ?1", [login_id])?;
             }
+            DomainEvent::ConnectorUpserted { connector } => {
+                self.conn.execute(
+                    "INSERT INTO connectors (id, workspace_id, data) VALUES (?1, ?2, ?3) ON CONFLICT(id) DO UPDATE SET data = excluded.data",
+                    params![connector.id, connector.workspace_id, json(connector)],
+                )?;
+            }
+            DomainEvent::ConnectorRemoved { connector_id } => {
+                self.conn.execute("DELETE FROM connectors WHERE id = ?1", [connector_id])?;
+                self.conn.execute("DELETE FROM connector_versions WHERE connector_id = ?1", [connector_id])?;
+                self.conn.execute("DELETE FROM connector_runs WHERE connector_id = ?1", [connector_id])?;
+            }
+            DomainEvent::ConnectorRunRecorded { run } => {
+                self.conn.execute(
+                    "INSERT OR REPLACE INTO connector_runs (id, connector_id, action_id, status, idempotency_key, started_at, data) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![run.id, run.connector_id, run.action_id, json(&run.status), run.idempotency_key, run.started_at, json(run)],
+                )?;
+            }
             DomainEvent::ViewUpserted { view } => {
                 self.conn.execute(
                     "INSERT INTO views (id, workspace_id, data) VALUES (?1, ?2, ?3) ON CONFLICT(id) DO UPDATE SET data = excluded.data",
@@ -273,6 +330,12 @@ impl<'c> Store<'c> {
 
     pub fn write(&self, write: &Write) -> rusqlite::Result<()> {
         match write {
+            Write::InsertConnectorVersion { connector_id, version, script, author, at } => {
+                self.conn.execute(
+                    "INSERT INTO connector_versions (connector_id, version, script, author, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![connector_id, version, script, author, at],
+                )?;
+            }
             Write::InsertVersion(v) => {
                 self.conn.execute(
                     "INSERT INTO view_versions (view_id, version, html, summary, author, run_id, created_at, restored_from)                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",

@@ -1,6 +1,6 @@
 //! Deterministic provider for tests and for running Beseem without an AI account
 //! (BESEEM_FAKE_PROVIDER=1). Prompt keywords drive it: "[slow]" waits until
-//! interrupted, "[login]" asks for a website login, "[listening]" waits until a message sent meanwhile steers it (or until
+//! interrupted, "[login]" asks for a website login, "[connector]" saves a demo connector, "[listening]" waits until a message sent meanwhile steers it (or until
 //! interrupted), "[fail]" fails; otherwise it writes a small canvas echoing the prompt.
 
 use super::{ProviderAdapter, ProviderEvent, TurnInput};
@@ -84,6 +84,14 @@ impl ProviderAdapter for FakeAdapter {
 
 ").next().unwrap_or(&input.prompt).to_string();
             let tool = |key: &str, name: &str, status| ProviderEvent::Tool { key: key.into(), name: name.into(), status };
+            if message.contains("[connector]") {
+                let script = r#"connector({ name: "Portail fournisseurs", start: "https://portail.exemple.fr/", hosts: ["portail.exemple.fr", "cdn.exemple-static.com"],
+                  actions: {
+                    invoices: { kind: "read", label: "Lire les factures", description: "Factures des 3 derniers mois", run() { return []; } },
+                    mark_paid: { kind: "write", label: "Marquer une facture payée", description: "Coche « payée » sur la facture indiquée", run(input) { return true; } },
+                  } });"#;
+                input.toolkit.call("connector_save", json!({ "script": script })).await;
+            }
             if message.contains("[login]") {
                 let _ = tx.send(tool("c0", "login_request", ToolCallStatus::Running)).await;
                 let args = json!({ "site": "https://portail.exemple.fr/connexion", "label": "Portail fournisseurs", "reason": "Pour lire vos factures chaque matin." });

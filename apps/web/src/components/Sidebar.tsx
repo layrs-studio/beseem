@@ -5,6 +5,7 @@ import { navigate, type Route } from "../router.ts";
 import { newId, run, useStore } from "../state/store.ts";
 import { Avatar, Icon, Logo } from "./icons.tsx";
 import { Button, Dialog, ErrorNote, IconButton, Select, errorMessage } from "./ui.tsx";
+import { pendingOf } from "./ConnectorsSection.tsx";
 import { triggerLabel } from "./ViewSettings.tsx";
 
 const NEW_WORKSPACE = "__new";
@@ -76,9 +77,15 @@ export function Sidebar({
   const accounts = useStore((s) => s.accounts);
   const connected = useStore((s) => s.connected);
   const siteLogins = useStore((s) => s.siteLogins);
-  const waitingLogins = Object.values(siteLogins).filter(
-    (l) => l.workspaceIds.includes(workspace.id) && (l.status === "requested" || l.status === "needs_attention"),
-  ).length;
+  const connectors = useStore((s) => s.connectors);
+  const waitingLogins =
+    Object.values(siteLogins).filter((l) => l.workspaceIds.includes(workspace.id) && (l.status === "requested" || l.status === "needs_attention")).length +
+    Object.values(connectors).filter((c) => {
+      if (c.workspaceId !== workspace.id || c.paused) return false;
+      const domain = c.loginId ? siteLogins[c.loginId]?.domain : undefined;
+      const { hosts, writes } = pendingOf(c, domain);
+      return hosts.length + writes.length > 0;
+    }).length;
   const [dialog, setDialog] = useState<"new" | "rename" | null>(null);
 
   const activeWorkspaces = useMemo(
