@@ -4,7 +4,7 @@
 //! shell, web) are disabled; Beseem's tools are reached over the MCP endpoint.
 
 use super::process::spawn_group;
-use super::{friendly_error, ProviderAdapter, ProviderEvent, TurnInput};
+use super::{friendly_error, ProviderAdapter, ProviderEvent, Steer, TurnInput};
 use crate::tools::{all_tool_names, MCP_SERVER_NAME};
 use beseem_core::rpc::ModelOption;
 use beseem_core::{Account, Message, ProviderKind, ToolCallStatus};
@@ -33,6 +33,8 @@ pub fn turn_args(input: &TurnInput, mcp_config: &str, instructions_file: &str) -
         "stream-json",
         "--verbose",
         "--include-partial-messages",
+        // Echoes each user message when the model takes it: how steering is confirmed.
+        "--replay-user-messages",
         "--permission-mode",
         "dontAsk",
         "--setting-sources",
@@ -210,6 +212,10 @@ impl ProviderAdapter for ClaudeAdapter {
         ProviderKind::Claude
     }
 
+    fn can_steer(&self) -> bool {
+        true
+    }
+
     fn models(&self, _account: &Account) -> Vec<ModelOption> {
         models()
     }
@@ -249,10 +255,18 @@ async fn run(input: &TurnInput, tx: &mpsc::Sender<ProviderEvent>) -> anyhow::Res
 
     let args = turn_args(input, &mcp_path.to_string_lossy(), &instructions_path.to_string_lossy());
     let mut child = spawn_group(&input.executable.path, &args, &input.env, Some(dir))?;
-    let mut stdin = child.inner().stdin.take().expect("piped stdin");
-    let message = json!({ "type": "user", "message": { "role": "user", "content": input.prompt } });
-    stdin.write_all(format!("{message}\n").as_bytes()).await?;
-    drop(stdin); // one turn: Claude Code exits after its result
+    let mut stdin = Some(child.inner().stdin.take().expect("piped stdin"));
+    write_user(&mut stdin, &input.prompt).await?;
+    // Stdin stays open while the turn runs so messages sent meanwhile reach the model at
+    // its next step. Claude Code echoes each message it takes; once every message written
+    // is taken and a result arrives, stdin closes and Claude Code exits.
+    let mut steer = match &input.steer {
+        Some(inbox) => Some(inbox.lock().await),
+        None => None,
+    };
+    let mut written = 1usize;
+    let mut taken = 0usize;
+    let mut waiting: std::collections::VecDeque<String> = Default::default();
 
     let mut stderr = child.inner().stderr.take().expect("piped stderr");
     let stderr_task = tokio::spawn(async move {
@@ -263,15 +277,50 @@ async fn run(input: &TurnInput, tx: &mpsc::Sender<ProviderEvent>) -> anyhow::Res
     let mut lines = BufReader::new(child.inner().stdout.take().expect("piped stdout")).lines();
     let mut parser = StreamParser::default();
     loop {
+        let next_steer = async {
+            match steer.as_mut() {
+                Some(inbox) if stdin.is_some() => inbox.recv().await,
+                _ => std::future::pending::<Option<Steer>>().await,
+            }
+        };
         tokio::select! {
             _ = input.cancel.cancelled() => {
                 let _ = child.kill().await;
                 return Ok(());
             }
+            message = next_steer => match message {
+                Some(message) => {
+                    write_user(&mut stdin, &message.text).await?;
+                    written += 1;
+                    waiting.push_back(message.id);
+                }
+                None => steer = None,
+            },
             line = lines.next_line() => {
                 let Some(line) = line? else { break };
                 let Ok(value) = serde_json::from_str::<Value>(&line) else { continue };
-                for event in parser.parse(&value) {
+                let mut events = parser.parse(&value);
+                if value["type"] == "user" && value["isReplay"] == true {
+                    taken += 1;
+                    if taken > 1 {
+                        if let Some(id) = waiting.pop_front() {
+                            events.push(ProviderEvent::Steered(id));
+                        }
+                    }
+                }
+                if value["type"] == "result" {
+                    if taken >= written || stdin.is_none() {
+                        // Done: no more messages accepted, Claude Code exits.
+                        stdin = None;
+                        steer = None;
+                    } else {
+                        // A message arrived after the model's last step: it answers it
+                        // in a follow-up turn of the same process.
+                        events.retain(|e| *e != ProviderEvent::Completed);
+                        parser.saw_result = false;
+                    }
+                }
+                for event in events {
                     if tx.send(event).await.is_err() {
                         let _ = child.kill().await;
                         return Ok(());
@@ -286,6 +335,16 @@ async fn run(input: &TurnInput, tx: &mpsc::Sender<ProviderEvent>) -> anyhow::Res
         let tail: String = stderr.lines().rev().take(5).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
         let detail = if tail.trim().is_empty() { format!("Claude Code exited ({status}).") } else { tail };
         let _ = tx.send(ProviderEvent::Failed(friendly_error(ProviderKind::Claude, &detail))).await;
+    }
+    Ok(())
+}
+
+/// Writes one user message on Claude Code's stdin (stream-json input).
+async fn write_user(stdin: &mut Option<tokio::process::ChildStdin>, text: &str) -> anyhow::Result<()> {
+    if let Some(pipe) = stdin.as_mut() {
+        let message = json!({ "type": "user", "message": { "role": "user", "content": text } });
+        pipe.write_all(format!("{message}\n").as_bytes()).await?;
+        pipe.flush().await?;
     }
     Ok(())
 }

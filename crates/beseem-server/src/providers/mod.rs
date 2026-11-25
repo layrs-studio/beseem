@@ -30,7 +30,20 @@ pub enum ProviderEvent {
     Tool { key: String, name: String, status: ToolCallStatus },
     Completed,
     Failed(Message),
+    /// The provider took a steering message (by its id) into the running turn.
+    Steered(String),
 }
+
+/// A message for a turn already running ("steering").
+#[derive(Debug, Clone, PartialEq)]
+pub struct Steer {
+    /// The queued run that carried the message.
+    pub id: String,
+    pub text: String,
+}
+
+/// Steering messages of one run, shared by its attempts (a retry gets the rest).
+pub type SteerInbox = Arc<tokio::sync::Mutex<mpsc::Receiver<Steer>>>;
 
 pub struct TurnInput {
     pub account: Account,
@@ -50,10 +63,16 @@ pub struct TurnInput {
     /// Environment of the provider process (account home, cleaned variables).
     pub env: HashMap<String, String>,
     pub cancel: CancellationToken,
+    /// Messages sent during the turn, for providers that can take them (`can_steer`).
+    pub steer: Option<SteerInbox>,
 }
 
 pub trait ProviderAdapter: Send + Sync {
     fn kind(&self) -> ProviderKind;
+    /// Takes messages into a running turn. Otherwise they wait for the next turn.
+    fn can_steer(&self) -> bool {
+        false
+    }
     /// Models known without asking the CLI (fallback).
     fn models(&self, account: &Account) -> Vec<ModelOption>;
     /// Models of this account's subscription, as its CLI reports them (no model call).

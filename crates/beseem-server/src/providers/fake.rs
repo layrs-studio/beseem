@@ -1,6 +1,7 @@
 //! Deterministic provider for tests and for running Beseem without an AI account
 //! (BESEEM_FAKE_PROVIDER=1). Prompt keywords drive it: "[slow]" waits until
-//! interrupted, "[fail]" fails; otherwise it writes a small canvas echoing the prompt.
+//! interrupted, "[listening]" waits until a message sent meanwhile steers it (or until
+//! interrupted), "[fail]" fails; otherwise it writes a small canvas echoing the prompt.
 
 use super::{ProviderAdapter, ProviderEvent, TurnInput};
 use crate::tools::ToolkitKind;
@@ -20,6 +21,10 @@ impl ProviderAdapter for FakeAdapter {
         vec![ModelOption { id: String::new(), label: Message::new("model.demo"), hint: Some(Message::new("model.hint.demo")) }]
     }
 
+    fn can_steer(&self) -> bool {
+        true
+    }
+
     fn run_turn(&self, input: TurnInput) -> mpsc::Receiver<ProviderEvent> {
         let (tx, rx) = mpsc::channel(64);
         tokio::spawn(async move {
@@ -28,6 +33,28 @@ impl ProviderAdapter for FakeAdapter {
             let _ = tx.send(ProviderEvent::Text { key: "t1".into(), text: "On it".into(), done: false }).await;
             if input.prompt.contains("[slow]") {
                 input.cancel.cancelled().await;
+                return;
+            }
+            if input.prompt.contains("[listening]") {
+                // Waits; a message sent meanwhile is taken and answered, ending the turn.
+                let message = match &input.steer {
+                    Some(inbox) => {
+                        let mut inbox = inbox.lock().await;
+                        tokio::select! {
+                            message = inbox.recv() => message,
+                            _ = input.cancel.cancelled() => None,
+                        }
+                    }
+                    None => {
+                        input.cancel.cancelled().await;
+                        None
+                    }
+                };
+                if let Some(message) = message {
+                    let _ = tx.send(ProviderEvent::Steered(message.id)).await;
+                    let _ = tx.send(ProviderEvent::Text { key: "t2".into(), text: format!("Noted: {}", message.text), done: true }).await;
+                    let _ = tx.send(ProviderEvent::Completed).await;
+                }
                 return;
             }
             if input.prompt.contains("[fail]") || input.instructions.contains("[fail]") {

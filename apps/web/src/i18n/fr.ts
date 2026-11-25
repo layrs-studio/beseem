@@ -93,6 +93,8 @@ export const fr = {
   "prompt.placeholder": "Demandez une modification de la vue ou une action…",
   "prompt.hideConversation": "Masquer la discussion",
   "prompt.showConversation": "Discussion ({count})",
+  "prompt.willSteer": "Pris en compte à la prochaine étape de l'IA",
+  "prompt.willQueue": "Sera traité à la fin du tour en cours",
   "prompt.queued": "En attente…",
   "prompt.working": "L'IA travaille…",
   "prompt.stop": "Arrêter",

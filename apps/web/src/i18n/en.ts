@@ -96,6 +96,8 @@ export const en = {
   "prompt.placeholder": "Ask for a change to the view or an action…",
   "prompt.hideConversation": "Hide the conversation",
   "prompt.showConversation": "Conversation ({count})",
+  "prompt.willSteer": "Will be read at the AI's next step",
+  "prompt.willQueue": "Will be handled once the current turn ends",
   "prompt.queued": "Waiting…",
   "prompt.working": "The AI is working…",
   "prompt.stop": "Stop",

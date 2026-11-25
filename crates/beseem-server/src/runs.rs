@@ -1,5 +1,6 @@
 //! Runs one AI turn (outbox effect `run.start`). Turns of one view run one at a time
-//! (one outbox lane per view), so messages sent during a turn are queued. Task runs
+//! (one outbox lane per view), so messages sent during a turn are queued, or handed to
+//! the running turn when its provider can take them (steering). Task runs
 //! have their own lane and stay out of the view's conversation: no timeline items, no
 //! change to the view's status, no provider session kept.
 
@@ -7,7 +8,7 @@ use crate::mcp::McpGateway;
 use crate::orchestrator::{Commit, Orchestrator};
 use crate::prompt::{build_system_prompt, build_task_prompt};
 use crate::providers::accounts::AccountService;
-use crate::providers::{is_lost_session, Adapters, ProviderEvent, TurnInput};
+use crate::providers::{is_lost_session, Adapters, ProviderEvent, Steer, SteerInbox, TurnInput};
 use crate::tools::{ToolkitKind, ViewToolkit};
 use crate::util::now_iso;
 use crate::worker::{EffectHandler, EffectRow};
@@ -25,6 +26,14 @@ const TEXT_FLUSH: Duration = Duration::from_millis(120);
 struct LiveRun {
     cancel: CancellationToken,
     interrupted: bool,
+    /// Set for a conversation turn whose provider takes messages while it runs.
+    steer: Option<SteerTarget>,
+}
+
+struct SteerTarget {
+    view_id: String,
+    model: ModelSelection,
+    sender: tokio::sync::mpsc::Sender<Steer>,
 }
 
 pub struct RunExecutor {
@@ -71,6 +80,38 @@ impl RunExecutor {
                 tracing::error!(%error, run_id, "settle failed");
             }
         }
+    }
+
+    /// Hands a message sent during a turn to that turn, when its provider can take it
+    /// and the message asks for the same model. The queued run carrying the message
+    /// settles only when the provider confirms; otherwise it simply runs next.
+    pub fn steer(&self, queued_run_id: &str) {
+        let Some(queued) = self.orch.run(queued_run_id).filter(|r| r.status == RunStatus::Queued && !r.is_task()) else { return };
+        let live = self.live();
+        let target = live.values().filter_map(|l| l.steer.as_ref()).find(|t| t.view_id == queued.view_id && t.model == queued.model_selection);
+        if let Some(target) = target {
+            if target.sender.try_send(Steer { id: queued.id.clone(), text: queued.prompt.clone() }).is_err() {
+                tracing::debug!(run_id = queued_run_id, "turn no longer takes messages: queued");
+            }
+        }
+    }
+
+    /// The provider took a queued message into the running turn: that message's run is
+    /// done (its answer is part of the running turn), and the message moves to where the
+    /// AI read it in the conversation.
+    fn settle_steered(&self, queued_run_id: &str) -> Result<()> {
+        self.orch.commit(|store| {
+            let Some(run) = store.run(queued_run_id).filter(|r| r.status == RunStatus::Queued) else { return Ok(None) };
+            let now = now_iso();
+            let mut events = Vec::new();
+            if let Some(item) = store.item(&format!("{queued_run_id}:prompt")) {
+                events.push(DomainEvent::ItemUpserted { item: Item { created_at: now.clone(), updated_at: now.clone(), ..item } });
+            }
+            events.push(DomainEvent::RunUpserted {
+                run: Run { status: RunStatus::Completed, started_at: Some(now.clone()), completed_at: Some(now), ..run },
+            });
+            Ok(Some(Commit::events(events)))
+        })
     }
 
     /// Settles active runs that no effect will ever move again. Safe at any time.
@@ -304,6 +345,13 @@ impl RunExecutor {
                         }
                         ProviderEvent::Completed => completed = true,
                         ProviderEvent::Failed(message) => failed = Some(message),
+                        ProviderEvent::Steered(queued_run_id) => {
+                            self.flush_texts(run, &mut texts);
+                            flush_at = None;
+                            if let Err(error) = self.settle_steered(&queued_run_id) {
+                                tracing::error!(%error, "settling a steered run failed");
+                            }
+                        }
                     }
                 }
             }
@@ -385,7 +433,19 @@ impl RunExecutor {
                 (build_system_prompt(&view, &workspace, view.current_version == 0, &memory), run.prompt.clone())
             }
         };
+        // A conversation turn takes the messages sent while it runs, if its provider can.
+        let steer: Option<SteerInbox> = match self.adapters.get(&account.provider) {
+            Some(adapter) if adapter.can_steer() && !is_task => {
+                let (sender, receiver) = tokio::sync::mpsc::channel(16);
+                if let Some(live) = self.live().get_mut(&run.id) {
+                    live.steer = Some(SteerTarget { view_id: view.id.clone(), model: run.model_selection.clone(), sender });
+                }
+                Some(Arc::new(tokio::sync::Mutex::new(receiver)))
+            }
+            _ => None,
+        };
         let make_input = |resume: Option<String>| TurnInput {
+            steer: steer.clone(),
             account: account.clone(),
             executable: executable.clone(),
             model: model.clone(),
@@ -459,7 +519,7 @@ impl EffectHandler for RunExecutor {
         }
         // Registered before the run is marked running, so an interrupt always finds it.
         let live_cancel = cancel.child_token();
-        self.live().insert(run_id.clone(), LiveRun { cancel: live_cancel.clone(), interrupted: false });
+        self.live().insert(run_id.clone(), LiveRun { cancel: live_cancel.clone(), interrupted: false, steer: None });
         // Even if the turn panics, the run leaves `live`, so reconcile() can settle it.
         let _live = LiveGuard { executor: self, run_id: run_id.clone() };
         let outcome = self.execute(run, live_cancel).await;

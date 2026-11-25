@@ -60,6 +60,7 @@ impl ModelCaller {
         let _cancel = cancel.clone().drop_guard();
         let base_url = self.base_url.lock().unwrap_or_else(|p| p.into_inner()).clone();
         let input = TurnInput {
+            steer: None,
             model: self.accounts.fast_model(&account).await,
             env: self.accounts.env(&account),
             account,

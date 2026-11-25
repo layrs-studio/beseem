@@ -2441,3 +2441,17 @@ input[type="checkbox"] {
   transform: translateY(-2px);
   box-shadow: var(--shadow);
 }
+
+/* ---- a message waiting to be read by the AI ------------------------------- */
+
+.msg-user.pending {
+  opacity: 0.78;
+}
+
+.msg-note {
+  display: block;
+  margin-top: 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  opacity: 0.75;
+}

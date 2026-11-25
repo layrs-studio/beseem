@@ -84,6 +84,9 @@ pub enum Write {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Signal {
     InterruptRun(String),
+    /// A message sent while the view's AI is working: hand it to the running turn if
+    /// its provider can take it (the run then settles when the provider confirms).
+    SteerRun(String),
 }
 
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -400,6 +403,9 @@ pub fn decide(read: &impl ReadModel, command: &Command, now: &str) -> Result<Dec
             }
             let model = resolve_model(read, &ws, c.model_selection.as_ref(), view.model_selection.as_ref())?;
             let (events, effect) = queue_run(&view, &c.run_id, &c.text, model.clone(), now);
+            if view.status == ViewStatus::Running {
+                d.signals.push(Signal::SteerRun(c.run_id.clone()));
+            }
             let status = if view.status == ViewStatus::Running { ViewStatus::Running } else { ViewStatus::Queued };
             d.events.push(DomainEvent::ViewUpserted {
                 view: View { model_selection: Some(model), status, updated_at: now.into(), ..view },

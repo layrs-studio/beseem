@@ -163,10 +163,18 @@ function VersionMenu({ view, data }: { view: View; data: ViewData }) {
   );
 }
 
-function TimelineItem({ item }: { item: Item }) {
+/** How a message sent during a turn will be read: by the running turn, or after it. */
+type Pending = Record<string, "steer" | "queue">;
+
+function TimelineItem({ item, pending }: { item: Item; pending?: Pending[string] }) {
   switch (item.kind) {
     case "user_message":
-      return <div className="msg msg-user">{item.text}</div>;
+      return (
+        <div className={`msg msg-user ${pending ? "pending" : ""}`}>
+          {item.text}
+          {pending && <span className="msg-note">{t(pending === "steer" ? "prompt.willSteer" : "prompt.willQueue")}</span>}
+        </div>
+      );
     case "assistant_message":
       return (
         <div className="msg msg-ai">
@@ -201,7 +209,7 @@ function TimelineItem({ item }: { item: Item }) {
   }
 }
 
-function Timeline({ items }: { items: Item[] }) {
+function Timeline({ items, pending = {} }: { items: Item[]; pending?: Pending }) {
   const end = useRef<HTMLDivElement>(null);
   const last = items.at(-1);
   useEffect(() => {
@@ -210,7 +218,7 @@ function Timeline({ items }: { items: Item[] }) {
   return (
     <div className="timeline">
       {items.map((item) => (
-        <TimelineItem key={item.id} item={item} />
+        <TimelineItem key={item.id} item={item} pending={item.kind === "user_message" ? pending[item.runId] : undefined} />
       ))}
       <div ref={end} />
     </div>
@@ -235,6 +243,24 @@ function PromptBox({
   const [error, setError] = useState<string | null>(null);
   const [showHistory, setShowHistory] = useState(dock === "right");
   const input = useAutoGrow(text);
+  const runs = useStore((s) => s.runs);
+  const accounts = useStore((s) => s.accounts);
+  // Messages sent during a turn: Claude Code reads them at its next step (same model
+  // only); otherwise they wait for the turn to end.
+  const pending = useMemo(() => {
+    const mine = Object.values(runs).filter((r) => r.viewId === view.id && r.kind !== "task");
+    const running = mine.find((r) => r.status === "running");
+    const out: Pending = {};
+    for (const r of mine.filter((r) => r.status === "queued")) {
+      const same =
+        running &&
+        running.modelSelection.accountId === r.modelSelection.accountId &&
+        running.modelSelection.model === r.modelSelection.model &&
+        accounts[r.modelSelection.accountId]?.provider === "claude";
+      out[r.id] = same ? "steer" : "queue";
+    }
+    return out;
+  }, [runs, accounts, view.id]);
   // Follow the view's model when it really changes (not on every view update).
   const viewAccount = view.modelSelection?.accountId;
   const viewModel = view.modelSelection?.model;
@@ -288,10 +314,10 @@ function PromptBox({
       )}
       {history &&
         (dock === "right" ? (
-          <Timeline items={items} />
+          <Timeline items={items} pending={pending} />
         ) : (
           <div className={`timeline-panel ${dock === "top" ? "below" : ""}`}>
-            <Timeline items={items} />
+            <Timeline items={items} pending={pending} />
           </div>
         ))}
       <form

@@ -136,6 +136,7 @@ impl App {
         let interrupts = executor.clone();
         orch.on_signal(move |signal| match signal {
             Signal::InterruptRun(run_id) => interrupts.interrupt(&run_id),
+            Signal::SteerRun(run_id) => interrupts.steer(&run_id),
         });
         Ok(Arc::new(Self { _instance_lock: instance_lock, config, orch, gateway, runtimes, accounts, executor, memory, worker, base_url, tasks: Mutex::new(Vec::new()) }))
     }

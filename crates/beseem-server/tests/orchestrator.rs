@@ -246,3 +246,41 @@ async fn rows_written_before_translatable_messages_still_load() {
     assert!(!items.is_empty() && items.iter().all(|i| i.message.is_none()));
     h.close().await;
 }
+
+#[tokio::test]
+async fn a_message_sent_during_a_turn_steers_it() {
+    let h = harness().await;
+    let (ws, _) = h.setup_workspace("Travail").await;
+    h.create_view(&ws, "v1", "r1", "Une vue [listening]");
+    h.wait_run("r1", RunStatus::Running).await;
+    assert!(h.send("v1", "r2", "Plutôt en vert").ok);
+    h.wait_run("r1", RunStatus::Completed).await;
+    // The message was taken by the running turn: its own run is settled, never started.
+    assert_eq!(h.run("r2").status, RunStatus::Completed);
+    let items = h.items("v1");
+    let prompt = items.iter().position(|i| i.id == "r2:prompt").expect("the message stays in the conversation");
+    let answer = items.iter().position(|i| i.run_id == "r1" && i.text == "Noted: Plutôt en vert").expect("answered in the turn");
+    assert!(prompt < answer);
+    h.drain().await;
+    assert_eq!(h.view("v1").status, ViewStatus::Idle);
+    assert_eq!(h.run("r2").started_at, h.run("r2").completed_at);
+    h.close().await;
+}
+
+#[tokio::test]
+async fn a_message_for_another_model_waits_for_its_turn() {
+    let h = harness().await;
+    let (ws, _) = h.setup_workspace("Travail").await;
+    h.create_view(&ws, "v1", "r1", "Une vue [listening]");
+    h.wait_run("r1", RunStatus::Running).await;
+    let other = h.app.accounts.add("acc-other", ProviderKind::Claude, "Autre").await.unwrap();
+    let accounts: Vec<String> = h.app.orch.read(|s| s.workspace(&ws)).unwrap().account_ids.into_iter().chain([other.id.clone()]).collect();
+    assert!(h.dispatch(json!({ "type": "workspace.setAccounts", "workspaceId": ws, "accountIds": accounts })).ok);
+    assert!(h.dispatch(json!({ "type": "view.sendMessage", "viewId": "v1", "runId": "r2", "text": "Avec l'autre compte",
+                               "modelSelection": { "accountId": other.id, "model": "" } })).ok);
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    assert_eq!((h.run("r1").status, h.run("r2").status), (RunStatus::Running, RunStatus::Queued));
+    assert!(h.dispatch(json!({ "type": "run.interrupt", "runId": "r1" })).ok);
+    h.wait_run("r2", RunStatus::Completed).await;
+    h.close().await;
+}
