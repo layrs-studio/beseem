@@ -127,6 +127,7 @@ async fn the_ai_asks_for_a_login_and_never_sees_its_secrets() {
         ("login_request", json!({ "site": "https://www.Portail.exemple.fr/login", "label": "Portail fournisseurs", "reason": "Lire vos factures." })),
         ("login_request", json!({ "site": "pas un site", "label": "x", "reason": "x" })),
         ("login_list", json!({})),
+        ("login_request", json!({ "site": "portail.exemple.fr", "label": "Portail", "reason": "Encore." })),
     ]);
     let h = harness_with(Some(adapters)).await;
     let (ws, _) = h.setup_workspace("Travail").await;
@@ -139,7 +140,10 @@ async fn the_ai_asks_for_a_login_and_never_sees_its_secrets() {
     assert_eq!(listed[0]["site"], "portail.exemple.fr");
     assert_eq!(listed[0]["status"], "requested");
     let login_id = listed[0]["id"].as_str().unwrap().to_string();
-    let card = h.items("v1").into_iter().find(|i| i.kind == ItemKind::LoginRequest).expect("a card in the conversation");
+    assert!(first[3].starts_with("OK A card already asks"), "{}", first[3]);
+    let cards: Vec<Item> = h.items("v1").into_iter().filter(|i| i.kind == ItemKind::LoginRequest).collect();
+    assert_eq!(cards.len(), 1, "no duplicate card");
+    let card = cards[0].clone();
     assert_eq!(card.message.unwrap().params["loginId"], login_id);
 
     // The user fills the card.
@@ -171,7 +175,7 @@ async fn the_ai_asks_for_a_login_and_never_sees_its_secrets() {
     h.send("v1", "r2", "Et maintenant ?");
     h.drain().await;
     let second = results.lock().unwrap().clone();
-    assert!(second[3].starts_with("OK Already connected"), "{}", second[3]);
+    assert!(second[4].starts_with("OK Already connected"), "{}", second[4]);
     assert_eq!(h.items("v1").iter().filter(|i| i.kind == ItemKind::LoginRequest).count(), 1);
 
     assert!(h.app.logins.decline(&login_id).is_err(), "only a request can be declined");
@@ -199,5 +203,27 @@ async fn a_login_needs_a_password_and_a_known_workspace() {
     let renamed = h.app.logins.save(beseem_server::logins::LoginInput { login_id: Some(login.id.clone()), label: "Intranet RH".into(), ..input(None, &ws) }).unwrap();
     assert!(renamed.secrets.password);
     assert_eq!(renamed.label, "Intranet RH");
+    h.close().await;
+}
+
+#[tokio::test]
+async fn a_declined_site_is_not_asked_again_in_its_view() {
+    let (adapters, results, _) = scripted(vec![("login_request", json!({ "site": "intranet.exemple.fr", "label": "Intranet", "reason": "Lire les plannings." }))]);
+    let h = harness_with(Some(adapters)).await;
+    let (ws, _) = h.setup_workspace("Travail").await;
+    h.create_view(&ws, "v1", "r1", "Plannings");
+    h.drain().await;
+    let login = h.app.orch.read(|s| s.logins()).remove(0);
+    h.app.logins.decline(&login.id).unwrap();
+    h.send("v1", "r2", "Et l'intranet ?");
+    h.drain().await;
+    let out = results.lock().unwrap().clone();
+    assert!(out[1].starts_with("OK The user declined"), "{}", out[1]);
+    assert_eq!(h.items("v1").iter().filter(|i| i.kind == ItemKind::LoginRequest).count(), 1);
+    // Another view may still ask.
+    h.create_view(&ws, "v2", "r3", "Autre");
+    h.drain().await;
+    assert_eq!(h.items("v2").iter().filter(|i| i.kind == ItemKind::LoginRequest).count(), 1);
+    assert_eq!(h.app.orch.read(|s| s.login(&login.id)).unwrap().status, SiteLoginStatus::Requested);
     h.close().await;
 }

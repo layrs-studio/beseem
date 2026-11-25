@@ -68,22 +68,24 @@ impl LoginService {
         self.orch.read(|s| s.logins()).into_iter().filter(|l| l.workspace_ids.iter().any(|w| w == workspace_id)).collect()
     }
 
-    /// The AI asks for a login during a turn: a card appears in the conversation. A site
-    /// already connected for the workspace is returned as it is, without a card.
-    pub fn request(&self, run_id: &str, domain: &str, label: &str, reason: &str) -> Result<SiteLogin> {
+    /// The AI asks for a login during a turn: a card appears in the conversation. No
+    /// duplicate: a site the workspace already has (connected, or a card still waiting) is
+    /// returned as it is, and a site the user declined in this view is not asked again
+    /// (the user can still fill in the old card, or use the Connections page).
+    /// Returns the login, and whether a new card was posted.
+    pub fn request(&self, run_id: &str, domain: &str, label: &str, reason: &str) -> Result<(SiteLogin, bool)> {
         let domain = normalize_domain(domain).ok_or_else(|| anyhow!("`{domain}` is not a website address."))?;
         let mut result = None;
         self.orch.commit(|store| {
             let run = store.run(run_id).filter(|r| r.status == RunStatus::Running).ok_or_else(|| anyhow!("This run is no longer active."))?;
             let view = store.view(&run.view_id).ok_or_else(|| anyhow!("The view no longer exists."))?;
             let existing = store.logins().into_iter().find(|l| l.domain == domain && l.workspace_ids.contains(&view.workspace_id));
-            if let Some(login) = existing.as_ref().filter(|l| matches!(l.status, SiteLoginStatus::Ready | SiteLoginStatus::NeedsAttention)) {
-                result = Some(login.clone());
+            let declined_elsewhere = existing
+                .as_ref()
+                .is_some_and(|l| l.status == SiteLoginStatus::Declined && l.requested_by_view.as_deref() != Some(view.id.as_str()));
+            if let Some(login) = existing.as_ref().filter(|_| !declined_elsewhere) {
+                result = Some((login.clone(), false));
                 return Ok(None);
-            }
-            let asked = store.items(&view.id, 200).iter().filter(|i| i.run_id == run_id && i.kind == ItemKind::LoginRequest).count();
-            if asked >= MAX_LOGIN_REQUESTS_PER_RUN {
-                bail!("This turn already asked for enough logins.");
             }
             let now = now_iso();
             let label: String = label.trim().chars().take(MAX_LOGIN_LABEL_CHARS).collect();
@@ -113,7 +115,7 @@ impl LoginService {
                 created_at: now.clone(),
                 updated_at: now,
             };
-            result = Some(login.clone());
+            result = Some((login.clone(), true));
             Ok(Some(Commit::events(vec![DomainEvent::LoginUpserted { login }, DomainEvent::ItemUpserted { item }])))
         })?;
         result.ok_or_else(|| anyhow!("no login"))

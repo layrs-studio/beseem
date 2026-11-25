@@ -6,8 +6,6 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-/// How many logins one AI turn may ask for.
-pub const MAX_LOGIN_REQUESTS_PER_RUN: usize = 3;
 pub const MAX_LOGIN_LABEL_CHARS: usize = 80;
 pub const MAX_LOGIN_REASON_CHARS: usize = 300;
 

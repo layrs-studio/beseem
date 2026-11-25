@@ -397,11 +397,13 @@ impl ViewToolkit {
             }
             "login_request" => {
                 let service = crate::logins::LoginService::new_view(self.orch.clone());
-                let login = service.request(&self.run_id, &str_arg("site")?, &str_arg("label")?, &str_arg("reason")?)?;
+                let (login, posted) = service.request(&self.run_id, &str_arg("site")?, &str_arg("label")?, &str_arg("reason")?)?;
                 Ok(match login.status {
                     SiteLoginStatus::Ready => format!("Already connected: login {} for {}.", login.id, login.domain),
                     SiteLoginStatus::NeedsAttention => format!("Login {} for {} exists but needs the user's attention (expired or refused by the site); they can update it in Connections.", login.id, login.domain),
-                    _ => format!("A card now asks the user to connect to {} (login {}). Do not ask for the password in the chat; continue with what you can do meanwhile.", login.domain, login.id),
+                    SiteLoginStatus::Declined => format!("The user declined the connection to {} (login {}). Do not ask again: they can still fill in the earlier card or use the Connections page if they change their mind.", login.domain, login.id),
+                    SiteLoginStatus::Requested if !posted => format!("A card already asks the user to connect to {} (login {}): wait for them, do not ask again.", login.domain, login.id),
+                    SiteLoginStatus::Requested => format!("A card now asks the user to connect to {} (login {}). Do not ask for the password in the chat; continue with what you can do meanwhile.", login.domain, login.id),
                 })
             }
             "memory_note" => {
