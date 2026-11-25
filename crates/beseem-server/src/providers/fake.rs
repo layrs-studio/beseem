@@ -35,7 +35,7 @@ impl ProviderAdapter for FakeAdapter {
             }
             let tool = |key: &str, name: &str, status| ProviderEvent::Tool { key: key.into(), name: name.into(), status };
             let _ = tx.send(tool("c1", "store_set", ToolCallStatus::Running)).await;
-            input.toolkit.call("store_set", json!({ "key": "dernier_message", "value": input.prompt })).await;
+            input.toolkit.call("store_set", json!({ "key": "last_message", "value": input.prompt })).await;
             let _ = tx.send(tool("c1", "store_set", ToolCallStatus::Completed)).await;
 
             let _ = tx.send(tool("c2", "view_write", ToolCallStatus::Running)).await;
@@ -43,7 +43,7 @@ impl ProviderAdapter for FakeAdapter {
             let html = format!(
                 "<!doctype html><html><head><meta charset=\"utf-8\"><title>Démo</title></head><body style=\"font-family:system-ui;padding:24px\">\
                  <h1>Vue de démonstration</h1><p id=\"need\">{escaped}</p><p id=\"saved\"></p>\
-                 <script>beseem.store.get(\"dernier_message\").then(v => document.getElementById(\"saved\").textContent = \"Enregistré : \" + v);</script>\
+                 <script>beseem.store.get(\"last_message\").then(v => document.getElementById(\"saved\").textContent = \"Enregistré : \" + v);</script>\
                  </body></html>"
             );
             let written = input.toolkit.call("view_write", json!({ "html": html, "summary": "Première version de la vue" })).await;
