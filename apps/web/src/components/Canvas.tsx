@@ -1,10 +1,17 @@
 import { buildCanvasDocument, type CanvasRequest } from "@beseem/contracts";
+import displayFont from "@fontsource-variable/bricolage-grotesque/files/bricolage-grotesque-latin-wght-normal.woff2?inline";
+import textFont from "@fontsource-variable/instrument-sans/files/instrument-sans-latin-wght-normal.woff2?inline";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CallReply } from "@beseem/contracts";
 import { t, tm } from "../i18n/index.ts";
 import { newId, run, store } from "../state/store.ts";
 
 const ASK_MIN_INTERVAL_MS = 3000;
+
+/** The app's fonts, embedded: a canvas cannot load anything from outside. */
+const FONT_FACES =
+  `@font-face{font-family:"Bricolage Grotesque Variable";font-weight:200 800;font-display:swap;src:url(${displayFont}) format("woff2")}` +
+  `@font-face{font-family:"Instrument Sans Variable";font-weight:400 700;font-display:swap;src:url(${textFont}) format("woff2")}`;
 /** Background calls a canvas may start per minute (tasks and other views' actions). */
 const CALLS_PER_MINUTE = 20;
 
@@ -36,7 +43,7 @@ export function Canvas({ viewId, html }: { viewId: string; html: string }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [generation, setGeneration] = useState(0);
   const nonce = useMemo(() => crypto.randomUUID(), [html, generation]);
-  const doc = useMemo(() => buildCanvasDocument(html, nonce), [html, nonce]);
+  const doc = useMemo(() => buildCanvasDocument(html, nonce, FONT_FACES), [html, nonce]);
   const loads = useRef(0);
   // Fades in once, on the first load; later versions swap in place.
   const [ready, setReady] = useState(false);

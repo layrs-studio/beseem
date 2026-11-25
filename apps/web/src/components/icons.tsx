@@ -11,7 +11,8 @@ const PATHS = {
   chevronRight: "m9 6 6 6-6 6",
   pencil: "M12 20h9M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z",
   trash: "M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6",
-  sparkles: "M12 3l1.8 4.9L18.7 9.7l-4.9 1.8L12 16.4l-1.8-4.9L5.3 9.7l4.9-1.8ZM19 15l.7 1.8 1.8.7-1.8.7L19 20l-.7-1.8-1.8-.7 1.8-.7ZM5 16l.5 1.3 1.3.5-1.3.5L5 19.6l-.5-1.3-1.3-.5 1.3-.5Z",
+  cpu: "M7 7h10v10H7ZM10 10h4v4h-4ZM10 2v3M14 2v3M10 19v3M14 19v3M2 10h3M2 14h3M19 10h3M19 14h3",
+  panes: "M4 4h7v16H4ZM13 4h7v7h-7ZM13 13h7v7h-7Z",
   sliders: "M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6",
   history: "M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2",
   undo: "M9 14 4 9l5-5M4 9h11a5 5 0 0 1 0 10h-3",
@@ -64,35 +65,46 @@ export function Icon({ name, size = 16, ...props }: { name: IconName; size?: num
   );
 }
 
-/** The Beseem mark: a canvas split in panes, on the brand gradient. */
+/** The Beseem mark: three panes of colour, outlined in ink. They move on hover. */
 export function Logo({ size = 28 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 32 32" aria-hidden="true" className="logo">
-      <defs>
-        <linearGradient id="beseem-logo" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stopColor="#6d5efc" />
-          <stop offset="1" stopColor="#c35cf2" />
-        </linearGradient>
-      </defs>
-      <rect width="32" height="32" rx="9" fill="url(#beseem-logo)" />
-      <rect x="7" y="8" width="8" height="16" rx="2.5" fill="#fff" opacity=".95" />
-      <rect x="17" y="8" width="8" height="7" rx="2.5" fill="#fff" opacity=".75" />
-      <rect x="17" y="17" width="8" height="7" rx="2.5" fill="#fff" opacity=".55" />
+      <rect className="pane-a" x="2" y="3" width="13" height="26" rx="3.5" fill="#ff5a36" stroke="#1a1814" strokeWidth="2" />
+      <rect className="pane-b" x="17" y="3" width="13" height="12" rx="3.5" fill="#2f5bff" stroke="#1a1814" strokeWidth="2" />
+      <rect className="pane-c" x="17" y="17" width="13" height="12" rx="3.5" fill="#ffc21a" stroke="#1a1814" strokeWidth="2" />
     </svg>
   );
 }
 
-const AVATAR_HUES = [262, 222, 190, 160, 32, 350, 300, 14];
+/** The brand colours, in the order views receive them. */
+export const VIEW_COLORS = ["var(--tomato)", "var(--cobalt)", "var(--sun)", "var(--mint)", "var(--pink)", "var(--teal)"];
 
-/** A coloured initial for a view or a workspace, stable for its id. */
-export function Avatar({ id, label, size = 22 }: { id: string; label: string; size?: number }) {
+/** The colour of a view (or workspace), stable for its id. */
+export function colorOf(id: string): string {
   let hash = 0;
   for (const c of id) hash = (hash * 31 + c.charCodeAt(0)) >>> 0;
-  const hue = AVATAR_HUES[hash % AVATAR_HUES.length];
+  return VIEW_COLORS[hash % VIEW_COLORS.length]!;
+}
+
+/** A coloured initial for a view or a workspace. */
+export function Avatar({ id, label, size = 22 }: { id: string; label: string; size?: number }) {
   const initial = label.trim().charAt(0).toUpperCase() || "·";
   return (
-    <span className="avatar" style={{ width: size, height: size, ["--hue" as string]: hue, fontSize: size * 0.48 }}>
+    <span className="avatar" style={{ width: size, height: size, ["--c" as string]: colorOf(id), fontSize: size * 0.5 }}>
       {initial}
     </span>
+  );
+}
+
+/** A title with one word highlighted by a marker stroke that draws itself. */
+export function Marked({ text, mark }: { text: string; mark: string }) {
+  const at = mark ? text.indexOf(mark) : -1;
+  if (at < 0) return <>{text}</>;
+  return (
+    <>
+      {text.slice(0, at)}
+      <span className="mark">{mark}</span>
+      {text.slice(at + mark.length)}
+    </>
   );
 }

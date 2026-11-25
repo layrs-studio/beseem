@@ -90,10 +90,13 @@ const CSP = [
   "base-uri 'none'",
 ].join("; ");
 
-/** Wraps a canvas document with the bridge and a strict CSP (no network). */
-export function buildCanvasDocument(html: string, nonce: string): string {
+/**
+ * Wraps a canvas document with the bridge, the design kit and a strict CSP (no network).
+ * `fontFaces` carries @font-face rules with embedded (data:) fonts, given by the host.
+ */
+export function buildCanvasDocument(html: string, nonce: string, fontFaces = ""): string {
   // The kit comes first: the view's own styles override it.
-  const head = `<meta http-equiv="Content-Security-Policy" content="${CSP}"><style id="beseem-theme">${CANVAS_THEME_CSS}</style><script>${canvasBridgeScript(nonce)}</script>`;
+  const head = `<meta http-equiv="Content-Security-Policy" content="${CSP}"><style id="beseem-theme">${fontFaces}${CANVAS_THEME_CSS}</style><script>${canvasBridgeScript(nonce)}</script>`;
   // `\b` would also match <header>; a CSP meta outside <head> is ignored by browsers.
   if (/<head(\s[^>]*)?>/i.test(html)) return html.replace(/<head(\s[^>]*)?>/i, (m) => `${m}${head}`);
   if (/<html(\s[^>]*)?>/i.test(html)) return html.replace(/<html(\s[^>]*)?>/i, (m) => `${m}<head>${head}</head>`);

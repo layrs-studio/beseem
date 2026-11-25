@@ -6,6 +6,8 @@ You bring your own AI subscriptions: Claude (through Claude Code) and ChatGPT (t
 
 > Status: early foundation (v0). Workspaces, views and AI turns work end to end. Connections to your tools (Outlook, Drive…), file sources with parsers, and automations come next. See the [architecture doc](https://claude.ai/artifact/8o4635PgnkFLVma2CMzd9d).
 
+Design rules (identity, motion, and the ban on any "AI look" in the app, the views and AI-written text): [DESIGN.md](DESIGN.md).
+
 ## Concepts
 
 - **Workspace** — groups the views of one big subject ("Work", "Personal"). The unit of isolation: it only uses the AI accounts attributed to it.

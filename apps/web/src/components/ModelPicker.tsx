@@ -98,7 +98,7 @@ export function ModelPicker({
   return (
     <Select
       label={t("model.label")}
-      icon="sparkles"
+      icon="cpu"
       compact={compact}
       up={up}
       className="model-picker"
@@ -133,7 +133,7 @@ export function TaskModelPicker({
   return (
     <Select
       label={t("task.model")}
-      icon="sparkles"
+      icon="cpu"
       className="model-picker"
       value={encoded}
       options={options}

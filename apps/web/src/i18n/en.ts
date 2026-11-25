@@ -22,7 +22,7 @@ export const en = {
   "common.language": "Language",
 
   // ---- welcome
-  "welcome.title": "Welcome",
+  "welcome.title": "Welcome to Beseem",
   "welcome.intro": "Beseem builds custom tools with AI. Start by connecting your Claude or ChatGPT subscription.",
   "welcome.workspaceTitle": "Your first workspace",
   "welcome.workspaceIntro":
@@ -80,7 +80,7 @@ export const en = {
   // ---- view screen
   "view.notFound": "View not found.",
   "view.bornFrom": "From: “{need}”",
-  "view.building": "The AI is building your view…",
+  "view.building": "Assembling your view",
   "view.empty": "This view is empty. Describe what you want to see in it.",
   "view.askAi": "Ask the AI",
   "view.conversation": "View conversation",
@@ -369,8 +369,9 @@ export const en = {
   "settings.languageHint": "Language of the interface. The AI answers in the language you write in.",
   "task.modelFastHint": "Haiku for Claude, the lightest model for ChatGPT",
   "task.modelOther": "Choose a model",
-  "newView.morning": "Hello 👋",
-  "newView.evening": "Good evening 👋",
+  "newView.eyebrow": "{workspace} · new view",
+  "newView.titleMark": "need",
+  "welcome.titleMark": "Beseem",
   "sidebar.workspaces": "Workspaces",
   "version.short": "Version {version}",
   "view.buildingHint": "It usually takes under a minute. You can already ask for changes below.",

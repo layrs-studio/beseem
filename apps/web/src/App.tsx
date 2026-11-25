@@ -66,7 +66,7 @@ export function App() {
     return (
       <div className="center fill splash">
         <Logo size={44} />
-        <span className="muted shimmer-text">{t("app.connecting")}</span>
+        <span className="muted">{t("app.connecting")}</span>
       </div>
     );
   }

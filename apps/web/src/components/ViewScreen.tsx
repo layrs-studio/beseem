@@ -124,7 +124,7 @@ function TimelineItem({ item }: { item: Item }) {
       return (
         <div className="activity activity-version">
           <span className="activity-icon">
-            <Icon name="sparkles" size={12} />
+            <Icon name="panes" size={11} />
           </span>
           {item.message ? tm(item.message) : t("timeline.version", { version: item.version ?? 0, summary: item.text || t("version.updated") })}
         </div>
@@ -244,7 +244,7 @@ function PromptBox({
           {activeRun && (
             <span className="working">
               <Thinking />
-              <span className="shimmer-text">{t(activeRun.status === "queued" ? "prompt.queued" : "prompt.working")}</span>
+              <span>{t(activeRun.status === "queued" ? "prompt.queued" : "prompt.working")}</span>
             </span>
           )}
           {activeRun && (
@@ -271,9 +271,11 @@ function Building() {
         <i />
         <i />
         <i />
+        <i />
+        <i />
+        <i />
       </div>
-      <div className="orb" aria-hidden="true" />
-      <p className="shimmer-text">{t("view.building")}</p>
+      <p className="building-title">{t("view.building")}</p>
       <p className="muted small">{t("view.buildingHint")}</p>
     </div>
   );
@@ -352,7 +354,7 @@ export function ViewScreen({ viewId }: { viewId: string }) {
           </div>
           {dock === "collapsed" ? (
             <button className="prompt-fab" onClick={() => setExpanded(true)} title={t("view.askAi")} aria-label={t("view.askAi")}>
-              <Icon name="sparkles" size={22} />
+              <Icon name="chat" size={22} />
             </button>
           ) : (
             dock !== "right" && <PromptBox view={view} workspace={workspace} items={items} activeRun={activeRun} dock={dock} />

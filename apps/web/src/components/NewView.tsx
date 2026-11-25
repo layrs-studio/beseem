@@ -3,7 +3,7 @@ import { useState } from "react";
 import { t, type Key } from "../i18n/index.ts";
 import { navigate } from "../router.ts";
 import { newId, run } from "../state/store.ts";
-import { Icon, type IconName } from "./icons.tsx";
+import { Icon, Marked, type IconName } from "./icons.tsx";
 import { ModelPicker } from "./ModelPicker.tsx";
 import { Button, ErrorNote, Spinner, errorMessage } from "./ui.tsx";
 import { useAutoGrow } from "./ViewScreen.tsx";
@@ -14,11 +14,6 @@ const EXAMPLES: { key: Key; icon: IconName }[] = [
   { key: "newView.example3", icon: "receipt" },
   { key: "newView.example4", icon: "mail" },
 ];
-
-function greeting(): Key {
-  const hour = new Date().getHours();
-  return hour < 5 || hour >= 18 ? "newView.evening" : "newView.morning";
-}
 
 export function NewView({ workspace, onOpenSettings }: { workspace: Workspace; onOpenSettings: () => void }) {
   const [need, setNeed] = useState("");
@@ -55,8 +50,12 @@ export function NewView({ workspace, onOpenSettings }: { workspace: Workspace; o
     <div className="new-view page">
       <div className="new-view-card stagger">
         <div>
-          <p className="muted">{t(greeting())}</p>
-          <h1 className="hero-title">{t("newView.title")}</h1>
+          <div className="eyebrow">
+            <i /> {t("newView.eyebrow", { workspace: workspace.name })}
+          </div>
+          <h1 className="hero-title">
+            <Marked text={t("newView.title")} mark={t("newView.titleMark")} />
+          </h1>
           <p className="hero-sub">{t("newView.intro")}</p>
         </div>
         <form
@@ -94,8 +93,8 @@ export function NewView({ workspace, onOpenSettings }: { workspace: Workspace; o
               <span className="kbd">Ctrl</span>+<span className="kbd">{t("common.enterKey")}</span>
             </span>
             <Button type="submit" variant="primary" disabled={!canCreate}>
-              {busy ? <Spinner /> : <Icon name="sparkles" size={15} />}
               {t("newView.create")}
+              {busy ? <Spinner /> : <Icon name="arrowRight" size={16} />}
             </Button>
           </div>
         </form>
