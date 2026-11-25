@@ -1,0 +1,85 @@
+import { useEffect, useMemo, useState } from "react";
+import { SettingsDialog } from "./components/Accounts.tsx";
+import { NewView } from "./components/NewView.tsx";
+import { Sidebar } from "./components/Sidebar.tsx";
+import { Spinner } from "./components/ui.tsx";
+import { ViewScreen } from "./components/ViewScreen.tsx";
+import { Welcome } from "./components/Welcome.tsx";
+import { navigate, useRoute } from "./router.ts";
+import { useStore } from "./state/store.ts";
+
+const WORKSPACE_KEY = "beseem.workspace";
+
+function readSavedWorkspace(): string | null {
+  try {
+    return localStorage.getItem(WORKSPACE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function App() {
+  const ready = useStore((s) => s.ready);
+  const workspaces = useStore((s) => s.workspaces);
+  const views = useStore((s) => s.views);
+  const route = useRoute();
+  const [selected, setSelected] = useState<string | null>(readSavedWorkspace);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+
+  const active = useMemo(
+    () => Object.values(workspaces).filter((w) => !w.archivedAt).sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
+    [workspaces],
+  );
+  const routeView = route.name === "view" ? views[route.viewId] : undefined;
+  // The open view decides the workspace; otherwise the last one used.
+  const workspace =
+    (routeView && workspaces[routeView.workspaceId]) ??
+    active.find((w) => w.id === selected) ??
+    active[0] ??
+    null;
+
+  useEffect(() => {
+    if (!workspace) return;
+    try {
+      localStorage.setItem(WORKSPACE_KEY, workspace.id);
+    } catch {
+      // storage unavailable: the choice is just not remembered
+    }
+  }, [workspace?.id]);
+
+  useEffect(() => {
+    if (ready && workspace && route.name === "home") navigate({ name: "new" });
+  }, [ready, workspace, route.name]);
+
+  if (!ready) {
+    return (
+      <div className="center fill">
+        <Spinner /> <span className="muted">Connexion à Beseem…</span>
+      </div>
+    );
+  }
+
+  if (!workspace) return <Welcome onWorkspaceCreated={(id) => setSelected(id)} />;
+
+  return (
+    <div className="shell">
+      <Sidebar
+        workspace={workspace}
+        route={route}
+        onSelectWorkspace={(id) => {
+          setSelected(id);
+          navigate({ name: "new" });
+        }}
+        onOpenSettings={() => setSettingsOpen(true)}
+      />
+      <main className="main">
+        {route.name === "view" && routeView ? (
+          <ViewScreen key={route.viewId} viewId={route.viewId} />
+        ) : (
+          <NewView key={workspace.id} workspace={workspace} onOpenSettings={() => setSettingsOpen(true)} />
+        )}
+      </main>
+      {settingsOpen && <SettingsDialog workspace={workspace} onClose={() => setSettingsOpen(false)} />}
+    </div>
+  );
+}

@@ -1,0 +1,200 @@
+import type {
+  Account,
+  Command,
+  CommandResult,
+  DomainEvent,
+  Item,
+  LoginState,
+  Run,
+  View,
+  ViewVersionInfo,
+  Workspace,
+} from "@beseem/contracts";
+import { useSyncExternalStore } from "react";
+import { RpcClient } from "./rpc.ts";
+
+export interface ViewData {
+  items: Record<string, Item>;
+  versions: ViewVersionInfo[];
+  /** HTML of `htmlVersion` (the view's current version once loaded). */
+  html: string | null;
+  htmlVersion: number;
+}
+
+export interface State {
+  connected: boolean;
+  ready: boolean;
+  workspaces: Record<string, Workspace>;
+  views: Record<string, View>;
+  accounts: Record<string, Account>;
+  runs: Record<string, Run>;
+  viewData: Record<string, ViewData>;
+  logins: Record<string, LoginState>;
+}
+
+const initial: State = {
+  connected: false,
+  ready: false,
+  workspaces: {},
+  views: {},
+  accounts: {},
+  runs: {},
+  viewData: {},
+  logins: {},
+};
+
+const byId = <T extends { id: string }>(list: T[]) => Object.fromEntries(list.map((x) => [x.id, x]));
+
+type StoreChangeListener = (viewId: string, key: string) => void;
+
+class AppStore {
+  private state: State = initial;
+  private readonly listeners = new Set<() => void>();
+  private readonly storeChangeListeners = new Set<StoreChangeListener>();
+  private readonly openViews = new Set<string>();
+  readonly rpc: RpcClient;
+
+  constructor() {
+    const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+    this.rpc = new RpcClient(`${protocol}//${location.host}/ws`, () => void this.resync());
+    this.rpc.onStatus((connected) => this.set({ connected }));
+    this.rpc.onPush((push) => {
+      if (push.kind === "event") this.apply(push.envelope.event);
+      else this.set({ logins: { ...this.state.logins, [push.state.loginId]: push.state } });
+    });
+    this.rpc.connect();
+  }
+
+  getState = (): State => this.state;
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  onStoreChange(listener: StoreChangeListener): () => void {
+    this.storeChangeListeners.add(listener);
+    return () => this.storeChangeListeners.delete(listener);
+  }
+
+  private set(patch: Partial<State>): void {
+    this.state = { ...this.state, ...patch };
+    this.listeners.forEach((l) => l());
+  }
+
+  private async resync(): Promise<void> {
+    const snapshot = await this.rpc.call("shell.snapshot", {});
+    const runs = { ...this.state.runs, ...byId(snapshot.activeRuns) };
+    this.set({
+      ready: true,
+      workspaces: byId(snapshot.workspaces),
+      views: byId(snapshot.views),
+      accounts: byId(snapshot.accounts),
+      runs,
+    });
+    await this.rpc.call("events.subscribe", { afterSequence: snapshot.sequence });
+    for (const viewId of this.openViews) void this.loadView(viewId);
+  }
+
+  /** Loads a view's timeline, versions and canvas; keeps it live while open. */
+  async loadView(viewId: string): Promise<void> {
+    this.openViews.add(viewId);
+    const snap = await this.rpc.call("view.snapshot", { viewId });
+    this.set({
+      views: { ...this.state.views, [viewId]: snap.view },
+      runs: { ...this.state.runs, ...byId(snap.runs) },
+      viewData: {
+        ...this.state.viewData,
+        [viewId]: {
+          items: byId(snap.items),
+          versions: snap.versions,
+          html: snap.currentHtml,
+          htmlVersion: snap.view.currentVersion,
+        },
+      },
+    });
+  }
+
+  closeView(viewId: string): void {
+    this.openViews.delete(viewId);
+  }
+
+  private async refreshHtml(view: View): Promise<void> {
+    if (view.currentVersion === 0) return;
+    const version = await this.rpc.call("view.version", { viewId: view.id, version: view.currentVersion });
+    const data = this.state.viewData[view.id];
+    if (!data || this.state.views[view.id]?.currentVersion !== version.version) return;
+    this.set({
+      viewData: { ...this.state.viewData, [view.id]: { ...data, html: version.html, htmlVersion: version.version } },
+    });
+  }
+
+  private apply(event: DomainEvent): void {
+    const s = this.state;
+    switch (event.type) {
+      case "workspace.upserted":
+        this.set({ workspaces: { ...s.workspaces, [event.workspace.id]: event.workspace } });
+        return;
+      case "account.upserted":
+        this.set({ accounts: { ...s.accounts, [event.account.id]: event.account } });
+        return;
+      case "account.removed": {
+        const { [event.accountId]: _removed, ...accounts } = s.accounts;
+        this.set({ accounts });
+        return;
+      }
+      case "view.upserted": {
+        this.set({ views: { ...s.views, [event.view.id]: event.view } });
+        const data = s.viewData[event.view.id];
+        if (data && event.view.currentVersion !== data.htmlVersion) void this.refreshHtml(event.view);
+        return;
+      }
+      case "view.version.added": {
+        const data = s.viewData[event.version.viewId];
+        if (!data || data.versions.some((v) => v.version === event.version.version)) return;
+        this.set({
+          viewData: {
+            ...s.viewData,
+            [event.version.viewId]: { ...data, versions: [...data.versions, event.version] },
+          },
+        });
+        return;
+      }
+      case "run.upserted":
+        this.set({ runs: { ...s.runs, [event.run.id]: event.run } });
+        return;
+      case "item.upserted": {
+        const data = s.viewData[event.item.viewId];
+        if (!data) return;
+        this.set({
+          viewData: {
+            ...s.viewData,
+            [event.item.viewId]: { ...data, items: { ...data.items, [event.item.id]: event.item } },
+          },
+        });
+        return;
+      }
+      case "view.store.changed":
+        this.storeChangeListeners.forEach((l) => l(event.viewId, event.key));
+        return;
+    }
+  }
+
+  async dispatch(command: Command): Promise<CommandResult> {
+    return this.rpc.call("dispatch", { command });
+  }
+}
+
+export const store = new AppStore();
+
+export function useStore<T>(selector: (state: State) => T): T {
+  return useSyncExternalStore(store.subscribe, () => selector(store.getState()));
+}
+
+export const newId = (prefix: string) => `${prefix}_${crypto.randomUUID()}`;
+
+/** Dispatches a command and throws a readable error when rejected. */
+export async function run(command: Command): Promise<void> {
+  const result = await store.dispatch(command);
+  if (!result.ok) throw new Error(result.message ?? "Action refusée.");
+}
