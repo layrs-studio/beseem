@@ -7,15 +7,16 @@
     "node": ">=24"
   },
   "scripts": {
-    "dev": "pnpm --parallel --filter @beseem/server --filter @beseem/web dev",
-    "build": "pnpm -r build",
+    "dev": "node scripts/dev.mjs",
+    "dev:server": "cargo run -p beseem-server -- --dev",
+    "dev:web": "pnpm --filter @beseem/web dev",
+    "build": "pnpm --filter @beseem/web build && cargo build --release -p beseem-server",
+    "gen:types": "cargo test -q -p beseem-core export_bindings && node scripts/index-bindings.mjs",
     "typecheck": "pnpm -r typecheck",
-    "test": "pnpm -r test",
-    "start": "pnpm --filter @beseem/web build && pnpm --filter @beseem/server start"
+    "test": "cargo test --workspace && pnpm -r --if-present test"
   },
   "devDependencies": {
     "typescript": "5.9.3",
-    "vitest": "5.1.2",
     "@types/node": "24.19.4"
   }
 }
