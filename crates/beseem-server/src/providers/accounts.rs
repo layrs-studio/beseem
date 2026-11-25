@@ -21,6 +21,22 @@ use tokio::process::ChildStdin;
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
+/// The sign-in page among the links a CLI prints: an https page on a real host beats a
+/// local callback server (Codex first prints http://localhost:1455, then the OpenAI page).
+fn better_login_url(current: Option<&str>, line: &str) -> Option<String> {
+    let url_re = regex::Regex::new(r#"https?://[^\s"'<>]+"#).expect("valid regex");
+    let score = |url: &str| match reqwest::Url::parse(url) {
+        Ok(u) if u.scheme() == "https" && !matches!(u.host_str(), Some("localhost" | "127.0.0.1") | None) => 2,
+        Ok(_) => 1,
+        Err(_) => 0,
+    };
+    let best = url_re
+        .find_iter(line)
+        .map(|m| m.as_str().trim_end_matches(['.', ',', ';', ':', ')', ']', '>']).to_string())
+        .max_by_key(|u| score(u))?;
+    (score(&best) > current.map(score).unwrap_or(0)).then_some(best)
+}
+
 struct LoginHandle {
     state: Mutex<LoginState>,
     stdin: tokio::sync::Mutex<Option<ChildStdin>>,
@@ -313,14 +329,14 @@ impl AccountService {
         let login_id = handle.state.lock().unwrap_or_else(|p| p.into_inner()).login_id.clone();
         self.logins.lock().unwrap_or_else(|p| p.into_inner()).insert(login_id.clone(), handle.clone());
 
-        let url_re = regex::Regex::new(r#"https?://[^\s"'<>]+"#).expect("valid regex");
         let code_re = regex::Regex::new(r"(?i)(paste|enter|coller|saisir).{0,40}code|code.{0,20}(here|ici)").expect("valid regex");
-        let ansi_re = regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]").expect("valid regex");
+        // Colors (CSI) and terminal hyperlinks (OSC 8) are removed before reading a line.
+        let ansi_re = regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)").expect("valid regex");
         for reader in [child.inner().stdout.take().map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Send + Unpin>), child.inner().stderr.take().map(|s| Box::new(s) as _)]
             .into_iter()
             .flatten()
         {
-            let (service, handle, url_re, code_re, ansi_re) = (self.clone(), handle.clone(), url_re.clone(), code_re.clone(), ansi_re.clone());
+            let (service, handle, code_re, ansi_re) = (self.clone(), handle.clone(), code_re.clone(), ansi_re.clone());
             tokio::spawn(async move {
                 // Reads raw chunks: a prompt without a trailing newline must still be seen.
                 let mut reader = BufReader::new(reader);
@@ -337,8 +353,8 @@ impl AccountService {
                                 if !line.is_empty() {
                                     state.output.push(line.clone());
                                 }
-                                if state.url.is_none() {
-                                    state.url = url_re.find(&line).map(|m| m.as_str().to_string());
+                                if let Some(url) = better_login_url(state.url.as_deref(), &line) {
+                                    state.url = Some(url);
                                 }
                                 if code_re.is_match(&line) {
                                     state.awaiting_code = true;
@@ -403,5 +419,30 @@ impl AccountService {
         for handle in self.logins.lock().unwrap_or_else(|p| p.into_inner()).values() {
             handle.cancel.cancel();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::better_login_url;
+
+    #[test]
+    fn the_sign_in_page_wins_over_a_local_callback_server() {
+        let mut url = None;
+        for line in [
+            "Starting local login server on http://localhost:1455.",
+            "If your browser did not open, navigate to this URL to authenticate:",
+            "https://auth.openai.com/oauth/authorize?response_type=code&client_id=app_x&state=abc",
+            "Also see https://example.com/help.",
+        ] {
+            if let Some(better) = better_login_url(url.as_deref(), line) {
+                url = Some(better);
+            }
+        }
+        assert_eq!(url.as_deref(), Some("https://auth.openai.com/oauth/authorize?response_type=code&client_id=app_x&state=abc"));
+        assert_eq!(
+            better_login_url(None, "Visit https://claude.ai/oauth/authorize?code=true."),
+            Some("https://claude.ai/oauth/authorize?code=true".into())
+        );
     }
 }

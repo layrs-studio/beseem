@@ -76,6 +76,57 @@ function AccountRow({ account, onLogin }: { account: Account; onLogin: (a: Accou
   );
 }
 
+/**
+ * The sign-in page, opened in the system browser by the server (a desktop window cannot
+ * open one itself). If that fails, the link can still be copied.
+ */
+function LoginLink({ url }: { url: string }) {
+  const [error, setError] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const open = async () => {
+    setError(null);
+    try {
+      await store.rpc.call("system.openExternal", { url });
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  };
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopied(true);
+    } catch {
+      setError(t("login.copyFailed"));
+    }
+  };
+  return (
+    <div className="stack tight small">
+      <span>
+        {t("login.notOpened")}{" "}
+        <a
+          href={url}
+          onClick={(e) => {
+            e.preventDefault();
+            void open();
+          }}
+        >
+          {t("login.openPage")}
+        </a>{" "}
+        ·{" "}
+        <button type="button" className="link-btn small" onClick={() => void copy()}>
+          {t(copied ? "login.copied" : "login.copy")}
+        </button>
+      </span>
+      {error && (
+        <>
+          <ErrorNote error={error} />
+          <input className="input" readOnly value={url} onFocus={(e) => e.target.select()} aria-label={t("login.openPage")} />
+        </>
+      )}
+    </div>
+  );
+}
+
 export function LoginFlow({ account, onDone }: { account: Account; onDone: () => void }) {
   const [loginId, setLoginId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -109,20 +160,7 @@ export function LoginFlow({ account, onDone }: { account: Account; onDone: () =>
               <Spinner /> {t("login.waiting")}
             </p>
           )}
-          {state.url && state.status === "running" && (
-            <p className="small">
-              {t("login.notOpened")}{" "}
-              <a
-                href={state.url}
-                onClick={(e) => {
-                  e.preventDefault();
-                  void store.rpc.call("system.openExternal", { url: state.url! }).catch(() => window.open(state.url!, "_blank"));
-                }}
-              >
-                {t("login.openPage")}
-              </a>
-            </p>
-          )}
+          {state.url && state.status === "running" && <LoginLink url={state.url} />}
           {state.awaitingCode && (
             <form
               className="row"
