@@ -1,17 +1,13 @@
-import type { View, Workspace } from "@beseem/contracts";
+import type { Workspace } from "@beseem/contracts";
 import { useMemo, useState } from "react";
-import { t, tn, type Key } from "../i18n/index.ts";
+import { t, tn } from "../i18n/index.ts";
 import { navigate, type Route } from "../router.ts";
 import { newId, run, useStore } from "../state/store.ts";
-import { Button, Dialog, ErrorNote, errorMessage } from "./ui.tsx";
+import { Avatar, Icon, Logo } from "./icons.tsx";
+import { Button, Dialog, ErrorNote, IconButton, Select, errorMessage } from "./ui.tsx";
 import { triggerLabel } from "./ViewSettings.tsx";
 
-const STATUS_HINT: Record<View["status"], Key | null> = {
-  idle: null,
-  queued: "viewStatus.queued",
-  running: "viewStatus.running",
-  error: "viewStatus.error",
-};
+const NEW_WORKSPACE = "__new";
 
 function WorkspaceDialog({
   workspace,
@@ -96,44 +92,47 @@ export function Sidebar({
     v.tasks.filter((task) => task.enabled && task.trigger.kind !== "manual").map((task) => ({ view: v, task })),
   );
   const usedAccounts = workspace.accountIds.map((id) => accounts[id]).filter((a) => a !== undefined);
+  const accountsHint =
+    usedAccounts.length === 0
+      ? t("sidebar.accountsNone")
+      : usedAccounts.every((a) => a.status === "ready")
+        ? tn("sidebar.accountsConnected", usedAccounts.length)
+        : t("sidebar.accountsToCheck");
 
   return (
     <aside className="sidebar">
       <div className="brand">
-        <img src="/favicon.svg" alt="" width={20} height={20} />
+        <Logo size={28} />
         <span>Beseem</span>
-        {!connected && <span className="offline" title={t("sidebar.offlineHint")}>{t("sidebar.offline")}</span>}
+        {!connected && (
+          <span className="offline" title={t("sidebar.offlineHint")}>
+            <Icon name="wifiOff" size={12} /> {t("sidebar.offline")}
+          </span>
+        )}
       </div>
 
       <div className="workspace-switch">
-        <select
+        <Select
+          label={t("sidebar.workspace")}
+          icon="folder"
           value={workspace.id}
-          aria-label={t("sidebar.workspace")}
-          onChange={(e) => {
-            if (e.target.value === "__new") setDialog("new");
-            else onSelectWorkspace(e.target.value);
-          }}
-        >
-          {activeWorkspaces.map((w) => (
-            <option key={w.id} value={w.id}>
-              {w.name}
-            </option>
-          ))}
-          <option value="__new">{t("sidebar.newWorkspace")}</option>
-        </select>
-        <button className="icon-btn" title={t("workspace.renameTitle")} onClick={() => setDialog("rename")}>
-          ✎
-        </button>
+          options={[
+            ...activeWorkspaces.map((w) => ({ value: w.id, label: w.name, group: t("sidebar.workspaces") })),
+            { value: NEW_WORKSPACE, label: t("sidebar.newWorkspace") },
+          ]}
+          onChange={(id) => (id === NEW_WORKSPACE ? setDialog("new") : onSelectWorkspace(id))}
+        />
+        <IconButton icon="pencil" label={t("workspace.renameTitle")} onClick={() => setDialog("rename")} />
       </div>
 
+      <Button variant="primary" icon="plus" className="new-view-btn" onClick={() => navigate({ name: "new" })}>
+        {t("sidebar.newView")}
+      </Button>
+
       <div className="side-section">
-        <div className="side-title">{t("sidebar.views")}</div>
-        <button
-          className={`side-item new-view ${route.name === "new" ? "active" : ""}`}
-          onClick={() => navigate({ name: "new" })}
-        >
-          {t("sidebar.newView")}
-        </button>
+        <div className="side-title">
+          <Icon name="layout" size={12} /> {t("sidebar.views")}
+        </div>
         {workspaceViews.length === 0 && <p className="muted small side-empty">{t("sidebar.noViews")}</p>}
         {workspaceViews.map((v) => (
           <button
@@ -142,42 +141,39 @@ export function Sidebar({
             onClick={() => navigate({ name: "view", viewId: v.id })}
             title={v.need}
           >
-            <span className={`dot dot-${v.status}`} />
+            <span className="avatar-wrap">
+              <Avatar id={v.id} label={v.title} />
+            </span>
             <span className="side-label">{v.title}</span>
-            {STATUS_HINT[v.status] && <span className="side-hint">{t(STATUS_HINT[v.status]!)}</span>}
+            {v.status !== "idle" && <span className={`dot-status status-${v.status}`} title={t(`viewStatus.${v.status}`)} />}
           </button>
         ))}
       </div>
 
-      <div className="side-section">
-        <div className="side-title">{t("sidebar.scheduled")}</div>
-        {scheduled.length === 0 && <p className="muted small side-empty">{t("sidebar.noScheduled")}</p>}
-        {scheduled.map(({ view: v, task }) => (
-          <button
-            key={`${v.id}:${task.id}`}
-            className="side-item"
-            onClick={() => navigate({ name: "view", viewId: v.id })}
-            title={`${v.title} · ${task.label}`}
-          >
-            <span className="side-label">{task.label}</span>
-            <span className="side-hint">{triggerLabel(task.trigger)}</span>
-          </button>
-        ))}
-      </div>
+      {scheduled.length > 0 && (
+        <div className="side-section">
+          <div className="side-title">
+            <Icon name="clock" size={12} /> {t("sidebar.scheduled")}
+          </div>
+          {scheduled.map(({ view: v, task }) => (
+            <button key={`${v.id}:${task.id}`} className="side-item" onClick={() => navigate({ name: "view", viewId: v.id })} title={`${v.title} · ${task.label}`}>
+              <Icon name="clock" size={15} />
+              <span className="side-label">{task.label}</span>
+              <span className="side-hint">{triggerLabel(task.trigger)}</span>
+            </button>
+          ))}
+        </div>
+      )}
 
       <div className="side-footer">
         <button className={`side-item ${route.name === "memory" ? "active" : ""}`} onClick={() => navigate({ name: "memory" })}>
+          <Icon name="memory" size={17} />
           <span className="side-label">{t("sidebar.memory")}</span>
         </button>
         <button className="side-item" onClick={onOpenSettings}>
+          <Icon name="users" size={17} />
           <span className="side-label">{t("sidebar.accounts")}</span>
-          <span className="side-hint">
-            {usedAccounts.length === 0
-              ? t("sidebar.accountsNone")
-              : usedAccounts.every((a) => a.status === "ready")
-                ? tn("sidebar.accountsConnected", usedAccounts.length)
-                : t("sidebar.accountsToCheck")}
-          </span>
+          <span className="side-hint">{accountsHint}</span>
         </button>
       </div>
 

@@ -2,7 +2,8 @@ import type { EdgeKind, EntityKind, MemoryEdge, MemoryNode, Workspace } from "@b
 import { useEffect, useMemo, useState } from "react";
 import { dateTimeFormat, t, type Key } from "../i18n/index.ts";
 import { newId, run, store, useStore, type MemoryData } from "../state/store.ts";
-import { Button, ErrorNote, Spinner, errorMessage } from "./ui.tsx";
+import { Icon } from "./icons.tsx";
+import { Button, ErrorNote, Spinner, Tabs, errorMessage } from "./ui.tsx";
 
 type Tab = "profile" | "lexicon" | "topics" | "review";
 const ENTITY_KINDS: EntityKind[] = ["person", "organization", "project", "document", "term", "other"];
@@ -461,7 +462,11 @@ function TopicsTab({ workspace, data }: { workspace: Workspace; data: MemoryData
               </li>
             )}
           </ul>
-          {current && <TopicDetail key={current} workspace={workspace} data={data} topicId={current} />}
+          {current && (
+            <div className="topic-detail" key={current}>
+              <TopicDetail workspace={workspace} data={data} topicId={current} />
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -538,20 +543,25 @@ export function MemoryPage({ workspace }: { workspace: Workspace }) {
     { id: "review", key: "memory.tabReview" },
   ];
   return (
-    <div className="memory-page">
-      <h1>{t("memory.title", { workspace: workspace.name })}</h1>
-      <p className="muted">{t("memory.intro")}</p>
-      <div className="tabs" role="tablist">
-        {tabs.map((x) => (
-          <button key={x.id} role="tab" aria-selected={tab === x.id} className={`tab ${tab === x.id ? "active" : ""}`} onClick={() => setTab(x.id)}>
-            {t(x.key, { count: counts[x.id] })}
-          </button>
-        ))}
+    <div className="memory-page page">
+      <div className="memory-inner">
+        <div className="page-head">
+          <span className="page-icon">
+            <Icon name="memory" size={22} />
+          </span>
+          <div className="stack tight">
+            <h1>{t("memory.title", { workspace: workspace.name })}</h1>
+            <span className="muted">{t("memory.intro")}</span>
+          </div>
+        </div>
+        <Tabs tabs={tabs.map((x) => ({ id: x.id, label: t(x.key, { count: counts[x.id] }) }))} value={tab} onChange={setTab} />
+        <div key={tab} className="page">
+          {tab === "profile" && <ProfileTab workspace={workspace} data={data} />}
+          {tab === "lexicon" && <LexiconTab workspace={workspace} data={data} />}
+          {tab === "topics" && <TopicsTab workspace={workspace} data={data} />}
+          {tab === "review" && <ReviewTab workspace={workspace} data={data} />}
+        </div>
       </div>
-      {tab === "profile" && <ProfileTab workspace={workspace} data={data} />}
-      {tab === "lexicon" && <LexiconTab workspace={workspace} data={data} />}
-      {tab === "topics" && <TopicsTab workspace={workspace} data={data} />}
-      {tab === "review" && <ReviewTab workspace={workspace} data={data} />}
     </div>
   );
 }

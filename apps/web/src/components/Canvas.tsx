@@ -38,6 +38,8 @@ export function Canvas({ viewId, html }: { viewId: string; html: string }) {
   const nonce = useMemo(() => crypto.randomUUID(), [html, generation]);
   const doc = useMemo(() => buildCanvasDocument(html, nonce), [html, nonce]);
   const loads = useRef(0);
+  // Fades in once, on the first load; later versions swap in place.
+  const [ready, setReady] = useState(false);
   const lastAsk = useRef(0);
   const calls = useRef<number[]>([]);
 
@@ -131,13 +133,14 @@ export function Canvas({ viewId, html }: { viewId: string; html: string }) {
     <iframe
       key={generation}
       ref={frame}
-      className="canvas"
+      className={`canvas ${ready ? "ready" : ""}`}
       title={t("canvas.title")}
       // allow-forms keeps submit events working; CSP form-action 'none' blocks real submissions.
       sandbox="allow-scripts allow-forms allow-modals"
       srcDoc={doc}
       onLoad={() => {
         loads.current += 1;
+        setReady(true);
         if (loads.current > 1) setGeneration((g) => g + 1);
       }}
     />

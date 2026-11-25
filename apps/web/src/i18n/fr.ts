@@ -361,6 +361,18 @@ export const fr = {
   "rejection.memory_not_found": "Cet élément de la mémoire n'existe plus.",
   "rejection.invalid_memory_link": "Ces deux éléments ne peuvent pas être liés.",
 
+  // ---- interface
+  "common.enterKey": "Entrée",
+  "settings.languageHint": "Langue de l'interface. L'IA répond dans la langue de vos messages.",
+  "task.modelFastHint": "Haiku pour Claude, le modèle le plus léger pour ChatGPT",
+  "task.modelOther": "Choisir un modèle",
+  "newView.morning": "Bonjour 👋",
+  "newView.evening": "Bonsoir 👋",
+  "sidebar.workspaces": "Workspaces",
+  "version.short": "Version {version}",
+  "view.buildingHint": "Cela prend en général moins d'une minute. Vous pouvez déjà demander des changements ci-dessous.",
+  "viewSettings.button": "Réglages",
+
   // ---- socket (client)
   "rpc.disconnected": "Pas de connexion au serveur Beseem.",
 } satisfies Record<keyof typeof en, string>;

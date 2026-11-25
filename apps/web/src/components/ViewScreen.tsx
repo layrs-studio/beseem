@@ -1,11 +1,12 @@
 import type { Item, ModelSelection, PromptDock, Run, View, Workspace } from "@beseem/contracts";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { dateTimeFormat, isKey, t, tm } from "../i18n/index.ts";
 import { newId, run, store, useStore, type ViewData } from "../state/store.ts";
 import { Canvas } from "./Canvas.tsx";
+import { Avatar, Icon } from "./icons.tsx";
 import { ModelPicker } from "./ModelPicker.tsx";
 import { ViewSettings } from "./ViewSettings.tsx";
-import { Button, ErrorNote, Spinner, errorMessage } from "./ui.tsx";
+import { Button, ErrorNote, IconButton, Spinner, Thinking, errorMessage } from "./ui.tsx";
 
 function versionSummary(summary: string, restoredFrom: number | null): string {
   if (restoredFrom !== null) return t("version.restored", { version: restoredFrom });
@@ -25,10 +26,31 @@ function useViewData(viewId: string): ViewData | undefined {
   return useStore((s) => s.viewData[viewId]);
 }
 
+/** Grows a textarea with its text, up to the max-height set in CSS. */
+export function useAutoGrow(value: string) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight}px`;
+  }, [value]);
+  return ref;
+}
+
 function VersionMenu({ view, data }: { view: View; data: ViewData }) {
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const root = useRef<HTMLDivElement>(null);
   const versions = [...data.versions].reverse();
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (!root.current?.contains(e.target as Node)) setOpen(false);
+    };
+    window.addEventListener("mousedown", onDown);
+    return () => window.removeEventListener("mousedown", onDown);
+  }, [open]);
   if (versions.length === 0) return null;
   const restore = async (version: number) => {
     setError(null);
@@ -39,25 +61,13 @@ function VersionMenu({ view, data }: { view: View; data: ViewData }) {
       setError(errorMessage(e));
     }
   };
+  const previous = versions.find((v) => v.version < view.currentVersion);
   return (
-    <div className="version-menu">
+    <div className="version-menu" ref={root}>
+      {previous && <IconButton icon="undo" label={t("version.previous")} onClick={() => void restore(previous.version)} />}
       <button className="chip" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
-        v{view.currentVersion}
-        {view.currentVersion > 1 && (
-          <span
-            className="chip-action"
-            role="button"
-            tabIndex={0}
-            title={t("version.previous")}
-            onClick={(e) => {
-              e.stopPropagation();
-              const previous = versions.find((v) => v.version < view.currentVersion);
-              if (previous) void restore(previous.version);
-            }}
-          >
-            ↶
-          </span>
-        )}
+        <Icon name="history" size={14} />
+        {t("version.short", { version: view.currentVersion })}
       </button>
       {open && (
         <div className="popover">
@@ -65,14 +75,14 @@ function VersionMenu({ view, data }: { view: View; data: ViewData }) {
           <ul className="version-list">
             {versions.map((v) => (
               <li key={v.version} className={v.version === view.currentVersion ? "current" : ""}>
-                <div>
-                  <strong>v{v.version}</strong> {versionSummary(v.summary, v.restoredFrom)}
+                <div className="grow">
+                  <span className="version-number">v{v.version}</span> {versionSummary(v.summary, v.restoredFrom)}
                   <div className="muted small">
                     {t(v.author === "ai" ? "version.byAi" : "version.byYou")} · {dateTimeFormat.format(new Date(v.createdAt))}
                   </div>
                 </div>
                 {v.version !== view.currentVersion && (
-                  <Button variant="ghost" onClick={() => restore(v.version)}>
+                  <Button variant="ghost" size="sm" onClick={() => restore(v.version)}>
                     {t("version.restore")}
                   </Button>
                 )}
@@ -100,17 +110,23 @@ function TimelineItem({ item }: { item: Item }) {
     case "tool_call":
       return (
         <div className={`activity activity-${item.toolStatus ?? "completed"}`}>
-          {item.toolStatus === "running" ? <Spinner /> : <span className="activity-icon">{item.toolStatus === "failed" ? "!" : "✓"}</span>}
+          {item.toolStatus === "running" ? (
+            <Spinner />
+          ) : (
+            <span className="activity-icon">
+              <Icon name={item.toolStatus === "failed" ? "x" : "check"} size={12} />
+            </span>
+          )}
           {toolLabel(item.toolName)}
         </div>
       );
     case "view_change":
       return (
         <div className="activity activity-version">
-          <span className="activity-icon">✦</span>{" "}
-          {item.message
-            ? tm(item.message)
-            : t("timeline.version", { version: item.version ?? 0, summary: item.text || t("version.updated") })}
+          <span className="activity-icon">
+            <Icon name="sparkles" size={12} />
+          </span>
+          {item.message ? tm(item.message) : t("timeline.version", { version: item.version ?? 0, summary: item.text || t("version.updated") })}
         </div>
       );
     case "error":
@@ -122,7 +138,7 @@ function Timeline({ items }: { items: Item[] }) {
   const end = useRef<HTMLDivElement>(null);
   const last = items.at(-1);
   useEffect(() => {
-    end.current?.scrollIntoView({ block: "end" });
+    end.current?.scrollIntoView({ block: "end", behavior: "smooth" });
   }, [items.length, last?.text]);
   return (
     <div className="timeline">
@@ -151,6 +167,7 @@ function PromptBox({
   const [model, setModel] = useState<ModelSelection | null>(view.modelSelection);
   const [error, setError] = useState<string | null>(null);
   const [showHistory, setShowHistory] = useState(dock === "right");
+  const input = useAutoGrow(text);
   // Follow the view's model when it really changes (not on every view update).
   const viewAccount = view.modelSelection?.accountId;
   const viewModel = view.modelSelection?.model;
@@ -188,7 +205,11 @@ function PromptBox({
   const history = dock === "right" || showHistory;
   return (
     <div className={`prompt-box dock-${dock}`}>
-      {dock === "right" && <div className="side-title">{t("view.conversation")}</div>}
+      {dock === "right" && (
+        <div className="side-title">
+          <Icon name="chat" size={13} /> {t("view.conversation")}
+        </div>
+      )}
       {history && <Timeline items={items} />}
       <form
         className="prompt-form"
@@ -198,8 +219,9 @@ function PromptBox({
         }}
       >
         <textarea
+          ref={input}
           className="prompt-input"
-          rows={dock === "top" ? 1 : 2}
+          rows={1}
           value={text}
           placeholder={t("prompt.placeholder")}
           onChange={(e) => setText(e.target.value)}
@@ -211,29 +233,48 @@ function PromptBox({
           }}
         />
         <div className="prompt-bar">
-          <ModelPicker workspace={workspace} value={model} onChange={setModel} compact />
-          {dock !== "right" && (
+          <ModelPicker workspace={workspace} value={model} onChange={setModel} compact up={dock !== "top"} />
+          {dock !== "right" && items.length > 0 && (
             <button type="button" className="link-btn small" onClick={() => setShowHistory((s) => !s)}>
+              <Icon name="chat" size={14} />
               {showHistory ? t("prompt.hideConversation") : t("prompt.showConversation", { count: items.length })}
             </button>
           )}
           <span className="grow" />
           {activeRun && (
-            <span className="muted small row">
-              <Spinner /> {t(activeRun.status === "queued" ? "prompt.queued" : "prompt.working")}
+            <span className="working">
+              <Thinking />
+              <span className="shimmer-text">{t(activeRun.status === "queued" ? "prompt.queued" : "prompt.working")}</span>
             </span>
           )}
-          {activeRun ? (
-            <button type="button" className="send-btn stop" onClick={stop} title={t("prompt.stop")}>
-              ■
+          {activeRun && (
+            <button type="button" className="send-btn stop" onClick={stop} title={t("prompt.stop")} aria-label={t("prompt.stop")}>
+              <Icon name="stop" size={14} />
             </button>
-          ) : null}
-          <button type="submit" className="send-btn" disabled={!text.trim()} title={t("prompt.send")}>
-            ↑
+          )}
+          <button type="submit" className="send-btn" disabled={!text.trim()} title={t("prompt.send")} aria-label={t("prompt.send")}>
+            <Icon name="arrowUp" size={17} />
           </button>
         </div>
       </form>
       <ErrorNote error={error} />
+    </div>
+  );
+}
+
+/** While the first version is being built: a canvas sketching itself. */
+function Building() {
+  return (
+    <div className="canvas-empty">
+      <div className="building" aria-hidden="true">
+        <i />
+        <i />
+        <i />
+        <i />
+      </div>
+      <div className="orb" aria-hidden="true" />
+      <p className="shimmer-text">{t("view.building")}</p>
+      <p className="muted small">{t("view.buildingHint")}</p>
     </div>
   );
 }
@@ -271,53 +312,53 @@ export function ViewScreen({ viewId }: { viewId: string }) {
   const lastError = [...items].reverse().find((i) => i.kind === "error");
 
   return (
-    <div className={`view-screen dock-${dock}`}>
+    <div className={`view-screen dock-${dock} page`}>
       <header className="view-head">
         <div className="view-titles">
-          <h1>{view.title}</h1>
-          <p className="muted small need" title={view.need}>
-            {t("view.bornFrom", { need: view.need })}
-          </p>
+          <Avatar id={view.id} label={view.title} size={34} />
+          <div className="stack tight grow">
+            <h1>{view.title}</h1>
+            <p className="muted small need" title={view.need}>
+              {t("view.bornFrom", { need: view.need })}
+            </p>
+          </div>
         </div>
-        <div className="row">
+        <div className="view-actions">
           <VersionMenu view={view} data={data} />
           <button className="chip" onClick={() => setSettingsOpen(true)} title={t("viewSettings.open")}>
-            ⚙ {view.tasks.length > 0 ? view.tasks.length : ""}
+            <Icon name="sliders" size={14} />
+            {t("viewSettings.button")}
+            {view.tasks.length > 0 && <span className="badge ai">{view.tasks.length}</span>}
           </button>
         </div>
       </header>
       {settingsOpen && <ViewSettings view={view} workspace={workspace} onClose={() => setSettingsOpen(false)} />}
       <div className="view-body">
         <div className="canvas-wrap">
-          {data.html ? (
-            <Canvas viewId={view.id} html={data.html} />
-          ) : (
-            <div className="canvas-empty">
-              {activeRun ? (
-                <>
-                  <Spinner />
-                  <p>{t("view.building")}</p>
-                </>
-              ) : lastError ? (
-                <p className="error-note">{lastError.message ? tm(lastError.message) : lastError.text}</p>
-              ) : (
-                <p className="muted">{t("view.empty")}</p>
-              )}
-            </div>
-          )}
+          <div className={`canvas-frame ${activeRun && data.html ? "updating" : ""}`}>
+            {data.html ? (
+              <Canvas viewId={view.id} html={data.html} />
+            ) : activeRun ? (
+              <Building />
+            ) : (
+              <div className="canvas-empty">
+                {lastError ? (
+                  <p className="error-note">{lastError.message ? tm(lastError.message) : lastError.text}</p>
+                ) : (
+                  <p className="muted">{t("view.empty")}</p>
+                )}
+              </div>
+            )}
+          </div>
           {dock === "collapsed" ? (
-            <button className="prompt-fab" onClick={() => setExpanded(true)} title={t("view.askAi")}>
-              ✦
+            <button className="prompt-fab" onClick={() => setExpanded(true)} title={t("view.askAi")} aria-label={t("view.askAi")}>
+              <Icon name="sparkles" size={22} />
             </button>
           ) : (
-            dock !== "right" && (
-              <PromptBox view={view} workspace={workspace} items={items} activeRun={activeRun} dock={dock} />
-            )
+            dock !== "right" && <PromptBox view={view} workspace={workspace} items={items} activeRun={activeRun} dock={dock} />
           )}
         </div>
-        {dock === "right" && (
-          <PromptBox view={view} workspace={workspace} items={items} activeRun={activeRun} dock="right" />
-        )}
+        {dock === "right" && <PromptBox view={view} workspace={workspace} items={items} activeRun={activeRun} dock="right" />}
       </div>
     </div>
   );

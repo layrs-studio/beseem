@@ -3,7 +3,7 @@ import { useState } from "react";
 import { dateTimeFormat, t, tm, tn, type Key } from "../i18n/index.ts";
 import { newId, run, store, useStore } from "../state/store.ts";
 import { TaskModelPicker } from "./ModelPicker.tsx";
-import { Button, Dialog, ErrorNote, Spinner, errorMessage } from "./ui.tsx";
+import { Button, Dialog, ErrorNote, Select, Spinner, Tabs, errorMessage } from "./ui.tsx";
 
 type Tab = "tasks" | "actions" | "links";
 
@@ -43,18 +43,20 @@ function LastRun({ last }: { last: Run | undefined }) {
 function TriggerFields({ value, onChange }: { value: TaskTrigger; onChange: (value: TaskTrigger) => void }) {
   return (
     <div className="row wrap">
-      <select
-        className="input compact-input"
+      <Select
+        label={t("task.trigger")}
+        icon="clock"
         value={value.kind}
-        onChange={(e) => {
-          const kind = e.target.value as TaskTrigger["kind"];
+        options={[
+          { value: "manual", label: t("trigger.manual") },
+          { value: "interval", label: t("trigger.interval") },
+          { value: "daily", label: t("trigger.dailyOption") },
+        ]}
+        onChange={(next) => {
+          const kind = next as TaskTrigger["kind"];
           onChange(kind === "manual" ? { kind } : kind === "interval" ? { kind, minutes: 60 } : { kind, time: "08:00" });
         }}
-      >
-        <option value="manual">{t("trigger.manual")}</option>
-        <option value="interval">{t("trigger.interval")}</option>
-        <option value="daily">{t("trigger.dailyOption")}</option>
-      </select>
+      />
       {value.kind === "interval" && (
         <label className="row small">
           <input
@@ -399,19 +401,7 @@ export function ViewSettings({ view, workspace, onClose }: { view: View; workspa
   ];
   return (
     <Dialog title={t("viewSettings.title", { view: view.title })} onClose={onClose} wide>
-      <div className="tabs" role="tablist">
-        {tabs.map((x) => (
-          <button
-            key={x.id}
-            role="tab"
-            aria-selected={tab === x.id}
-            className={`tab ${tab === x.id ? "active" : ""}`}
-            onClick={() => setTab(x.id)}
-          >
-            {x.label}
-          </button>
-        ))}
-      </div>
+      <Tabs tabs={tabs} value={tab} onChange={setTab} />
       {tab === "tasks" && <TasksTab view={view} workspace={workspace} />}
       {tab === "actions" && <ActionsTab view={view} />}
       {tab === "links" && <LinksTab view={view} />}

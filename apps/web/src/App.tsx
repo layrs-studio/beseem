@@ -3,7 +3,7 @@ import { SettingsDialog } from "./components/Accounts.tsx";
 import { MemoryPage } from "./components/MemoryPage.tsx";
 import { NewView } from "./components/NewView.tsx";
 import { Sidebar } from "./components/Sidebar.tsx";
-import { Spinner } from "./components/ui.tsx";
+import { Logo } from "./components/icons.tsx";
 import { ViewScreen } from "./components/ViewScreen.tsx";
 import { Welcome } from "./components/Welcome.tsx";
 import { t } from "./i18n/index.ts";
@@ -64,8 +64,9 @@ export function App() {
 
   if (!ready) {
     return (
-      <div className="center fill">
-        <Spinner /> <span className="muted">{t("app.connecting")}</span>
+      <div className="center fill splash">
+        <Logo size={44} />
+        <span className="muted shimmer-text">{t("app.connecting")}</span>
       </div>
     );
   }

@@ -364,6 +364,18 @@ export const en = {
   "rejection.memory_not_found": "This element of the memory no longer exists.",
   "rejection.invalid_memory_link": "These two elements cannot be linked.",
 
+  // ---- interface
+  "common.enterKey": "Enter",
+  "settings.languageHint": "Language of the interface. The AI answers in the language you write in.",
+  "task.modelFastHint": "Haiku for Claude, the lightest model for ChatGPT",
+  "task.modelOther": "Choose a model",
+  "newView.morning": "Hello 👋",
+  "newView.evening": "Good evening 👋",
+  "sidebar.workspaces": "Workspaces",
+  "version.short": "Version {version}",
+  "view.buildingHint": "It usually takes under a minute. You can already ask for changes below.",
+  "viewSettings.button": "Settings",
+
   // ---- socket (client)
   "rpc.disconnected": "No connection to the Beseem server.",
 };

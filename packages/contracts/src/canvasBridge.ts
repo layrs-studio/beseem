@@ -1,3 +1,5 @@
+import { CANVAS_THEME_CSS } from "./canvasTheme";
+
 /**
  * The bridge between a view's canvas (a sandboxed iframe, opaque origin, no network
  * access) and the host window. The canvas only talks to the host through
@@ -90,7 +92,8 @@ const CSP = [
 
 /** Wraps a canvas document with the bridge and a strict CSP (no network). */
 export function buildCanvasDocument(html: string, nonce: string): string {
-  const head = `<meta http-equiv="Content-Security-Policy" content="${CSP}"><script>${canvasBridgeScript(nonce)}</script>`;
+  // The kit comes first: the view's own styles override it.
+  const head = `<meta http-equiv="Content-Security-Policy" content="${CSP}"><style id="beseem-theme">${CANVAS_THEME_CSS}</style><script>${canvasBridgeScript(nonce)}</script>`;
   // `\b` would also match <header>; a CSP meta outside <head> is ignored by browsers.
   if (/<head(\s[^>]*)?>/i.test(html)) return html.replace(/<head(\s[^>]*)?>/i, (m) => `${m}${head}`);
   if (/<html(\s[^>]*)?>/i.test(html)) return html.replace(/<html(\s[^>]*)?>/i, (m) => `${m}<head>${head}</head>`);

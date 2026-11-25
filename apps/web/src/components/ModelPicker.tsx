@@ -1,7 +1,8 @@
-import type { ModelOption, ModelSelection, TaskModel, Workspace } from "@beseem/contracts";
+import type { Account, ModelOption, ModelSelection, TaskModel, Workspace } from "@beseem/contracts";
 import { useEffect, useState } from "react";
 import { t, tm } from "../i18n/index.ts";
 import { store, useStore } from "../state/store.ts";
+import { Select, type SelectOption } from "./ui.tsx";
 
 const modelCache = new Map<string, Promise<ModelOption[]>>();
 
@@ -18,22 +19,14 @@ export function loadModels(accountId: string): Promise<ModelOption[]> {
   return pending;
 }
 
-/** Account × model picker, limited to the accounts attributed to the workspace. */
-export function ModelPicker({
-  workspace,
-  value,
-  onChange,
-  compact,
-}: {
-  workspace: Workspace;
-  value: ModelSelection | null;
-  onChange: (value: ModelSelection) => void;
-  compact?: boolean;
-}) {
+const DEFAULT_ONLY: ModelOption[] = [{ id: "", label: { key: "model.default", params: {} }, hint: null }];
+
+/** The accounts of a workspace and their models, loaded from each account's CLI. */
+function useWorkspaceModels(workspace: Workspace): { usable: Account[]; models: Record<string, ModelOption[]> } {
   const accounts = useStore((s) => s.accounts);
   const [models, setModels] = useState<Record<string, ModelOption[]>>({});
   const usable = workspace.accountIds.map((id) => accounts[id]).filter((a) => a !== undefined);
-
+  const key = usable.map((a) => `${a.id}:${a.status}`).join(",");
   useEffect(() => {
     let alive = true;
     for (const account of usable) {
@@ -45,7 +38,44 @@ export function ModelPicker({
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [usable.map((a) => a.id).join(",")]);
+  }, [key]);
+  return { usable, models };
+}
+
+function accountGroup(account: Account): string {
+  return account.status === "ready" ? account.label : t("model.accountNotConnected", { account: account.label });
+}
+
+/** Options of every account, each model with its hint, the current one kept even if unknown. */
+function modelOptions(usable: Account[], models: Record<string, ModelOption[]>, current: ModelSelection | null, prefix = ""): SelectOption[] {
+  return usable.flatMap((account) => {
+    const list = models[account.id]?.length ? models[account.id]! : DEFAULT_ONLY;
+    const known = !current || current.accountId !== account.id || list.some((m) => m.id === current.model);
+    const all = known ? list : [...list, { id: current!.model, label: { key: "raw", params: { text: current!.model } }, hint: null }];
+    return all.map((m) => ({
+      value: `${prefix}${account.id}::${m.id}`,
+      label: tm(m.label),
+      hint: m.hint ? tm(m.hint) : undefined,
+      group: usable.length > 1 || account.status !== "ready" ? accountGroup(account) : undefined,
+    }));
+  });
+}
+
+/** Account × model picker, limited to the accounts attributed to the workspace. */
+export function ModelPicker({
+  workspace,
+  value,
+  onChange,
+  compact,
+  up,
+}: {
+  workspace: Workspace;
+  value: ModelSelection | null;
+  onChange: (value: ModelSelection) => void;
+  compact?: boolean;
+  up?: boolean;
+}) {
+  const { usable, models } = useWorkspaceModels(workspace);
 
   // A choice pointing at an account the workspace no longer uses falls back to a usable one,
   // and the parent is told, so what is shown is what will be sent.
@@ -65,39 +95,20 @@ export function ModelPicker({
   }, [valueKey, currentKey]);
 
   if (!current) return <span className="muted small">{t("model.none")}</span>;
-  const encoded = currentKey;
-
   return (
-    <select
-      className={`model-picker ${compact ? "compact" : ""}`}
-      value={encoded}
-      aria-label={t("model.label")}
-      onChange={(e) => {
-        const [accountId, model] = e.target.value.split("::");
+    <Select
+      label={t("model.label")}
+      icon="sparkles"
+      compact={compact}
+      up={up}
+      className="model-picker"
+      value={currentKey}
+      options={modelOptions(usable, models, current)}
+      onChange={(encoded) => {
+        const [accountId, model] = encoded.split("::");
         onChange({ accountId: accountId!, model: model ?? "" });
       }}
-    >
-      {usable.map((account) => {
-        const list: ModelOption[] = models[account.id] ?? [{ id: "", label: { key: "model.default", params: {} }, hint: null }];
-        const options: ModelOption[] =
-          list.some((m) => m.id === current.model) || current.accountId !== account.id
-            ? list
-            : [...list, { id: current.model, label: { key: "raw", params: { text: current.model } }, hint: null }];
-        return (
-          <optgroup
-            key={account.id}
-            label={account.status === "ready" ? account.label : t("model.accountNotConnected", { account: account.label })}
-          >
-            {options.map((m) => (
-              <option key={m.id || "default"} value={`${account.id}::${m.id}`}>
-                {tm(m.label)}
-                {m.hint && !compact ? ` — ${tm(m.hint)}` : ""}
-              </option>
-            ))}
-          </optgroup>
-        );
-      })}
-    </select>
+    />
   );
 }
 
@@ -111,52 +122,26 @@ export function TaskModelPicker({
   value: TaskModel;
   onChange: (value: TaskModel) => void;
 }) {
-  const accounts = useStore((s) => s.accounts);
-  const [models, setModels] = useState<Record<string, ModelOption[]>>({});
-  const usable = workspace.accountIds.map((id) => accounts[id]).filter((a) => a !== undefined);
-  useEffect(() => {
-    let alive = true;
-    for (const account of usable) {
-      void loadModels(account.id).then((list) => {
-        if (alive) setModels((m) => ({ ...m, [account.id]: list }));
-      });
-    }
-    return () => {
-      alive = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [usable.map((a) => a.id).join(",")]);
-
-  const encoded = value.mode === "custom" ? `custom::${value.selection.accountId}::${value.selection.model}` : value.mode;
+  const { usable, models } = useWorkspaceModels(workspace);
+  const custom = value.mode === "custom" ? value.selection : null;
+  const encoded = custom ? `custom::${custom.accountId}::${custom.model}` : value.mode;
+  const options: SelectOption[] = [
+    { value: "fast", label: t("task.modelFast"), hint: t("task.modelFastHint") },
+    { value: "view", label: t("task.modelView") },
+    ...modelOptions(usable, models, custom, "custom::").map((o) => ({ ...o, group: o.group ?? t("task.modelOther") })),
+  ];
   return (
-    <select
+    <Select
+      label={t("task.model")}
+      icon="sparkles"
       className="model-picker"
       value={encoded}
-      aria-label={t("task.model")}
-      onChange={(e) => {
-        const [mode, accountId, model] = e.target.value.split("::");
+      options={options}
+      onChange={(next) => {
+        const [mode, accountId, model] = next.split("::");
         if (mode === "fast" || mode === "view") onChange({ mode });
         else onChange({ mode: "custom", selection: { accountId: accountId!, model: model ?? "" } });
       }}
-    >
-      <option value="fast">{t("task.modelFast")}</option>
-      <option value="view">{t("task.modelView")}</option>
-      {usable.map((account) => {
-        const list: ModelOption[] = models[account.id] ?? [{ id: "", label: { key: "model.default", params: {} }, hint: null }];
-        const known = value.mode !== "custom" || value.selection.accountId !== account.id || list.some((m) => m.id === value.selection.model);
-        const options: ModelOption[] = known
-          ? list
-          : [...list, { id: value.mode === "custom" ? value.selection.model : "", label: { key: "raw", params: { text: value.mode === "custom" ? value.selection.model : "" } }, hint: null }];
-        return (
-          <optgroup key={account.id} label={account.label}>
-            {options.map((m) => (
-              <option key={m.id || "default"} value={`custom::${account.id}::${m.id}`}>
-                {tm(m.label)}
-              </option>
-            ))}
-          </optgroup>
-        );
-      })}
-    </select>
+    />
   );
 }

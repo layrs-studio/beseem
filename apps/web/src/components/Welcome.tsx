@@ -2,6 +2,7 @@ import { useState } from "react";
 import { t } from "../i18n/index.ts";
 import { newId, run, useStore } from "../state/store.ts";
 import { AccountsPanel } from "./Accounts.tsx";
+import { Logo } from "./icons.tsx";
 import { Button, ErrorNote, errorMessage } from "./ui.tsx";
 
 /** First launch: connect AI accounts, then create the first workspace. */
@@ -25,39 +26,48 @@ export function Welcome({ onWorkspaceCreated }: { onWorkspaceCreated: (id: strin
 
   return (
     <div className="welcome">
-      <div className="welcome-card">
+      <div className="welcome-card page">
         <div className="brand big">
-          <img src="/favicon.svg" alt="" width={32} height={32} />
+          <Logo size={40} />
           <span>Beseem</span>
         </div>
+        <div className="steps" aria-hidden="true">
+          <i className="done" />
+          <i className={step === "workspace" ? "done" : ""} />
+        </div>
         {step === "accounts" ? (
-          <>
-            <h1>{t("welcome.title")}</h1>
-            <p className="muted">{t("welcome.intro")}</p>
+          <div className="stack stagger" key="accounts">
+            <div>
+              <h1 className="hero-title">{t("welcome.title")}</h1>
+              <p className="hero-sub">{t("welcome.intro")}</p>
+            </div>
             <AccountsPanel />
             <div className="row end">
-              <Button variant="primary" disabled={!ready} onClick={() => setStep("workspace")}>
+              <Button variant="primary" size="lg" icon="arrowRight" disabled={!ready} onClick={() => setStep("workspace")}>
                 {t("common.continue")}
               </Button>
             </div>
-          </>
+          </div>
         ) : (
           <form
-            className="stack"
+            key="workspace"
+            className="stack stagger"
             onSubmit={(e) => {
               e.preventDefault();
               if (name.trim()) void createWorkspace();
             }}
           >
-            <h1>{t("welcome.workspaceTitle")}</h1>
-            <p className="muted">{t("welcome.workspaceIntro")}</p>
+            <div>
+              <h1 className="hero-title">{t("welcome.workspaceTitle")}</h1>
+              <p className="hero-sub">{t("welcome.workspaceIntro")}</p>
+            </div>
             <input className="input" autoFocus value={name} onChange={(e) => setName(e.target.value)} />
             <ErrorNote error={error} />
             <div className="row between">
               <Button type="button" variant="ghost" onClick={() => setStep("accounts")}>
                 {t("common.back")}
               </Button>
-              <Button type="submit" variant="primary" disabled={!name.trim()}>
+              <Button type="submit" variant="primary" size="lg" icon="sparkles" disabled={!name.trim()}>
                 {t("welcome.createWorkspace")}
               </Button>
             </div>

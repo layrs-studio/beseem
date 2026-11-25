@@ -60,8 +60,12 @@ impl ProviderAdapter for FakeAdapter {
             let _ = tx.send(tool("c2", "view_write", ToolCallStatus::Running)).await;
             let escaped = input.prompt.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
             let html = format!(
-                "<!doctype html><html><head><meta charset=\"utf-8\"><title>Demo</title></head><body style=\"font-family:system-ui;padding:24px\">\
-                 <h1>Demo view</h1><p id=\"need\">{escaped}</p><p id=\"saved\"></p>\
+                "<!doctype html><html><head><meta charset=\"utf-8\"><title>Demo</title></head><body>\
+                 <div class=\"bs-page bs-stagger\"><div class=\"bs-header\"><div><h1 class=\"bs-title\">Demo view</h1>\
+                 <p class=\"bs-subtitle\" id=\"need\">{escaped}</p></div><button class=\"bs-btn bs-btn-primary\">Action</button></div>\
+                 <div class=\"bs-grid\"><div class=\"bs-stat\"><div class=\"bs-stat-label\">Items</div><div class=\"bs-stat-value\">12</div>\
+                 <div class=\"bs-stat-trend up\">+3 this week</div></div><div class=\"bs-card\"><div class=\"bs-card-title\">Saved</div>\
+                 <p id=\"saved\" class=\"bs-muted\"></p></div></div></div>\
                  <script>beseem.store.get(\"last_message\").then(v => document.getElementById(\"saved\").textContent = \"Saved: \" + v);</script>\
                  </body></html>"
             );

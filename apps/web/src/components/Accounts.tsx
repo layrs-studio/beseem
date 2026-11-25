@@ -3,7 +3,7 @@ import { useState } from "react";
 import { isKey, LOCALES, locale, setLocale, t, tm, type Key } from "../i18n/index.ts";
 import { newId, run, store, useStore } from "../state/store.ts";
 import { ModelPicker } from "./ModelPicker.tsx";
-import { Button, Dialog, ErrorNote, Spinner, errorMessage } from "./ui.tsx";
+import { Button, Dialog, ErrorNote, IconButton, Select, Spinner, errorMessage } from "./ui.tsx";
 
 const PROVIDER_NAME: Record<ProviderKind, string> = { claude: "Claude", codex: "ChatGPT" };
 
@@ -49,28 +49,26 @@ function AccountRow({ account, onLogin }: { account: Account; onLogin: (a: Accou
       <div className="account-actions">
         {busy && <Spinner />}
         {account.status !== "ready" && account.status !== "missing_cli" && (
-          <Button variant="primary" disabled={busy} onClick={() => onLogin(account)}>
+          <Button variant="primary" size="sm" icon="key" disabled={busy} onClick={() => onLogin(account)}>
             {t("account.signIn")}
           </Button>
         )}
-        <Button
-          variant="ghost"
+        <IconButton
+          icon="refresh"
+          label={t("account.check")}
           disabled={busy}
           onClick={() => act(() => store.rpc.call("accounts.refresh", { accountId: account.id }))}
-        >
-          {t("account.check")}
-        </Button>
-        <Button
-          variant="ghost"
+        />
+        <IconButton
+          icon="trash"
+          label={t("account.remove")}
           disabled={busy}
           onClick={() => {
             if (confirm(t("account.removeConfirm", { label: account.label }))) {
               void act(() => store.rpc.call("accounts.remove", { accountId: account.id }));
             }
           }}
-        >
-          {t("account.remove")}
-        </Button>
+        />
       </div>
     </li>
   );
@@ -282,11 +280,15 @@ export function AccountsPanel() {
   return (
     <div className="accounts-panel">
       <div className="row wrap">
-        <Button variant="primary" onClick={detect} disabled={detecting}>
+        <Button variant="primary" icon={detecting ? undefined : "search"} onClick={detect} disabled={detecting}>
           {detecting ? <Spinner /> : null} {t("accounts.detect")}
         </Button>
-        <Button onClick={() => add("claude")}>{t("accounts.addClaude")}</Button>
-        <Button onClick={() => add("codex")}>{t("accounts.addChatgpt")}</Button>
+        <Button icon="plus" onClick={() => add("claude")}>
+          {t("accounts.addClaude")}
+        </Button>
+        <Button icon="plus" onClick={() => add("codex")}>
+          {t("accounts.addChatgpt")}
+        </Button>
       </div>
       <p className="muted small">{t("accounts.help")}</p>
       <RuntimeBanner />
@@ -365,16 +367,19 @@ export function WorkspaceAccounts({ workspace }: { workspace: Workspace }) {
 export function SettingsDialog({ workspace, onClose }: { workspace: Workspace | null; onClose: () => void }) {
   return (
     <Dialog title={t("settings.title")} onClose={onClose} wide>
-      <label className="field">
-        <span>{t("common.language")}</span>
-        <select className="input" value={locale} onChange={(e) => setLocale(e.target.value as typeof locale)}>
-          {LOCALES.map((l) => (
-            <option key={l.id} value={l.id}>
-              {l.label}
-            </option>
-          ))}
-        </select>
-      </label>
+      <div className="settings-section">
+        <div className="stack tight">
+          <strong>{t("common.language")}</strong>
+          <span className="muted small">{t("settings.languageHint")}</span>
+        </div>
+        <Select
+          label={t("common.language")}
+          icon="globe"
+          value={locale}
+          options={LOCALES.map((l) => ({ value: l.id, label: l.label }))}
+          onChange={(value) => setLocale(value as typeof locale)}
+        />
+      </div>
       <h3>{t("sidebar.accounts")}</h3>
       <AccountsPanel />
       {workspace && <WorkspaceAccounts workspace={workspace} />}
