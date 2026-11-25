@@ -7,7 +7,7 @@ use crate::store::Store;
 use crate::util::{now_iso, now_ms};
 use anyhow::Result;
 use beseem_core::decide::{decide, EffectRequest, ReadModel, Signal, Write};
-use beseem_core::{Command, CommandResult, DomainEvent, EventEnvelope, Rejection};
+use beseem_core::{Command, CommandResult, DomainEvent, EventEnvelope, Message, Rejection};
 use rusqlite::{params, OptionalExtension};
 use std::sync::{Arc, Mutex};
 use tokio::sync::{broadcast, Notify};
@@ -68,7 +68,7 @@ impl Orchestrator {
     /// Dispatches a client command (JSON). Never fails: problems become rejections.
     pub fn dispatch(&self, raw: serde_json::Value) -> CommandResult {
         let command_id = raw.get("commandId").and_then(|v| v.as_str()).unwrap_or_default().to_string();
-        let command = match serde_json::from_value::<Command>(raw).map_err(|e| Rejection::invalid(e.to_string())) {
+        let command = match serde_json::from_value::<Command>(raw).map_err(|e| Rejection::invalid(Message::new("rejection.malformed").with("detail", e))) {
             Ok(c) => c.normalize(),
             Err(rejection) => Err(rejection),
         };
@@ -123,7 +123,7 @@ impl Orchestrator {
                     command_id,
                     ok: false,
                     code: Some("internal".into()),
-                    message: Some("Erreur interne. Réessayez.".into()),
+                    message: Some(Message::new("rejection.internal")),
                     replayed: false,
                 }
             }

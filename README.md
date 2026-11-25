@@ -43,10 +43,16 @@ Beseem drives the providers' own CLIs, with the user's own login — no SDK, no 
 
 Nothing is installed globally. For each provider Beseem uses the CLI already on the PC if it is recent enough, otherwise the copy it downloaded into `runtimes/<provider>/<version>` — from the npm packages the providers publish, verified against the registry's sha512 integrity, and updated hourly (new turns pick up the new version).
 
+## Languages
+
+The interface is available in English and French; it follows the browser's language and can be changed in the settings. The server never writes sentences for users: it sends message keys with parameters (`{ key: "run.setup_failed", params: { provider: "Claude" } }`), translated by the web app.
+
+To add a language, copy `apps/web/src/i18n/en.ts` to a new catalog and register it in `apps/web/src/i18n/index.ts`; the compiler refuses a catalog with missing or extra keys, and `pnpm typecheck` checks that every key the server sends exists.
+
 ## Tests
 
 ```bash
-cargo test --workspace                                       # 80 tests, simulated AI
+cargo test --workspace                                       # simulated AI
 cargo run -p beseem-server --example smoke_real -- claude    # ONE small real turn with your logged-in account
 pnpm gen:types                                               # regenerate TypeScript types from Rust
 ```

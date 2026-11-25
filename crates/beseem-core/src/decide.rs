@@ -4,7 +4,7 @@
 use crate::commands::*;
 use crate::entities::*;
 use crate::events::DomainEvent;
-use crate::Rejection;
+use crate::{Message, Rejection};
 use serde_json::json;
 
 /// Read access to the current state (projections).
@@ -91,22 +91,27 @@ pub fn title_from_need(need: &str) -> String {
     }
 }
 
-fn reject<T>(code: &str, message: &str) -> Result<T, Rejection> {
-    Err(Rejection::new(code, message))
+fn reject<T>(code: &str) -> Result<T, Rejection> {
+    Err(Rejection::new(code))
+}
+
+/// A rejection sharing its code with others but with its own message.
+fn reject_as<T>(code: &str, key: &str) -> Result<T, Rejection> {
+    Err(Rejection::with_message(code, Message::new(key)))
 }
 
 fn live_workspace(read: &impl ReadModel, id: &str) -> Result<Workspace, Rejection> {
-    let Some(ws) = read.workspace(id) else { return reject("workspace_not_found", "Workspace introuvable.") };
+    let Some(ws) = read.workspace(id) else { return reject("workspace_not_found") };
     if ws.archived_at.is_some() {
-        return reject("workspace_archived", "Ce workspace est archivé.");
+        return reject("workspace_archived");
     }
     Ok(ws)
 }
 
 fn live_view(read: &impl ReadModel, id: &str) -> Result<View, Rejection> {
-    let Some(view) = read.view(id) else { return reject("view_not_found", "Vue introuvable.") };
+    let Some(view) = read.view(id) else { return reject("view_not_found") };
     if view.archived_at.is_some() {
-        return reject("view_archived", "Cette vue est archivée.");
+        return reject("view_archived");
     }
     Ok(view)
 }
@@ -127,16 +132,13 @@ fn resolve_model(
         .or_else(|| ws.default_model.as_ref().filter(|m| usable(m)).cloned())
         .or_else(|| ws.account_ids.first().map(|id| ModelSelection { account_id: id.clone(), model: String::new() }));
     let Some(candidate) = candidate else {
-        return reject(
-            "no_account",
-            "Aucun compte IA n'est attribué à ce workspace. Connectez Claude ou ChatGPT dans les réglages.",
-        );
+        return reject("no_account");
     };
     if !ws.account_ids.contains(&candidate.account_id) {
-        return reject("account_not_in_workspace", "Ce compte IA n'est pas attribué à ce workspace.");
+        return reject("account_not_in_workspace");
     }
     if read.account(&candidate.account_id).is_none() {
-        return reject("account_not_found", "Compte IA introuvable.");
+        return reject("account_not_found");
     }
     Ok(candidate)
 }
@@ -162,6 +164,7 @@ fn queue_run(view: &View, run_id: &str, prompt: &str, model: ModelSelection, now
         run_id: run_id.into(),
         kind: ItemKind::UserMessage,
         text: prompt.into(),
+        message: None,
         tool_name: None,
         tool_status: None,
         version: None,
@@ -183,7 +186,7 @@ pub fn decide(read: &impl ReadModel, command: &Command, now: &str) -> Result<Dec
     match command {
         Command::WorkspaceCreate(c) => {
             if read.workspace(&c.workspace_id).is_some() {
-                return reject("already_exists", "Ce workspace existe déjà.");
+                return reject_as("already_exists", "rejection.workspace_exists");
             }
             // New workspaces get every existing account; the user narrows it in the settings.
             let accounts = read.accounts();
@@ -217,7 +220,7 @@ pub fn decide(read: &impl ReadModel, command: &Command, now: &str) -> Result<Dec
             let mut ids: Vec<String> = Vec::new();
             for id in &c.account_ids {
                 if read.account(id).is_none() {
-                    return reject("account_not_found", "Compte IA introuvable.");
+                    return reject("account_not_found");
                 }
                 if !ids.contains(id) {
                     ids.push(id.clone());
@@ -225,7 +228,7 @@ pub fn decide(read: &impl ReadModel, command: &Command, now: &str) -> Result<Dec
             }
             if let Some(m) = &c.default_model {
                 if !ids.contains(&m.account_id) {
-                    return reject("account_not_in_workspace", "Le modèle par défaut doit utiliser un compte attribué.");
+                    return reject_as("account_not_in_workspace", "rejection.default_model_not_attributed");
                 }
             }
             let default_model = c
@@ -239,10 +242,10 @@ pub fn decide(read: &impl ReadModel, command: &Command, now: &str) -> Result<Dec
         Command::ViewCreate(c) => {
             let ws = live_workspace(read, &c.workspace_id)?;
             if read.view(&c.view_id).is_some() {
-                return reject("already_exists", "Cette vue existe déjà.");
+                return reject_as("already_exists", "rejection.view_exists");
             }
             if read.run(&c.run_id).is_some() {
-                return reject("already_exists", "Cette exécution existe déjà.");
+                return reject_as("already_exists", "rejection.run_exists");
             }
             let model = resolve_model(read, &ws, c.model_selection.as_ref(), None)?;
             let view = View {
@@ -293,7 +296,7 @@ pub fn decide(read: &impl ReadModel, command: &Command, now: &str) -> Result<Dec
             let view = live_view(read, &c.view_id)?;
             let ws = live_workspace(read, &view.workspace_id)?;
             if read.run(&c.run_id).is_some() {
-                return reject("already_exists", "Cette exécution existe déjà.");
+                return reject_as("already_exists", "rejection.run_exists");
             }
             let model = resolve_model(read, &ws, c.model_selection.as_ref(), view.model_selection.as_ref())?;
             let (events, effect) = queue_run(&view, &c.run_id, &c.text, model.clone(), now);
@@ -307,17 +310,18 @@ pub fn decide(read: &impl ReadModel, command: &Command, now: &str) -> Result<Dec
         Command::ViewRestoreVersion(c) => {
             let view = live_view(read, &c.view_id)?;
             let Some(source) = read.version(&view.id, c.version) else {
-                return reject("version_not_found", "Version introuvable.");
+                return reject("version_not_found");
             };
             if c.version == view.current_version {
-                return reject("already_current", "C'est déjà la version affichée.");
+                return reject("already_current");
             }
             let version = view.latest_version + 1;
             let restored = ViewVersion {
                 view_id: view.id.clone(),
                 version,
                 html: source.html,
-                summary: format!("Retour à la version {}", c.version),
+                summary: String::new(),
+                restored_from: Some(c.version),
                 author: VersionAuthor::User,
                 run_id: None,
                 created_at: now.into(),
@@ -327,7 +331,8 @@ pub fn decide(read: &impl ReadModel, command: &Command, now: &str) -> Result<Dec
                 view_id: view.id.clone(),
                 run_id: String::new(),
                 kind: ItemKind::ViewChange,
-                text: restored.summary.clone(),
+                text: String::new(),
+                message: Some(Message::new("version.restored").with("version", c.version)),
                 tool_name: None,
                 tool_status: None,
                 version: Some(version),
@@ -343,7 +348,7 @@ pub fn decide(read: &impl ReadModel, command: &Command, now: &str) -> Result<Dec
             d.writes.push(Write::InsertVersion(restored));
         }
         Command::RunInterrupt(c) => {
-            let Some(run) = read.run(&c.run_id) else { return reject("run_not_found", "Exécution introuvable.") };
+            let Some(run) = read.run(&c.run_id) else { return reject("run_not_found") };
             match run.status {
                 RunStatus::Queued => {
                     let still_queued = read.active_runs().iter().any(|r| r.view_id == run.view_id && r.id != run.id);
@@ -360,7 +365,7 @@ pub fn decide(read: &impl ReadModel, command: &Command, now: &str) -> Result<Dec
                     );
                 }
                 RunStatus::Running => d.signals.push(Signal::InterruptRun(run.id)),
-                _ => return reject("run_finished", "Cette exécution est déjà terminée."),
+                _ => return reject("run_finished"),
             }
         }
     }

@@ -5,6 +5,7 @@ import { Sidebar } from "./components/Sidebar.tsx";
 import { Spinner } from "./components/ui.tsx";
 import { ViewScreen } from "./components/ViewScreen.tsx";
 import { Welcome } from "./components/Welcome.tsx";
+import { t } from "./i18n/index.ts";
 import { navigate, useRoute } from "./router.ts";
 import { useStore } from "./state/store.ts";
 
@@ -55,7 +56,7 @@ export function App() {
   if (missingToken && !ready) {
     return (
       <div className="center fill">
-        <span className="muted">Ouvrez Beseem depuis l'application, ou avec le lien affiché par le serveur.</span>
+        <span className="muted">{t("app.missingToken")}</span>
       </div>
     );
   }
@@ -63,7 +64,7 @@ export function App() {
   if (!ready) {
     return (
       <div className="center fill">
-        <Spinner /> <span className="muted">Connexion à Beseem…</span>
+        <Spinner /> <span className="muted">{t("app.connecting")}</span>
       </div>
     );
   }

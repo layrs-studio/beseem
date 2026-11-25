@@ -1,6 +1,7 @@
 //! Entities. JSON shapes are part of the contract with the web app (camelCase fields,
 //! snake_case enum values); TypeScript bindings are generated from these types.
 
+use crate::Message;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -66,8 +67,9 @@ pub struct Account {
     /// Config home (CLAUDE_CONFIG_DIR / CODEX_HOME). None = the CLI's default home.
     pub home_path: Option<String>,
     pub status: AccountStatus,
-    pub status_detail: Option<String>,
+    pub status_detail: Option<Message>,
     pub email: Option<String>,
+    /// Subscription as reported by the CLI (`max`, `pro`, `chatgpt`, `api_key`…).
     pub plan: Option<String>,
     pub cli_version: Option<String>,
     pub created_at: String,
@@ -207,7 +209,11 @@ pub struct ViewVersion {
     pub version: u32,
     /// Self-contained HTML document rendered in a sandboxed iframe.
     pub html: String,
+    /// What changed, written by the AI in the user's language. Empty for restores.
     pub summary: String,
+    /// Set when this version restores an earlier one.
+    #[serde(default)]
+    pub restored_from: Option<u32>,
     pub author: VersionAuthor,
     pub run_id: Option<String>,
     pub created_at: String,
@@ -220,7 +226,11 @@ pub struct ViewVersion {
 pub struct ViewVersionInfo {
     pub view_id: String,
     pub version: u32,
+    /// What changed, written by the AI in the user's language. Empty for restores.
     pub summary: String,
+    /// Set when this version restores an earlier one.
+    #[serde(default)]
+    pub restored_from: Option<u32>,
     pub author: VersionAuthor,
     pub run_id: Option<String>,
     pub created_at: String,
@@ -232,6 +242,7 @@ impl ViewVersion {
             view_id: self.view_id.clone(),
             version: self.version,
             summary: self.summary.clone(),
+            restored_from: self.restored_from,
             author: self.author,
             run_id: self.run_id.clone(),
             created_at: self.created_at.clone(),
@@ -291,7 +302,7 @@ pub struct Run {
     pub status: RunStatus,
     pub prompt: String,
     pub model_selection: ModelSelection,
-    pub error: Option<String>,
+    pub error: Option<Message>,
     pub created_at: String,
     pub started_at: Option<String>,
     pub completed_at: Option<String>,
@@ -326,7 +337,11 @@ pub struct Item {
     pub view_id: String,
     pub run_id: String,
     pub kind: ItemKind,
+    /// Words of the user or the AI.
     pub text: String,
+    /// Text written by Beseem itself (errors, restores), translated by the web app.
+    #[serde(default)]
+    pub message: Option<Message>,
     pub tool_name: Option<String>,
     pub tool_status: Option<ToolCallStatus>,
     /// For view_change items: the version created.

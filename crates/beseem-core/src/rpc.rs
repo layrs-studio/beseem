@@ -2,6 +2,7 @@
 
 use crate::entities::{Account, Item, ProviderKind, Run, View, ViewVersionInfo, Workspace};
 use crate::events::EventEnvelope;
+use crate::Message;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -36,10 +37,10 @@ pub struct ViewSnapshot {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct ModelOption {
+    /// Provider model id; empty = the provider's default model.
     pub id: String,
-    pub label: String,
-    /// Short hint shown in the picker ("rapide", "le plus capable"…).
-    pub hint: String,
+    pub label: Message,
+    pub hint: Option<Message>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -66,7 +67,7 @@ pub struct LoginState {
     pub awaiting_code: bool,
     /// Last lines of CLI output, for troubleshooting.
     pub output: Vec<String>,
-    pub message: Option<String>,
+    pub message: Option<Message>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]

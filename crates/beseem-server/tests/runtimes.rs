@@ -135,7 +135,7 @@ async fn updates_to_a_newer_release_and_refuses_a_corrupt_download() {
         s.corrupt = Some("1.2.0".into());
     }
     let error = rm.update(ProviderKind::Claude).await.unwrap_err();
-    assert!(error.to_string().contains("corrompu"), "{error}");
+    assert!(error.to_string().contains("corrupted"), "{error}");
     assert_eq!(rm.active(ProviderKind::Claude).unwrap().release, "1.1.0");
     assert!(!dir.path().join("runtimes/claude/1.2.0").exists());
     let _: Option<Value> = None;

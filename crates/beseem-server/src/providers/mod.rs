@@ -12,7 +12,7 @@ pub mod runtimes;
 
 use crate::tools::ViewToolkit;
 use beseem_core::rpc::ModelOption;
-use beseem_core::{Account, ProviderKind, ToolCallStatus};
+use beseem_core::{Account, Message, ProviderKind, ToolCallStatus};
 use executables::ResolvedExecutable;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -29,7 +29,7 @@ pub enum ProviderEvent {
     Text { key: String, text: String, done: bool },
     Tool { key: String, name: String, status: ToolCallStatus },
     Completed,
-    Failed(String),
+    Failed(Message),
 }
 
 pub struct TurnInput {
@@ -62,24 +62,25 @@ pub trait ProviderAdapter: Send + Sync {
 pub type Adapters = HashMap<ProviderKind, Arc<dyn ProviderAdapter>>;
 
 /// Provider errors meaning the conversation to resume no longer exists.
-pub fn is_lost_session(message: &str) -> bool {
+pub fn is_lost_session(message: &Message) -> bool {
     let re = regex::Regex::new(
-        r"(?i)no conversation found|(session|thread|conversation)[^.]{0,40}(not found|does not exist|introuvable)|not found[^.]{0,20}(session|thread)",
+        r"(?i)no conversation found|(session|thread|conversation)[^.]{0,40}(not found|does not exist)|not found[^.]{0,20}(session|thread)",
     )
     .expect("valid regex");
-    re.is_match(message)
+    message.params.get("detail").or_else(|| message.params.get("text")).is_some_and(|raw| re.is_match(raw))
 }
 
-pub fn friendly_error(provider: ProviderKind, raw: &str) -> String {
+/// Turns a provider's raw error into a message for the user; the raw text is kept as `detail`.
+pub fn friendly_error(provider: ProviderKind, raw: &str) -> Message {
     let lower = raw.to_lowercase();
-    let name = provider.display_name();
-    if lower.contains("log in") || lower.contains("login") || lower.contains("authenticat") || lower.contains("401") || lower.contains("unauthorized") {
-        return format!("Ce compte {name} n'est pas connecté. Reconnectez-le dans les réglages des comptes.");
-    }
-    if lower.contains("usage limit") || lower.contains("rate limit") || lower.contains("429") {
-        return format!("La limite d'utilisation de ce compte {name} est atteinte. Réessayez plus tard ou changez de modèle.");
-    }
-    format!("{name} a rencontré une erreur : {}", raw.trim())
+    let key = if lower.contains("log in") || lower.contains("login") || lower.contains("authenticat") || lower.contains("401") || lower.contains("unauthorized") {
+        "provider.not_logged_in"
+    } else if lower.contains("usage limit") || lower.contains("rate limit") || lower.contains("429") {
+        "provider.usage_limit"
+    } else {
+        "provider.error"
+    };
+    Message::new(key).with("provider", provider.display_name()).with("detail", raw.trim())
 }
 
 #[cfg(test)]
@@ -88,9 +89,11 @@ mod tests {
 
     #[test]
     fn recognises_lost_sessions_only() {
-        assert!(is_lost_session("No conversation found with session ID: abc"));
-        assert!(is_lost_session("thread 019a not found"));
-        assert!(!is_lost_session("La limite d'utilisation de ce compte Claude est atteinte."));
-        assert!(!is_lost_session("Ce compte Claude n'est pas connecté."));
+        let error = |raw| friendly_error(ProviderKind::Claude, raw);
+        assert!(is_lost_session(&error("No conversation found with session ID: abc")));
+        assert!(is_lost_session(&error("thread 019a not found")));
+        assert!(!is_lost_session(&error("429 rate limit reached")));
+        assert_eq!(error("401 Unauthorized").key, "provider.not_logged_in");
+        assert_eq!(error("usage limit reached").key, "provider.usage_limit");
     }
 }

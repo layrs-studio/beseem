@@ -7,7 +7,7 @@ use super::process::spawn_group;
 use super::{friendly_error, ProviderAdapter, ProviderEvent, TurnInput};
 use crate::tools::{definitions, MCP_SERVER_NAME};
 use beseem_core::rpc::ModelOption;
-use beseem_core::{Account, ProviderKind, ToolCallStatus};
+use beseem_core::{Account, Message, ProviderKind, ToolCallStatus};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -16,15 +16,11 @@ use tokio::sync::mpsc;
 pub struct ClaudeAdapter;
 
 fn models() -> Vec<ModelOption> {
-    [
-        ("", "Par défaut", "le modèle recommandé par Claude"),
-        ("opus", "Claude Opus", "le plus capable"),
-        ("sonnet", "Claude Sonnet", "équilibré"),
-        ("haiku", "Claude Haiku", "rapide, économe"),
-    ]
-    .into_iter()
-    .map(|(id, label, hint)| ModelOption { id: id.into(), label: label.into(), hint: hint.into() })
-    .collect()
+    let mut list = vec![ModelOption { id: String::new(), label: Message::new("model.default"), hint: Some(Message::new("model.hint.default")) }];
+    list.extend([("opus", "Claude Opus", "model.hint.most_capable"), ("sonnet", "Claude Sonnet", "model.hint.balanced"), ("haiku", "Claude Haiku", "model.hint.fast")].map(
+        |(id, label, hint)| ModelOption { id: id.into(), label: Message::raw(label), hint: Some(Message::new(hint)) },
+    ));
+    list
 }
 
 /// Command-line arguments for one turn.
@@ -239,7 +235,7 @@ async fn run(input: &TurnInput, tx: &mpsc::Sender<ProviderEvent>) -> anyhow::Res
     let stderr = stderr_task.await.unwrap_or_default();
     if !parser.saw_result {
         let tail: String = stderr.lines().rev().take(5).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
-        let detail = if tail.trim().is_empty() { format!("Claude Code s'est arrêté ({status}).") } else { tail };
+        let detail = if tail.trim().is_empty() { format!("Claude Code exited ({status}).") } else { tail };
         let _ = tx.send(ProviderEvent::Failed(friendly_error(ProviderKind::Claude, &detail))).await;
     }
     Ok(())
@@ -289,6 +285,6 @@ mod tests {
     fn reports_a_failed_result() {
         let mut parser = StreamParser::default();
         let events = parser.parse(&json!({"type":"result","subtype":"error_during_execution","is_error":true,"errors":["boom"]}));
-        assert!(matches!(&events[0], ProviderEvent::Failed(m) if m.contains("boom")));
+        assert!(matches!(&events[0], ProviderEvent::Failed(m) if m.params["detail"].contains("boom")));
     }
 }

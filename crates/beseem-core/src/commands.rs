@@ -3,7 +3,7 @@
 //! by a command are chosen by the client too, so a retry never creates a duplicate.
 
 use crate::entities::ModelSelection;
-use crate::Rejection;
+use crate::{Message, Rejection};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -153,7 +153,7 @@ pub struct CommandResult {
     pub ok: bool,
     /// Machine-readable reason when ok = false.
     pub code: Option<String>,
-    pub message: Option<String>,
+    pub message: Option<Message>,
     /// True when replayed from an earlier dispatch of the same commandId.
     pub replayed: bool,
 }
@@ -181,7 +181,7 @@ pub fn is_valid_id(value: &str) -> bool {
 
 fn id(value: &str, field: &str) -> Result<(), Rejection> {
     if !is_valid_id(value) {
-        return Err(Rejection::invalid(format!("{field}: identifiant invalide")));
+        return Err(Rejection::invalid(Message::new("rejection.invalid_id").with("field", field)));
     }
     Ok(())
 }
@@ -189,10 +189,10 @@ fn id(value: &str, field: &str) -> Result<(), Rejection> {
 fn text(value: &mut String, field: &str, max_chars: usize) -> Result<(), Rejection> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
-        return Err(Rejection::invalid(format!("{field}: ne peut pas être vide")));
+        return Err(Rejection::invalid(Message::new("rejection.empty_field").with("field", field)));
     }
     if trimmed.chars().count() > max_chars {
-        return Err(Rejection::invalid(format!("{field}: {max_chars} caractères maximum")));
+        return Err(Rejection::invalid(Message::new("rejection.field_too_long").with("field", field).with("max", max_chars)));
     }
     *value = trimmed.to_string();
     Ok(())
@@ -254,7 +254,7 @@ impl Command {
             Command::ViewRestoreVersion(c) => {
                 id(&c.view_id, "viewId")?;
                 if c.version == 0 {
-                    return Err(Rejection::invalid("version: doit être positive".into()));
+                    return Err(Rejection::invalid(Message::new("rejection.invalid_version")));
                 }
             }
             Command::RunInterrupt(c) => id(&c.run_id, "runId")?,

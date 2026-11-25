@@ -1,5 +1,6 @@
 import type { ModelOption, ModelSelection, Workspace } from "@beseem/contracts";
 import { useEffect, useState } from "react";
+import { t, tm } from "../i18n/index.ts";
 import { store, useStore } from "../state/store.ts";
 
 const modelCache = new Map<string, Promise<ModelOption[]>>();
@@ -59,30 +60,34 @@ export function ModelPicker({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [valueKey, currentKey]);
 
-  if (!current) return <span className="muted small">Aucun compte IA</span>;
+  if (!current) return <span className="muted small">{t("model.none")}</span>;
   const encoded = currentKey;
 
   return (
     <select
       className={`model-picker ${compact ? "compact" : ""}`}
       value={encoded}
-      aria-label="Modèle"
+      aria-label={t("model.label")}
       onChange={(e) => {
         const [accountId, model] = e.target.value.split("::");
         onChange({ accountId: accountId!, model: model ?? "" });
       }}
     >
       {usable.map((account) => {
-        const list = models[account.id] ?? [{ id: "", label: "Par défaut", hint: "" }];
-        const options = list.some((m) => m.id === current.model) || current.accountId !== account.id
-          ? list
-          : [...list, { id: current.model, label: current.model, hint: "" }];
+        const list: ModelOption[] = models[account.id] ?? [{ id: "", label: { key: "model.default", params: {} }, hint: null }];
+        const options: ModelOption[] =
+          list.some((m) => m.id === current.model) || current.accountId !== account.id
+            ? list
+            : [...list, { id: current.model, label: { key: "raw", params: { text: current.model } }, hint: null }];
         return (
-          <optgroup key={account.id} label={`${account.label}${account.status === "ready" ? "" : " (non connecté)"}`}>
+          <optgroup
+            key={account.id}
+            label={account.status === "ready" ? account.label : t("model.accountNotConnected", { account: account.label })}
+          >
             {options.map((m) => (
               <option key={m.id || "default"} value={`${account.id}::${m.id}`}>
-                {m.label}
-                {m.hint && !compact ? ` — ${m.hint}` : ""}
+                {tm(m.label)}
+                {m.hint && !compact ? ` — ${tm(m.hint)}` : ""}
               </option>
             ))}
           </optgroup>

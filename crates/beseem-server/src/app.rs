@@ -21,7 +21,7 @@ use tokio::task::JoinHandle;
 
 /// Another Beseem already uses this data folder.
 #[derive(Debug, thiserror::Error)]
-#[error("Beseem est déjà ouvert (dossier {0}).")]
+#[error("Beseem is already running (data folder {0}).")]
 pub struct AlreadyRunning(pub String);
 
 #[derive(Clone)]

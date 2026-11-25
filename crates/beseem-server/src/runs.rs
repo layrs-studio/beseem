@@ -6,7 +6,7 @@ use crate::orchestrator::{Commit, Orchestrator};
 use crate::prompt::build_system_prompt;
 use crate::providers::accounts::AccountService;
 use crate::providers::{is_lost_session, Adapters, ProviderEvent, TurnInput};
-use crate::tools::{tool_label, ViewToolkit};
+use crate::tools::ViewToolkit;
 use crate::util::now_iso;
 use crate::worker::{EffectHandler, EffectRow};
 use anyhow::Result;
@@ -38,7 +38,7 @@ pub struct RunExecutor {
 #[derive(Debug, Clone, PartialEq)]
 struct Outcome {
     status: RunStatus,
-    error: Option<String>,
+    error: Option<Message>,
 }
 
 impl RunExecutor {
@@ -82,7 +82,7 @@ impl RunExecutor {
             if matches!(effect_status(&run_start_key(&run.id)).as_deref(), Some("pending" | "leased")) {
                 continue;
             }
-            if self.finish(&run.id, RunStatus::Interrupted, Some("Exécution interrompue de façon inattendue.".into())).is_ok() {
+            if self.finish(&run.id, RunStatus::Interrupted, Some(Message::new("run.interrupted_unexpectedly"))).is_ok() {
                 settled += 1;
             }
         }
@@ -105,7 +105,7 @@ impl RunExecutor {
     }
 
     /// Settles a run and its view; closes items still streaming; adds the error item.
-    fn finish(&self, run_id: &str, status: RunStatus, error: Option<String>) -> Result<()> {
+    fn finish(&self, run_id: &str, status: RunStatus, error: Option<Message>) -> Result<()> {
         self.orch.commit(|store| {
             let Some(run) = store.run(run_id) else { return Ok(None) };
             if !run.status.is_active() {
@@ -130,7 +130,8 @@ impl RunExecutor {
                         view_id: view_id.clone(),
                         run_id: run_id.into(),
                         kind: ItemKind::Error,
-                        text: message.clone(),
+                        text: String::new(),
+                        message: Some(message.clone()),
                         tool_name: None,
                         tool_status: None,
                         version: None,
@@ -193,6 +194,7 @@ impl RunExecutor {
             run_id: run.id.clone(),
             kind: ItemKind::AssistantMessage,
             text: text.into(),
+            message: None,
             tool_name: None,
             tool_status: None,
             version: None,
@@ -215,17 +217,17 @@ impl RunExecutor {
     }
 
     /// One provider attempt. Returns the failure message, if any.
-    async fn attempt(&self, run: &Run, mut input: TurnInput) -> Option<String> {
+    async fn attempt(&self, run: &Run, mut input: TurnInput) -> Option<Message> {
         let cancel = input.cancel.clone();
         let account_id = input.account.id.clone();
         let provider = input.account.provider;
         input.cancel = cancel.clone();
         let Some(adapter) = self.adapters.get(&provider) else {
-            return Some(format!("{} n'est pas disponible.", provider.display_name()));
+            return Some(Message::new("run.provider_unavailable").with("provider", provider.display_name()));
         };
         let mut events = adapter.run_turn(input);
         let mut texts: HashMap<String, (String, bool)> = HashMap::new();
-        let mut failed: Option<String> = None;
+        let mut failed: Option<Message> = None;
         let mut completed = false;
         let mut flush_at: Option<tokio::time::Instant> = None;
         loop {
@@ -273,7 +275,8 @@ impl RunExecutor {
                                     view_id: run.view_id.clone(),
                                     run_id: run.id.clone(),
                                     kind: ItemKind::ToolCall,
-                                    text: tool_label(&name).map(str::to_string).unwrap_or_else(|| name.clone()),
+                                    text: String::new(),
+                                    message: None,
                                     tool_name: Some(name.clone()),
                                     tool_status: Some(status),
                                     version: None,
@@ -293,7 +296,7 @@ impl RunExecutor {
         }
         self.flush_texts(run, &mut texts);
         if failed.is_none() && !completed && !cancel.is_cancelled() {
-            failed = Some(format!("{} s'est arrêté sans terminer.", provider.display_name()));
+            failed = Some(Message::new("run.stopped_unfinished").with("provider", provider.display_name()));
         }
         failed
     }
@@ -310,12 +313,12 @@ impl RunExecutor {
             return Some(Outcome { status: RunStatus::Cancelled, error: None });
         }
         let Some(account) = account else {
-            return Some(Outcome { status: RunStatus::Failed, error: Some("Le compte IA de cette vue n'existe plus.".into()) });
+            return Some(Outcome { status: RunStatus::Failed, error: Some(Message::new("run.account_gone")) });
         };
         match self.mark_running(&run.id) {
             Ok(true) => {}
             Ok(false) => return None, // no longer queued: settled elsewhere
-            Err(error) => return Some(Outcome { status: RunStatus::Failed, error: Some(format!("{error:#}")) }),
+            Err(error) => return Some(Outcome { status: RunStatus::Failed, error: Some(Message::raw(format!("{error:#}"))) }),
         }
 
         // Preparing the CLI may download it: Stop must still work meanwhile.
@@ -325,7 +328,7 @@ impl RunExecutor {
                 let interrupted = self.live().get(&run.id).is_some_and(|l| l.interrupted);
                 return Some(Outcome {
                     status: RunStatus::Interrupted,
-                    error: (!interrupted).then(|| "Interrompu par l'arrêt de Beseem.".to_string()),
+                    error: (!interrupted).then(|| Message::new("run.interrupted_by_shutdown")),
                 });
             }
         };
@@ -334,7 +337,7 @@ impl RunExecutor {
             Err(error) => {
                 return Some(Outcome {
                     status: RunStatus::Failed,
-                    error: Some(format!("Impossible de préparer {} : {error:#}", account.provider.display_name())),
+                    error: Some(Message::new("run.setup_failed").with("provider", account.provider.display_name()).with("detail", format!("{error:#}"))),
                 })
             }
         };
@@ -343,7 +346,7 @@ impl RunExecutor {
         let _revoke = Revoke { gateway: self.gateway.clone(), token: token.clone() };
         let working_directory = self.data_dir.join("views").join(&view.id);
         if let Err(error) = std::fs::create_dir_all(&working_directory) {
-            return Some(Outcome { status: RunStatus::Failed, error: Some(error.to_string()) });
+            return Some(Outcome { status: RunStatus::Failed, error: Some(Message::raw(error.to_string())) });
         }
         let base_url = self.base_url.lock().unwrap_or_else(|p| p.into_inner()).clone();
         let make_input = |resume: Option<String>| TurnInput {
@@ -375,7 +378,7 @@ impl RunExecutor {
             let interrupted = self.live().get(&run.id).is_some_and(|l| l.interrupted);
             return Some(Outcome {
                 status: RunStatus::Interrupted,
-                error: (!interrupted).then(|| "Interrompu par l'arrêt de Beseem.".to_string()),
+                error: (!interrupted).then(|| Message::new("run.interrupted_by_shutdown")),
             });
         }
         Some(match failed {
@@ -436,13 +439,13 @@ impl EffectHandler for RunExecutor {
     async fn recover(&self, effect: EffectRow) {
         let Some(run_id) = effect.payload.get("runId").and_then(|v| v.as_str()) else { return };
         if self.orch.run(run_id).is_some_and(|r| r.status.is_active()) {
-            let _ = self.finish(run_id, RunStatus::Interrupted, Some("Interrompu par le redémarrage de Beseem.".into()));
+            let _ = self.finish(run_id, RunStatus::Interrupted, Some(Message::new("run.interrupted_by_restart")));
         }
     }
 
     async fn give_up(&self, effect: EffectRow, error: String) {
         if let Some(run_id) = effect.payload.get("runId").and_then(|v| v.as_str()) {
-            let _ = self.finish(run_id, RunStatus::Failed, Some(format!("Impossible de lancer l'IA : {error}")));
+            let _ = self.finish(run_id, RunStatus::Failed, Some(Message::new("run.start_failed").with("detail", error)));
         }
     }
 }

@@ -206,7 +206,7 @@ impl RuntimeManager {
     async fn get_json(&self, url: &str, accept: &str) -> Result<Value> {
         let response = self.http.get(url).header("accept", accept).send().await?;
         if !response.status().is_success() {
-            bail!("Registre indisponible ({}).", response.status());
+            bail!("Registry unavailable ({}).", response.status());
         }
         Ok(response.json().await?)
     }
@@ -246,7 +246,7 @@ impl RuntimeManager {
         let release = self
             .latest_release(provider)
             .await?
-            .ok_or_else(|| anyhow!("Aucune version compatible n'est disponible au téléchargement."))?;
+            .ok_or_else(|| anyhow!("No compatible version is available for download."))?;
         self.install(provider, &release).await
     }
 
@@ -274,7 +274,7 @@ impl RuntimeManager {
     async fn install_inner(&self, provider: ProviderKind, release: &str) -> Result<ActiveRuntime> {
         let spec = self.spec(provider).clone();
         if !spec.accepts(release) {
-            bail!("Version {release} refusée.");
+            bail!("Version {release} refused.");
         }
         let base = self.dir(provider);
         tokio::fs::create_dir_all(&base).await?;
@@ -287,13 +287,13 @@ impl RuntimeManager {
         let meta = self
             .get_json(&format!("{}/{}", self.package_url(&spec), spec.package_version(release)), "application/json")
             .await?;
-        let tarball = meta.pointer("/dist/tarball").and_then(Value::as_str).ok_or_else(|| anyhow!("Métadonnées incomplètes."))?;
-        let integrity = meta.pointer("/dist/integrity").and_then(Value::as_str).ok_or_else(|| anyhow!("Métadonnées incomplètes."))?;
+        let tarball = meta.pointer("/dist/tarball").and_then(Value::as_str).ok_or_else(|| anyhow!("Incomplete package metadata."))?;
+        let integrity = meta.pointer("/dist/integrity").and_then(Value::as_str).ok_or_else(|| anyhow!("Incomplete package metadata."))?;
         if !integrity.starts_with("sha512-") {
-            bail!("Empreinte du paquet non prise en charge.");
+            bail!("Unsupported package integrity.");
         }
         if !tarball.starts_with(&format!("{}/", self.registry)) {
-            bail!("Origine du téléchargement inattendue.");
+            bail!("Unexpected download origin.");
         }
 
         self.download(provider, tarball, &archive, integrity).await?;
@@ -306,13 +306,13 @@ impl RuntimeManager {
             .iter()
             .find(|c| staging.join(c).is_file())
             .cloned()
-            .ok_or_else(|| anyhow!("Binaire introuvable dans le paquet téléchargé."))?;
+            .ok_or_else(|| anyhow!("Executable not found in the downloaded package."))?;
         let binary = staging.join(&relative);
         let cli_version = match &self.probe {
             Some(probe) => probe(&binary),
             None => probe(&binary).await,
         }
-        .ok_or_else(|| anyhow!("Le binaire téléchargé ne démarre pas."))?;
+        .ok_or_else(|| anyhow!("The downloaded executable does not start."))?;
 
         let target = base.join(release);
         if target.exists() {
@@ -339,11 +339,11 @@ impl RuntimeManager {
     async fn download(&self, provider: ProviderKind, url: &str, file: &Path, integrity: &str) -> Result<()> {
         let response = self.http.get(url).send().await?;
         if !response.status().is_success() {
-            bail!("Téléchargement refusé ({}).", response.status());
+            bail!("Download refused ({}).", response.status());
         }
         let total = response.content_length();
         if total.is_some_and(|t| t > self.max_download_bytes) {
-            bail!("Téléchargement trop volumineux.");
+            bail!("Download too large.");
         }
         let mut out = tokio::fs::File::create(file).await.with_context(|| format!("creating {}", file.display()))?;
         let mut hash = Sha512::new();
@@ -354,7 +354,7 @@ impl RuntimeManager {
             let chunk = chunk?;
             received += chunk.len() as u64;
             if received > self.max_download_bytes {
-                bail!("Téléchargement trop volumineux.");
+                bail!("Download too large.");
             }
             hash.update(&chunk);
             out.write_all(&chunk).await?;
@@ -369,7 +369,7 @@ impl RuntimeManager {
         out.flush().await?;
         let actual = format!("sha512-{}", base64::engine::general_purpose::STANDARD.encode(hash.finalize()));
         if actual != integrity {
-            bail!("Le fichier téléchargé est corrompu (empreinte invalide).");
+            bail!("The downloaded file is corrupted (integrity mismatch).");
         }
         Ok(())
     }
@@ -402,7 +402,7 @@ fn unpack(archive: &Path, dest: &Path) -> Result<()> {
     for entry in tar.entries()? {
         let mut entry = entry?;
         if !entry.unpack_in(dest)? {
-            bail!("Archive refusée : chemin hors du dossier.");
+            bail!("Archive refused: path outside the folder.");
         }
     }
     Ok(())

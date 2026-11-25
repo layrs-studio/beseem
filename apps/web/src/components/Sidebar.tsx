@@ -1,14 +1,15 @@
 import type { View, Workspace } from "@beseem/contracts";
 import { useMemo, useState } from "react";
+import { t, tn, type Key } from "../i18n/index.ts";
 import { navigate, type Route } from "../router.ts";
 import { newId, run, useStore } from "../state/store.ts";
 import { Button, Dialog, ErrorNote, errorMessage } from "./ui.tsx";
 
-const STATUS_HINT: Record<View["status"], string> = {
-  idle: "",
-  queued: "en attente",
-  running: "l'IA travaille",
-  error: "erreur",
+const STATUS_HINT: Record<View["status"], Key | null> = {
+  idle: null,
+  queued: "viewStatus.queued",
+  running: "viewStatus.running",
+  error: "viewStatus.error",
 };
 
 function WorkspaceDialog({
@@ -38,7 +39,7 @@ function WorkspaceDialog({
     }
   };
   return (
-    <Dialog title={workspace ? "Renommer le workspace" : "Nouveau workspace"} onClose={onClose}>
+    <Dialog title={t(workspace ? "workspace.renameTitle" : "workspace.newTitle")} onClose={onClose}>
       <form
         className="stack"
         onSubmit={(e) => {
@@ -46,17 +47,15 @@ function WorkspaceDialog({
           void submit();
         }}
       >
-        <p className="muted small">
-          Un workspace regroupe les vues d'un grand sujet (« Travail », « Perso »…). Leurs données restent séparées.
-        </p>
-        <input className="input" autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="Travail" />
+        <p className="muted small">{t("workspace.help")}</p>
+        <input className="input" autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder={t("workspace.defaultName")} />
         <ErrorNote error={error} />
         <div className="row end">
           <Button type="button" variant="ghost" onClick={onClose}>
-            Annuler
+            {t("common.cancel")}
           </Button>
           <Button type="submit" variant="primary" disabled={!name.trim()}>
-            {workspace ? "Renommer" : "Créer"}
+            {t(workspace ? "common.rename" : "common.create")}
           </Button>
         </div>
       </form>
@@ -99,13 +98,13 @@ export function Sidebar({
       <div className="brand">
         <img src="/favicon.svg" alt="" width={20} height={20} />
         <span>Beseem</span>
-        {!connected && <span className="offline" title="Connexion au serveur perdue">hors ligne</span>}
+        {!connected && <span className="offline" title={t("sidebar.offlineHint")}>{t("sidebar.offline")}</span>}
       </div>
 
       <div className="workspace-switch">
         <select
           value={workspace.id}
-          aria-label="Workspace"
+          aria-label={t("sidebar.workspace")}
           onChange={(e) => {
             if (e.target.value === "__new") setDialog("new");
             else onSelectWorkspace(e.target.value);
@@ -116,22 +115,22 @@ export function Sidebar({
               {w.name}
             </option>
           ))}
-          <option value="__new">+ Nouveau workspace…</option>
+          <option value="__new">{t("sidebar.newWorkspace")}</option>
         </select>
-        <button className="icon-btn" title="Renommer le workspace" onClick={() => setDialog("rename")}>
+        <button className="icon-btn" title={t("workspace.renameTitle")} onClick={() => setDialog("rename")}>
           ✎
         </button>
       </div>
 
       <div className="side-section">
-        <div className="side-title">Vues</div>
+        <div className="side-title">{t("sidebar.views")}</div>
         <button
           className={`side-item new-view ${route.name === "new" ? "active" : ""}`}
           onClick={() => navigate({ name: "new" })}
         >
-          + Nouvelle vue
+          {t("sidebar.newView")}
         </button>
-        {workspaceViews.length === 0 && <p className="muted small side-empty">Aucune vue pour l'instant.</p>}
+        {workspaceViews.length === 0 && <p className="muted small side-empty">{t("sidebar.noViews")}</p>}
         {workspaceViews.map((v) => (
           <button
             key={v.id}
@@ -141,25 +140,25 @@ export function Sidebar({
           >
             <span className={`dot dot-${v.status}`} />
             <span className="side-label">{v.title}</span>
-            {STATUS_HINT[v.status] && <span className="side-hint">{STATUS_HINT[v.status]}</span>}
+            {STATUS_HINT[v.status] && <span className="side-hint">{t(STATUS_HINT[v.status]!)}</span>}
           </button>
         ))}
       </div>
 
       <div className="side-section">
-        <div className="side-title">Tâches programmées</div>
-        <p className="muted small side-empty">Bientôt : les vues pourront programmer des tâches.</p>
+        <div className="side-title">{t("sidebar.scheduled")}</div>
+        <p className="muted small side-empty">{t("sidebar.scheduledSoon")}</p>
       </div>
 
       <div className="side-footer">
         <button className="side-item" onClick={onOpenSettings}>
-          <span className="side-label">Comptes IA</span>
+          <span className="side-label">{t("sidebar.accounts")}</span>
           <span className="side-hint">
             {usedAccounts.length === 0
-              ? "aucun"
+              ? t("sidebar.accountsNone")
               : usedAccounts.every((a) => a.status === "ready")
-                ? `${usedAccounts.length} connecté${usedAccounts.length > 1 ? "s" : ""}`
-                : "à vérifier"}
+                ? tn("sidebar.accountsConnected", usedAccounts.length)
+                : t("sidebar.accountsToCheck")}
           </span>
         </button>
       </div>

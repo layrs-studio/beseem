@@ -234,6 +234,7 @@ mod tests {
                 version: n,
                 html: html.into(),
                 summary: format!("v{n}"),
+                restored_from: None,
                 author: VersionAuthor::Ai,
                 run_id: None,
                 created_at: NOW.into(),
@@ -248,6 +249,7 @@ mod tests {
         assert_eq!((view.current_version, view.latest_version), (3, 3));
         assert_eq!(m.version("v", 3).unwrap().html, "<p>1</p>");
         assert_eq!(m.version("v", 3).unwrap().author, VersionAuthor::User);
+        assert_eq!(m.version("v", 3).unwrap().restored_from, Some(1));
     }
 
     #[test]

@@ -4,4 +4,12 @@ import type { VersionAuthor } from "./VersionAuthor";
 /**
  * Version metadata without the (potentially large) HTML.
  */
-export type ViewVersionInfo = { viewId: string, version: number, summary: string, author: VersionAuthor, runId: string | null, createdAt: string, };
+export type ViewVersionInfo = { viewId: string, version: number, 
+/**
+ * What changed, written by the AI in the user's language. Empty for restores.
+ */
+summary: string, 
+/**
+ * Set when this version restores an earlier one.
+ */
+restoredFrom: number | null, author: VersionAuthor, runId: string | null, createdAt: string, };

@@ -97,7 +97,7 @@ async fn a_failed_turn_is_reported_on_the_view() {
     let (ws, _) = h.setup_workspace("Travail").await;
     h.create_view(&ws, "v1", "r1", "Casse [fail]");
     h.drain().await;
-    assert_eq!(h.run("r1").error.as_deref(), Some("Échec simulé."));
+    assert_eq!(h.run("r1").error, Some(Message::raw("Simulated failure.")));
     assert_eq!(h.view("v1").status, ViewStatus::Error);
     assert!(h.items("v1").iter().any(|i| i.kind == ItemKind::Error));
     h.close().await;
@@ -213,7 +213,7 @@ async fn a_turn_running_when_the_process_died_is_settled_at_restart() {
     second.start().await.unwrap();
     second.worker.drain(std::time::Duration::from_secs(10)).await.unwrap();
     let r1 = second.orch.run("r1").unwrap();
-    assert_eq!((r1.status, r1.error.as_deref()), (RunStatus::Interrupted, Some("Interrompu par le redémarrage de Beseem.")));
+    assert_eq!((r1.status, r1.error), (RunStatus::Interrupted, Some(Message::new("run.interrupted_by_restart"))));
     assert_eq!(second.orch.run("r2").unwrap().status, RunStatus::Completed);
     assert_eq!(second.orch.view("v1").unwrap().status, ViewStatus::Idle);
     second.stop().await;
@@ -228,4 +228,21 @@ async fn only_one_beseem_runs_per_data_folder() {
     assert!(error.downcast_ref::<beseem_server::app::AlreadyRunning>().is_some(), "{error}");
     drop(first);
     assert!(beseem_server::App::new(beseem_server::AppConfig::new(dir.path().to_path_buf())).is_ok());
+}
+
+#[tokio::test]
+async fn rows_written_before_translatable_messages_still_load() {
+    let h = harness().await;
+    let (ws, _) = h.setup_workspace("Travail").await;
+    h.create_view(&ws, "v1", "r1", "Casse [fail]");
+    h.drain().await;
+    {
+        let conn = h.app.orch.db().lock();
+        conn.execute("UPDATE runs SET data = json_set(data, '$.error', 'Ancien texte') WHERE id = 'r1'", []).unwrap();
+        conn.execute("UPDATE items SET data = json_remove(data, '$.message')", []).unwrap();
+    }
+    assert_eq!(h.run("r1").error, Some(Message::raw("Ancien texte")));
+    let items = h.items("v1");
+    assert!(!items.is_empty() && items.iter().all(|i| i.message.is_none()));
+    h.close().await;
 }

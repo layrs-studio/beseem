@@ -1,11 +1,20 @@
 import type { Item, ModelSelection, PromptDock, Run, View, Workspace } from "@beseem/contracts";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { dateTimeFormat, isKey, t, tm } from "../i18n/index.ts";
 import { newId, run, store, useStore, type ViewData } from "../state/store.ts";
 import { Canvas } from "./Canvas.tsx";
 import { ModelPicker } from "./ModelPicker.tsx";
 import { Button, ErrorNote, Spinner, errorMessage } from "./ui.tsx";
 
-const timeFormat = new Intl.DateTimeFormat("fr-FR", { dateStyle: "short", timeStyle: "short" });
+function versionSummary(summary: string, restoredFrom: number | null): string {
+  if (restoredFrom !== null) return t("version.restored", { version: restoredFrom });
+  return summary || t("version.updated");
+}
+
+function toolLabel(name: string | null): string {
+  const key = `tool.${name ?? ""}`;
+  return isKey(key) ? t(key) : (name ?? "");
+}
 
 function useViewData(viewId: string): ViewData | undefined {
   useEffect(() => {
@@ -38,7 +47,7 @@ function VersionMenu({ view, data }: { view: View; data: ViewData }) {
             className="chip-action"
             role="button"
             tabIndex={0}
-            title="Revenir à la version précédente"
+            title={t("version.previous")}
             onClick={(e) => {
               e.stopPropagation();
               const previous = versions.find((v) => v.version < view.currentVersion);
@@ -51,19 +60,19 @@ function VersionMenu({ view, data }: { view: View; data: ViewData }) {
       </button>
       {open && (
         <div className="popover">
-          <div className="side-title">Historique de la vue</div>
+          <div className="side-title">{t("version.history")}</div>
           <ul className="version-list">
             {versions.map((v) => (
               <li key={v.version} className={v.version === view.currentVersion ? "current" : ""}>
                 <div>
-                  <strong>v{v.version}</strong> {v.summary}
+                  <strong>v{v.version}</strong> {versionSummary(v.summary, v.restoredFrom)}
                   <div className="muted small">
-                    {v.author === "ai" ? "par l'IA" : "par vous"} · {timeFormat.format(new Date(v.createdAt))}
+                    {t(v.author === "ai" ? "version.byAi" : "version.byYou")} · {dateTimeFormat.format(new Date(v.createdAt))}
                   </div>
                 </div>
                 {v.version !== view.currentVersion && (
                   <Button variant="ghost" onClick={() => restore(v.version)}>
-                    Restaurer
+                    {t("version.restore")}
                   </Button>
                 )}
               </li>
@@ -91,17 +100,20 @@ function TimelineItem({ item }: { item: Item }) {
       return (
         <div className={`activity activity-${item.toolStatus ?? "completed"}`}>
           {item.toolStatus === "running" ? <Spinner /> : <span className="activity-icon">{item.toolStatus === "failed" ? "!" : "✓"}</span>}
-          {item.text}
+          {toolLabel(item.toolName)}
         </div>
       );
     case "view_change":
       return (
         <div className="activity activity-version">
-          <span className="activity-icon">✦</span> Version {item.version} : {item.text}
+          <span className="activity-icon">✦</span>{" "}
+          {item.message
+            ? tm(item.message)
+            : t("timeline.version", { version: item.version ?? 0, summary: item.text || t("version.updated") })}
         </div>
       );
     case "error":
-      return <div className="msg msg-error">{item.text}</div>;
+      return <div className="msg msg-error">{item.message ? tm(item.message) : item.text}</div>;
   }
 }
 
@@ -175,7 +187,7 @@ function PromptBox({
   const history = dock === "right" || showHistory;
   return (
     <div className={`prompt-box dock-${dock}`}>
-      {dock === "right" && <div className="side-title">Discussion de la vue</div>}
+      {dock === "right" && <div className="side-title">{t("view.conversation")}</div>}
       {history && <Timeline items={items} />}
       <form
         className="prompt-form"
@@ -188,7 +200,7 @@ function PromptBox({
           className="prompt-input"
           rows={dock === "top" ? 1 : 2}
           value={text}
-          placeholder="Demandez une modification de la vue ou une action…"
+          placeholder={t("prompt.placeholder")}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey) {
@@ -201,21 +213,21 @@ function PromptBox({
           <ModelPicker workspace={workspace} value={model} onChange={setModel} compact />
           {dock !== "right" && (
             <button type="button" className="link-btn small" onClick={() => setShowHistory((s) => !s)}>
-              {showHistory ? "Masquer la discussion" : `Discussion (${items.length})`}
+              {showHistory ? t("prompt.hideConversation") : t("prompt.showConversation", { count: items.length })}
             </button>
           )}
           <span className="grow" />
           {activeRun && (
             <span className="muted small row">
-              <Spinner /> {activeRun.status === "queued" ? "En attente…" : "L'IA travaille…"}
+              <Spinner /> {t(activeRun.status === "queued" ? "prompt.queued" : "prompt.working")}
             </span>
           )}
           {activeRun ? (
-            <button type="button" className="send-btn stop" onClick={stop} title="Arrêter">
+            <button type="button" className="send-btn stop" onClick={stop} title={t("prompt.stop")}>
               ■
             </button>
           ) : null}
-          <button type="submit" className="send-btn" disabled={!text.trim()} title="Envoyer">
+          <button type="submit" className="send-btn" disabled={!text.trim()} title={t("prompt.send")}>
             ↑
           </button>
         </div>
@@ -244,7 +256,7 @@ export function ViewScreen({ viewId }: { viewId: string }) {
     [runs, viewId],
   );
 
-  if (!view || !workspace) return <div className="center muted">Vue introuvable.</div>;
+  if (!view || !workspace) return <div className="center muted">{t("view.notFound")}</div>;
   if (!data) {
     return (
       <div className="center">
@@ -262,7 +274,7 @@ export function ViewScreen({ viewId }: { viewId: string }) {
         <div className="view-titles">
           <h1>{view.title}</h1>
           <p className="muted small need" title={view.need}>
-            Né de : « {view.need} »
+            {t("view.bornFrom", { need: view.need })}
           </p>
         </div>
         <VersionMenu view={view} data={data} />
@@ -276,17 +288,17 @@ export function ViewScreen({ viewId }: { viewId: string }) {
               {activeRun ? (
                 <>
                   <Spinner />
-                  <p>L'IA construit votre vue…</p>
+                  <p>{t("view.building")}</p>
                 </>
               ) : lastError ? (
-                <p className="error-note">{lastError.text}</p>
+                <p className="error-note">{lastError.message ? tm(lastError.message) : lastError.text}</p>
               ) : (
-                <p className="muted">Cette vue est vide. Décrivez ce que vous voulez y voir.</p>
+                <p className="muted">{t("view.empty")}</p>
               )}
             </div>
           )}
           {dock === "collapsed" ? (
-            <button className="prompt-fab" onClick={() => setExpanded(true)} title="Demander à l'IA">
+            <button className="prompt-fab" onClick={() => setExpanded(true)} title={t("view.askAi")}>
               ✦
             </button>
           ) : (

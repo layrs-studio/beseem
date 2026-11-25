@@ -94,7 +94,7 @@ impl AccountService {
     }
 
     pub fn get(&self, id: &str) -> Result<Account> {
-        self.orch.read(|s| s.account(id)).ok_or_else(|| anyhow!("Compte introuvable."))
+        self.orch.read(|s| s.account(id)).ok_or_else(|| anyhow!("Account not found."))
     }
 
     pub fn models(&self, id: &str) -> Result<Vec<ModelOption>> {
@@ -198,14 +198,16 @@ impl AccountService {
     async fn check(&self, account: Account) -> Account {
         let now = now_iso();
         if self.fake {
-            return Account { status: AccountStatus::Ready, status_detail: Some("Mode démo".into()), cli_version: Some("demo".into()), updated_at: now, ..account };
+            return Account { status: AccountStatus::Ready, status_detail: Some(Message::new("account.demo_mode")), cli_version: Some("demo".into()), updated_at: now, ..account };
         }
         let exe = match self.executable(account.provider).await {
             Ok(exe) => exe,
             Err(error) => {
                 return Account {
                     status: AccountStatus::MissingCli,
-                    status_detail: Some(format!("Impossible de préparer l'outil {} : {error:#}", account.provider.display_name())),
+                    status_detail: Some(
+                        Message::new("account.cli_setup_failed").with("provider", account.provider.display_name()).with("detail", format!("{error:#}")),
+                    ),
                     updated_at: now,
                     ..account
                 }
@@ -220,7 +222,7 @@ impl AccountService {
         match base.provider {
             ProviderKind::Claude => {
                 let Some(out) = run_capture(&exe.path, &["auth", "status", "--json"], &env, timeout).await else {
-                    return Account { status: AccountStatus::Error, status_detail: Some("Claude Code ne répond pas.".into()), ..base };
+                    return Account { status: AccountStatus::Error, status_detail: Some(Message::new("account.cli_not_responding").with("provider", "Claude Code")), ..base };
                 };
                 match serde_json::from_str::<serde_json::Value>(&out.stdout) {
                     Ok(status) if status["loggedIn"].as_bool() == Some(true) => Account {
@@ -233,23 +235,23 @@ impl AccountService {
                     Ok(_) => Account { status: AccountStatus::NeedsLogin, status_detail: None, email: None, plan: None, ..base },
                     Err(_) => Account {
                         status: AccountStatus::Error,
-                        status_detail: Some(format!("{}{}", out.stderr, out.stdout).chars().take(300).collect()),
+                        status_detail: Some(Message::raw(format!("{}{}", out.stderr, out.stdout).chars().take(300).collect::<String>())),
                         ..base
                     },
                 }
             }
             ProviderKind::Codex => {
                 let Some(out) = run_capture(&exe.path, &["login", "status"], &env, timeout).await else {
-                    return Account { status: AccountStatus::Error, status_detail: Some("Codex ne répond pas.".into()), ..base };
+                    return Account { status: AccountStatus::Error, status_detail: Some(Message::new("account.cli_not_responding").with("provider", "Codex")), ..base };
                 };
                 let text = format!("{}\n{}", out.stdout, out.stderr).to_lowercase();
                 if text.contains("not logged in") {
                     Account { status: AccountStatus::NeedsLogin, status_detail: None, ..base }
                 } else if out.success && text.contains("logged in") {
-                    let plan = if text.contains("chatgpt") { Some("ChatGPT".into()) } else if text.contains("api key") { Some("Clé API".into()) } else { None };
+                    let plan = if text.contains("chatgpt") { Some("chatgpt".into()) } else if text.contains("api key") { Some("api_key".into()) } else { None };
                     Account { status: AccountStatus::Ready, status_detail: None, plan, ..base }
                 } else {
-                    Account { status: AccountStatus::Error, status_detail: Some(text.trim().chars().take(300).collect()), ..base }
+                    Account { status: AccountStatus::Error, status_detail: Some(Message::raw(text.trim().chars().take(300).collect::<String>())), ..base }
                 }
             }
         }
@@ -266,7 +268,7 @@ impl AccountService {
     }
 
     fn login(&self, id: &str) -> Result<Arc<LoginHandle>> {
-        self.logins.lock().unwrap_or_else(|p| p.into_inner()).get(id).cloned().ok_or_else(|| anyhow!("Connexion introuvable."))
+        self.logins.lock().unwrap_or_else(|p| p.into_inner()).get(id).cloned().ok_or_else(|| anyhow!("Sign-in not found."))
     }
 
     /// Starts the provider's own sign-in in the background. The CLI opens the browser;
@@ -363,7 +365,7 @@ impl AccountService {
                 let mut state = waiter.state.lock().unwrap_or_else(|p| p.into_inner());
                 state.status = if ok { LoginStatus::Succeeded } else { LoginStatus::Failed };
                 state.awaiting_code = false;
-                state.message = Some(if ok { "Compte connecté.".into() } else { "La connexion n'a pas abouti. Réessayez.".into() });
+                state.message = Some(Message::new(if ok { "login.succeeded" } else { "login.failed" }));
             }
             service.publish(&waiter);
             tokio::time::sleep(Duration::from_secs(60)).await;
@@ -390,7 +392,7 @@ impl AccountService {
             let mut state = handle.state.lock().unwrap_or_else(|p| p.into_inner());
             if state.status == LoginStatus::Running {
                 state.status = LoginStatus::Cancelled;
-                state.message = Some("Connexion annulée.".into());
+                state.message = Some(Message::new("login.cancelled"));
                 handle.cancel.cancel();
             }
         }

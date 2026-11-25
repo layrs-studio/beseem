@@ -29,19 +29,6 @@ pub struct ToolResult {
 /// Name of the MCP server exposing these tools.
 pub const MCP_SERVER_NAME: &str = "beseem";
 
-/// Human label of a tool, shown in the view's timeline.
-pub fn tool_label(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "view_read" => "Lecture de la vue",
-        "view_write" => "Construction de la vue",
-        "view_edit" => "Modification de la vue",
-        "view_set_title" => "Choix du titre",
-        "view_set_layout" => "Placement de la boîte de demande",
-        "store_list" => "Lecture des données",
-        "store_set" => "Enregistrement des données",
-        _ => return None,
-    })
-}
 
 pub fn definitions() -> Vec<ToolDef> {
     let summary = json!({ "type": "string", "description": "One short sentence, in the user's language, describing what changed." });
@@ -267,6 +254,7 @@ impl ViewToolkit {
                 version,
                 html,
                 summary: summary.to_string(),
+                restored_from: None,
                 author: VersionAuthor::Ai,
                 run_id: Some(run.id.clone()),
                 created_at: now.clone(),
@@ -277,6 +265,7 @@ impl ViewToolkit {
                 run_id: run.id.clone(),
                 kind: ItemKind::ViewChange,
                 text: summary.to_string(),
+                message: None,
                 tool_name: None,
                 tool_status: None,
                 version: Some(version),
@@ -327,6 +316,6 @@ fn apply_edit(html: &str, edit: &Edit) -> Result<String> {
 }
 
 fn summary_of(args: &Value) -> String {
-    let summary = args.get("summary").and_then(Value::as_str).unwrap_or("Mise à jour de la vue").trim();
+    let summary = args.get("summary").and_then(Value::as_str).unwrap_or_default().trim();
     summary.chars().take(300).collect()
 }

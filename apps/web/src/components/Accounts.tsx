@@ -1,18 +1,15 @@
 import type { Account, LoginState, ProviderKind, RuntimeProgress, Workspace } from "@beseem/contracts";
 import { useState } from "react";
+import { isKey, LOCALES, locale, setLocale, t, tm, type Key } from "../i18n/index.ts";
 import { newId, run, store, useStore } from "../state/store.ts";
 import { ModelPicker } from "./ModelPicker.tsx";
 import { Button, Dialog, ErrorNote, Spinner, errorMessage } from "./ui.tsx";
 
 const PROVIDER_NAME: Record<ProviderKind, string> = { claude: "Claude", codex: "ChatGPT" };
 
-const STATUS_LABEL: Record<Account["status"], string> = {
-  unknown: "À vérifier",
-  checking: "Vérification…",
-  ready: "Connecté",
-  needs_login: "À connecter",
-  missing_cli: "Outil introuvable",
-  error: "Erreur",
+const planLabel = (plan: string) => {
+  const key = `plan.${plan}`;
+  return isKey(key) ? t(key) : plan;
 };
 
 function AccountRow({ account, onLogin }: { account: Account; onLogin: (a: Account) => void }) {
@@ -35,25 +32,25 @@ function AccountRow({ account, onLogin }: { account: Account; onLogin: (a: Accou
       <div className="account-main">
         <div className="account-title">
           {account.label}
-          <span className={`status-pill status-${account.status}`}>{STATUS_LABEL[account.status]}</span>
+          <span className={`status-pill status-${account.status}`}>{t(`accountStatus.${account.status}` as Key)}</span>
         </div>
         <div className="muted small">
           {[
             account.email,
-            account.plan,
-            account.kind === "system" ? "connexion du PC (partagée avec le terminal)" : "compte isolé",
+            account.plan && planLabel(account.plan),
+            t(account.kind === "system" ? "account.system" : "account.managed"),
           ]
             .filter(Boolean)
             .join(" · ")}
         </div>
-        {account.statusDetail && <div className="muted small">{account.statusDetail}</div>}
+        {account.statusDetail && <div className="muted small">{tm(account.statusDetail)}</div>}
         <ErrorNote error={error} />
       </div>
       <div className="account-actions">
         {busy && <Spinner />}
         {account.status !== "ready" && account.status !== "missing_cli" && (
           <Button variant="primary" disabled={busy} onClick={() => onLogin(account)}>
-            Se connecter
+            {t("account.signIn")}
           </Button>
         )}
         <Button
@@ -61,18 +58,18 @@ function AccountRow({ account, onLogin }: { account: Account; onLogin: (a: Accou
           disabled={busy}
           onClick={() => act(() => store.rpc.call("accounts.refresh", { accountId: account.id }))}
         >
-          Vérifier
+          {t("account.check")}
         </Button>
         <Button
           variant="ghost"
           disabled={busy}
           onClick={() => {
-            if (confirm(`Retirer « ${account.label} » de Beseem ?`)) {
+            if (confirm(t("account.removeConfirm", { label: account.label }))) {
               void act(() => store.rpc.call("accounts.remove", { accountId: account.id }));
             }
           }}
         >
-          Retirer
+          {t("account.remove")}
         </Button>
       </div>
     </li>
@@ -99,12 +96,9 @@ export function LoginFlow({ account, onDone }: { account: Account; onDone: () =>
     <div className="login-flow">
       {!loginId && (
         <>
-          <p>
-            Une page de connexion {PROVIDER_NAME[account.provider]} va s'ouvrir dans votre navigateur. Connectez-vous,
-            puis revenez ici.
-          </p>
+          <p>{t("login.intro", { provider: PROVIDER_NAME[account.provider] })}</p>
           <Button variant="primary" onClick={start}>
-            Ouvrir la connexion {PROVIDER_NAME[account.provider]}
+            {t("login.open", { provider: PROVIDER_NAME[account.provider] })}
           </Button>
         </>
       )}
@@ -112,12 +106,12 @@ export function LoginFlow({ account, onDone }: { account: Account; onDone: () =>
         <>
           {state.status === "running" && (
             <p className="row">
-              <Spinner /> En attente de la connexion dans le navigateur…
+              <Spinner /> {t("login.waiting")}
             </p>
           )}
           {state.url && state.status === "running" && (
             <p className="small">
-              La page ne s'est pas ouverte ?{" "}
+              {t("login.notOpened")}{" "}
               <a
                 href={state.url}
                 onClick={(e) => {
@@ -125,7 +119,7 @@ export function LoginFlow({ account, onDone }: { account: Account; onDone: () =>
                   void store.rpc.call("system.openExternal", { url: state.url! }).catch(() => window.open(state.url!, "_blank"));
                 }}
               >
-                Ouvrir la page de connexion
+                {t("login.openPage")}
               </a>
             </p>
           )}
@@ -140,38 +134,38 @@ export function LoginFlow({ account, onDone }: { account: Account; onDone: () =>
             >
               <input
                 className="input"
-                placeholder="Collez le code affiché par la page"
+                placeholder={t("login.codePlaceholder")}
                 value={code}
                 onChange={(e) => setCode(e.target.value)}
                 autoFocus
               />
               <Button variant="primary" type="submit" disabled={!code.trim()}>
-                Valider
+                {t("common.confirm")}
               </Button>
             </form>
           )}
           {state.status === "succeeded" && (
             <div>
-              <p className="success-note">{state.message}</p>
+              <p className="success-note">{tm(state.message)}</p>
               <Button variant="primary" onClick={onDone}>
-                Continuer
+                {t("common.continue")}
               </Button>
             </div>
           )}
           {(state.status === "failed" || state.status === "cancelled") && (
             <div>
-              <ErrorNote error={state.message} />
-              <Button onClick={start}>Réessayer</Button>
+              <ErrorNote error={tm(state.message)} />
+              <Button onClick={start}>{t("common.retry")}</Button>
             </div>
           )}
           {state.status === "running" && (
             <Button variant="ghost" onClick={() => store.rpc.call("accounts.login.cancel", { loginId: state.loginId })}>
-              Annuler
+              {t("common.cancel")}
             </Button>
           )}
           {state.output.length > 0 && (
             <details className="small muted">
-              <summary>Détails techniques</summary>
+              <summary>{t("login.details")}</summary>
               <pre className="login-output">{state.output.join("\n")}</pre>
             </details>
           )}
@@ -181,14 +175,6 @@ export function LoginFlow({ account, onDone }: { account: Account; onDone: () =>
     </div>
   );
 }
-
-const PHASE_LABEL: Record<RuntimeProgress["phase"], string> = {
-  metadata: "recherche de la dernière version",
-  downloading: "téléchargement",
-  unpacking: "installation",
-  done: "prêt",
-  failed: "échec du téléchargement",
-};
 
 /** Shows provider tools being downloaded or updated by Beseem. */
 function RuntimeBanner() {
@@ -200,8 +186,8 @@ function RuntimeBanner() {
       {active.map((r) => (
         <div key={r!.provider} className="row small">
           {r!.phase === "failed" ? null : <Spinner />}
-          Préparation de {PROVIDER_NAME[r!.provider]} : {PHASE_LABEL[r!.phase]}
-          {r!.percent !== null && r!.phase === "downloading" ? ` ${r!.percent} %` : "…"}
+          {t("runtime.preparing", { provider: PROVIDER_NAME[r!.provider], phase: t(`runtimePhase.${r!.phase}` as Key) })}
+          {r!.percent !== null && r!.phase === "downloading" ? ` ${t("runtime.percent", { percent: r!.percent })}` : "…"}
         </div>
       ))}
     </div>
@@ -246,10 +232,10 @@ export function AccountsPanel() {
   if (login) {
     return (
       <div>
-        <h3>Connecter « {login.label} »</h3>
+        <h3>{t("accounts.connectTitle", { label: login.label })}</h3>
         <LoginFlow account={login} onDone={() => setLogin(null)} />
         <Button variant="ghost" onClick={() => setLogin(null)}>
-          Retour aux comptes
+          {t("accounts.backToList")}
         </Button>
       </div>
     );
@@ -259,19 +245,16 @@ export function AccountsPanel() {
     <div className="accounts-panel">
       <div className="row wrap">
         <Button variant="primary" onClick={detect} disabled={detecting}>
-          {detecting ? <Spinner /> : null} Rechercher mes comptes IA
+          {detecting ? <Spinner /> : null} {t("accounts.detect")}
         </Button>
-        <Button onClick={() => add("claude")}>+ Compte Claude</Button>
-        <Button onClick={() => add("codex")}>+ Compte ChatGPT</Button>
+        <Button onClick={() => add("claude")}>{t("accounts.addClaude")}</Button>
+        <Button onClick={() => add("codex")}>{t("accounts.addChatgpt")}</Button>
       </div>
-      <p className="muted small">
-        Beseem utilise vos abonnements Claude et ChatGPT. Chaque compte ajouté ici est isolé : ses identifiants restent
-        séparés de ceux des autres comptes.
-      </p>
+      <p className="muted small">{t("accounts.help")}</p>
       <RuntimeBanner />
       <ErrorNote error={error} />
       {list.length === 0 ? (
-        <p className="empty">Aucun compte pour l'instant.</p>
+        <p className="empty">{t("accounts.empty")}</p>
       ) : (
         <ul className="account-list">
           {list.map((a) => (
@@ -304,8 +287,8 @@ export function WorkspaceAccounts({ workspace }: { workspace: Workspace }) {
   };
   return (
     <div className="workspace-accounts">
-      <h3>Comptes utilisés par « {workspace.name} »</h3>
-      {list.length === 0 && <p className="muted small">Ajoutez d'abord un compte ci-dessus.</p>}
+      <h3>{t("workspaceAccounts.title", { name: workspace.name })}</h3>
+      {list.length === 0 && <p className="muted small">{t("workspaceAccounts.addFirst")}</p>}
       <ul className="check-list">
         {list.map((a) => (
           <li key={a.id}>
@@ -328,7 +311,7 @@ export function WorkspaceAccounts({ workspace }: { workspace: Workspace }) {
       </ul>
       {workspace.accountIds.length > 0 && (
         <label className="field">
-          <span>Modèle par défaut</span>
+          <span>{t("workspaceAccounts.defaultModel")}</span>
           <ModelPicker
             workspace={workspace}
             value={workspace.defaultModel}
@@ -343,7 +326,18 @@ export function WorkspaceAccounts({ workspace }: { workspace: Workspace }) {
 
 export function SettingsDialog({ workspace, onClose }: { workspace: Workspace | null; onClose: () => void }) {
   return (
-    <Dialog title="Comptes IA" onClose={onClose} wide>
+    <Dialog title={t("settings.title")} onClose={onClose} wide>
+      <label className="field">
+        <span>{t("common.language")}</span>
+        <select className="input" value={locale} onChange={(e) => setLocale(e.target.value as typeof locale)}>
+          {LOCALES.map((l) => (
+            <option key={l.id} value={l.id}>
+              {l.label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <h3>{t("sidebar.accounts")}</h3>
       <AccountsPanel />
       {workspace && <WorkspaceAccounts workspace={workspace} />}
     </Dialog>

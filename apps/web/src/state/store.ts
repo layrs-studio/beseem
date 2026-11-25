@@ -5,6 +5,7 @@ import type {
   DomainEvent,
   Item,
   LoginState,
+  Message,
   Run,
   RuntimeProgress,
   View,
@@ -226,8 +227,15 @@ export function useStore<T>(selector: (state: State) => T): T {
 
 export const newId = (prefix: string) => `${prefix}_${crypto.randomUUID()}`;
 
-/** Dispatches a command and throws a readable error when rejected. */
+/** A command refused by the server; its message is translated where it is shown. */
+export class RejectedError extends Error {
+  constructor(readonly reason: Message) {
+    super(reason.key);
+  }
+}
+
+/** Dispatches a command and throws a RejectedError when it is refused. */
 export async function run(command: Command): Promise<void> {
   const result = await store.dispatch(command);
-  if (!result.ok) throw new Error(result.message ?? "Action refusée.");
+  if (!result.ok) throw new RejectedError(result.message ?? { key: "rejection.unknown", params: {} });
 }

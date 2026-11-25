@@ -8,4 +8,12 @@ export type ViewVersion = { viewId: string, version: number,
 /**
  * Self-contained HTML document rendered in a sandboxed iframe.
  */
-html: string, summary: string, author: VersionAuthor, runId: string | null, createdAt: string, };
+html: string, 
+/**
+ * What changed, written by the AI in the user's language. Empty for restores.
+ */
+summary: string, 
+/**
+ * Set when this version restores an earlier one.
+ */
+restoredFrom: number | null, author: VersionAuthor, runId: string | null, createdAt: string, };

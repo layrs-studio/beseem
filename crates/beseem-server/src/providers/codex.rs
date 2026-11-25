@@ -7,7 +7,7 @@ use super::process::spawn_group;
 use super::{friendly_error, ProviderAdapter, ProviderEvent, TurnInput};
 use crate::tools::MCP_SERVER_NAME;
 use beseem_core::rpc::ModelOption;
-use beseem_core::{Account, ProviderKind, ToolCallStatus};
+use beseem_core::{Account, Message, ProviderKind, ToolCallStatus};
 use serde_json::Value;
 use std::path::PathBuf;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -41,8 +41,9 @@ fn cached_models(account: &Account) -> Vec<ModelOption> {
         .filter_map(|m| {
             let slug = m.get("slug")?.as_str()?.to_string();
             Some(ModelOption {
-                label: m.get("display_name").and_then(Value::as_str).unwrap_or(&slug).to_string(),
-                hint: m.get("description").and_then(Value::as_str).unwrap_or_default().to_string(),
+                label: Message::raw(m.get("display_name").and_then(Value::as_str).unwrap_or(&slug)),
+                // OpenAI's own description, in English.
+                hint: m.get("description").and_then(Value::as_str).filter(|d| !d.is_empty()).map(Message::raw),
                 id: slug,
             })
         })
@@ -118,11 +119,11 @@ pub fn parse_event(event: &Value) -> Option<ProviderEvent> {
         "turn.completed" => Some(ProviderEvent::Completed),
         "turn.failed" => Some(ProviderEvent::Failed(friendly_error(
             ProviderKind::Codex,
-            event.pointer("/error/message").and_then(Value::as_str).unwrap_or("échec"),
+            event.pointer("/error/message").and_then(Value::as_str).unwrap_or("failed"),
         ))),
         "error" => Some(ProviderEvent::Failed(friendly_error(
             ProviderKind::Codex,
-            event.get("message").and_then(Value::as_str).unwrap_or("échec"),
+            event.get("message").and_then(Value::as_str).unwrap_or("failed"),
         ))),
         _ => None,
     }
@@ -134,7 +135,7 @@ impl ProviderAdapter for CodexAdapter {
     }
 
     fn models(&self, account: &Account) -> Vec<ModelOption> {
-        let mut list = vec![ModelOption { id: String::new(), label: "Par défaut".into(), hint: "le modèle recommandé par OpenAI".into() }];
+        let mut list = vec![ModelOption { id: String::new(), label: Message::new("model.default"), hint: Some(Message::new("model.hint.default")) }];
         list.extend(cached_models(account));
         list
     }
@@ -200,7 +201,7 @@ async fn run(input: &TurnInput, tx: &mpsc::Sender<ProviderEvent>) -> anyhow::Res
     if !finished {
         let tail: Vec<&str> = stderr.lines().filter(|l| !l.trim().is_empty()).collect();
         let tail = tail[tail.len().saturating_sub(5)..].join("\n");
-        let detail = if tail.is_empty() { format!("Codex s'est arrêté ({status}).") } else { tail };
+        let detail = if tail.is_empty() { format!("Codex exited ({status}).") } else { tail };
         let _ = tx.send(ProviderEvent::Failed(friendly_error(ProviderKind::Codex, &detail))).await;
     }
     Ok(())
@@ -224,6 +225,6 @@ mod tests {
         );
         assert_eq!(parse_event(&json!({"type":"item.completed","item":{"id":"e","type":"error","message":"x"}})), None);
         assert_eq!(parse_event(&json!({"type":"turn.completed","usage":{}})), Some(ProviderEvent::Completed));
-        assert!(matches!(parse_event(&json!({"type":"turn.failed","error":{"message":"401 Unauthorized"}})), Some(ProviderEvent::Failed(m)) if m.contains("pas connecté")));
+        assert!(matches!(parse_event(&json!({"type":"turn.failed","error":{"message":"401 Unauthorized"}})), Some(ProviderEvent::Failed(m)) if m.key == "provider.not_logged_in"));
     }
 }

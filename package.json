@@ -12,7 +12,7 @@
     "dev:web": "pnpm --filter @beseem/web dev",
     "build": "pnpm --filter @beseem/web build && cargo build --release -p beseem-server",
     "gen:types": "cargo test -q -p beseem-core export_bindings && node scripts/index-bindings.mjs",
-    "typecheck": "pnpm -r typecheck",
+    "typecheck": "node scripts/check-i18n.mjs && pnpm -r typecheck",
     "test": "cargo test --workspace && pnpm -r --if-present test"
   },
   "devDependencies": {

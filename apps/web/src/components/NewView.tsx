@@ -1,16 +1,12 @@
 import type { ModelSelection, Workspace } from "@beseem/contracts";
 import { useState } from "react";
+import { t, type Key } from "../i18n/index.ts";
 import { navigate } from "../router.ts";
 import { newId, run } from "../state/store.ts";
 import { ModelPicker } from "./ModelPicker.tsx";
 import { Button, ErrorNote, Spinner, errorMessage } from "./ui.tsx";
 
-const EXAMPLES = [
-  "Je veux préparer mes entretiens individuels de la semaine sans relire trois semaines de notes",
-  "Suivre les demandes de congés de mon équipe et voir la couverture par jour",
-  "Un tableau de mes notes de frais du mois, avec le total et ce qu'il manque comme justificatifs",
-  "Une liste des relances fournisseurs à faire, avec la date de la dernière relance",
-];
+const EXAMPLES: Key[] = ["newView.example1", "newView.example2", "newView.example3", "newView.example4"];
 
 export function NewView({ workspace, onOpenSettings }: { workspace: Workspace; onOpenSettings: () => void }) {
   const [need, setNeed] = useState("");
@@ -44,11 +40,8 @@ export function NewView({ workspace, onOpenSettings }: { workspace: Workspace; o
   return (
     <div className="new-view">
       <div className="new-view-card">
-        <h1>De quoi avez-vous besoin ?</h1>
-        <p className="muted">
-          Décrivez votre besoin avec vos mots. L'IA construit une vue sur mesure, que vous pourrez faire évoluer
-          ensuite.
-        </p>
+        <h1>{t("newView.title")}</h1>
+        <p className="muted">{t("newView.intro")}</p>
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -60,7 +53,7 @@ export function NewView({ workspace, onOpenSettings }: { workspace: Workspace; o
             autoFocus
             rows={4}
             value={need}
-            placeholder="Ex. : Je perds du temps à valider les congés sans vision d'ensemble…"
+            placeholder={t("newView.placeholder")}
             onChange={(e) => setNeed(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
@@ -72,22 +65,22 @@ export function NewView({ workspace, onOpenSettings }: { workspace: Workspace; o
           <div className="row between wrap">
             {noAccount ? (
               <Button type="button" onClick={onOpenSettings}>
-                Connecter un compte IA
+                {t("newView.connectAccount")}
               </Button>
             ) : (
               <ModelPicker workspace={workspace} value={model} onChange={setModel} />
             )}
             <Button type="submit" variant="primary" disabled={!need.trim() || busy || noAccount}>
-              {busy ? <Spinner /> : null} Créer la vue
+              {busy ? <Spinner /> : null} {t("newView.create")}
             </Button>
           </div>
         </form>
         <ErrorNote error={error} />
         <div className="examples">
-          <div className="side-title">Exemples</div>
-          {EXAMPLES.map((ex) => (
-            <button key={ex} className="example" onClick={() => setNeed(ex)}>
-              {ex}
+          <div className="side-title">{t("newView.examples")}</div>
+          {EXAMPLES.map((key) => (
+            <button key={key} className="example" onClick={() => setNeed(t(key))}>
+              {t(key)}
             </button>
           ))}
         </div>

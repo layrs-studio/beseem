@@ -54,7 +54,7 @@ export class RpcClient {
     socket.onclose = () => {
       this.statusListeners.forEach((l) => l(false));
       for (const entry of this.pending.values()) {
-        entry.reject(new RpcCallError("disconnected", "Connexion au serveur perdue."));
+        entry.reject(new RpcCallError("disconnected", "Connection to the server lost."));
       }
       this.pending.clear();
       if (this.closed) return;
@@ -81,7 +81,7 @@ export class RpcClient {
   call<M extends RpcMethod>(method: M, params: RpcMethods[M]["params"]): Promise<RpcMethods[M]["result"]> {
     const socket = this.socket;
     if (!socket || socket.readyState !== WebSocket.OPEN) {
-      return Promise.reject(new RpcCallError("disconnected", "Pas de connexion au serveur Beseem."));
+      return Promise.reject(new RpcCallError("disconnected", "No connection to the Beseem server."));
     }
     const id = this.nextId++;
     return new Promise((resolve, reject) => {

@@ -1,5 +1,6 @@
 import { buildCanvasDocument, type CanvasRequest } from "@beseem/contracts";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { t } from "../i18n/index.ts";
 import { newId, run, store } from "../state/store.ts";
 
 const ASK_MIN_INTERVAL_MS = 3000;
@@ -59,9 +60,9 @@ export function Canvas({ viewId, html }: { viewId: string; html: string }) {
             break;
           case "ask": {
             // The AI may only be asked from a real click, never in a loop.
-            if (!navigator.userActivation?.isActive) throw new Error("ask() doit suivre un clic de l'utilisateur.");
-            if (Date.now() - lastAsk.current < ASK_MIN_INTERVAL_MS) throw new Error("Trop de demandes rapprochées.");
-            if (hasActiveRun(viewId)) throw new Error("L'IA travaille déjà sur cette vue.");
+            if (!navigator.userActivation?.isActive) throw new Error("ask() must follow a user click.");
+            if (Date.now() - lastAsk.current < ASK_MIN_INTERVAL_MS) throw new Error("Too many requests in a short time.");
+            if (hasActiveRun(viewId)) throw new Error("The AI is already working on this view.");
             lastAsk.current = Date.now();
             await run({
               type: "view.sendMessage",
@@ -74,7 +75,7 @@ export function Canvas({ viewId, html }: { viewId: string; html: string }) {
             break;
           }
           default:
-            throw new Error(`Méthode inconnue : ${String(data.method)}`);
+            throw new Error(`Unknown method: ${String(data.method)}`);
         }
         reply({ id: data.id, ok: true, result });
       } catch (error) {
@@ -99,7 +100,7 @@ export function Canvas({ viewId, html }: { viewId: string; html: string }) {
       key={generation}
       ref={frame}
       className="canvas"
-      title="Vue"
+      title={t("canvas.title")}
       // allow-forms keeps submit events working; CSP form-action 'none' blocks real submissions.
       sandbox="allow-scripts allow-forms allow-modals"
       srcDoc={doc}

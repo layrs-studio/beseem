@@ -7,7 +7,8 @@ use rusqlite::Connection;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
-const MIGRATIONS: &[(u32, &str, &str)] = &[(
+const MIGRATIONS: &[(u32, &str, &str)] = &[
+    (
     1,
     "initial",
     r#"
@@ -75,7 +76,9 @@ const MIGRATIONS: &[(u32, &str, &str)] = &[(
     CREATE INDEX outbox_ready ON outbox(status, available_at);
     CREATE TABLE counters (name TEXT PRIMARY KEY, value INTEGER NOT NULL);
     "#,
-)];
+    ),
+    (2, "version_restored_from", "ALTER TABLE view_versions ADD COLUMN restored_from INTEGER;"),
+];
 
 /// One connection behind a mutex: every state change is a short synchronous
 /// transaction, which also serializes "read state, then write" sequences.

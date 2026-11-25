@@ -10,6 +10,7 @@ export type { Item } from "./Item";
 export type { ItemKind } from "./ItemKind";
 export type { LoginState } from "./LoginState";
 export type { LoginStatus } from "./LoginStatus";
+export type { Message } from "./Message";
 export type { ModelOption } from "./ModelOption";
 export type { ModelSelection } from "./ModelSelection";
 export type { PromptDock } from "./PromptDock";

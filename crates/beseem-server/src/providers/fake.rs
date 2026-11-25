@@ -4,7 +4,7 @@
 
 use super::{ProviderAdapter, ProviderEvent, TurnInput};
 use beseem_core::rpc::ModelOption;
-use beseem_core::{Account, ProviderKind, ToolCallStatus};
+use beseem_core::{Account, Message, ProviderKind, ToolCallStatus};
 use serde_json::json;
 use tokio::sync::mpsc;
 
@@ -16,7 +16,7 @@ impl ProviderAdapter for FakeAdapter {
     }
 
     fn models(&self, _account: &Account) -> Vec<ModelOption> {
-        vec![ModelOption { id: String::new(), label: "Démo".into(), hint: "réponses simulées".into() }]
+        vec![ModelOption { id: String::new(), label: Message::new("model.demo"), hint: Some(Message::new("model.hint.demo")) }]
     }
 
     fn run_turn(&self, input: TurnInput) -> mpsc::Receiver<ProviderEvent> {
@@ -24,13 +24,13 @@ impl ProviderAdapter for FakeAdapter {
         tokio::spawn(async move {
             let session = input.resume_session_id.clone().unwrap_or_else(|| format!("fake-{}", uuid::Uuid::new_v4()));
             let _ = tx.send(ProviderEvent::Session(session)).await;
-            let _ = tx.send(ProviderEvent::Text { key: "t1".into(), text: "Je m'en occupe".into(), done: false }).await;
+            let _ = tx.send(ProviderEvent::Text { key: "t1".into(), text: "On it".into(), done: false }).await;
             if input.prompt.contains("[slow]") {
                 input.cancel.cancelled().await;
                 return;
             }
             if input.prompt.contains("[fail]") {
-                let _ = tx.send(ProviderEvent::Failed("Échec simulé.".into())).await;
+                let _ = tx.send(ProviderEvent::Failed(Message::raw("Simulated failure."))).await;
                 return;
             }
             let tool = |key: &str, name: &str, status| ProviderEvent::Tool { key: key.into(), name: name.into(), status };
@@ -41,15 +41,15 @@ impl ProviderAdapter for FakeAdapter {
             let _ = tx.send(tool("c2", "view_write", ToolCallStatus::Running)).await;
             let escaped = input.prompt.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
             let html = format!(
-                "<!doctype html><html><head><meta charset=\"utf-8\"><title>Démo</title></head><body style=\"font-family:system-ui;padding:24px\">\
-                 <h1>Vue de démonstration</h1><p id=\"need\">{escaped}</p><p id=\"saved\"></p>\
-                 <script>beseem.store.get(\"last_message\").then(v => document.getElementById(\"saved\").textContent = \"Enregistré : \" + v);</script>\
+                "<!doctype html><html><head><meta charset=\"utf-8\"><title>Demo</title></head><body style=\"font-family:system-ui;padding:24px\">\
+                 <h1>Demo view</h1><p id=\"need\">{escaped}</p><p id=\"saved\"></p>\
+                 <script>beseem.store.get(\"last_message\").then(v => document.getElementById(\"saved\").textContent = \"Saved: \" + v);</script>\
                  </body></html>"
             );
-            let written = input.toolkit.call("view_write", json!({ "html": html, "summary": "Première version de la vue" })).await;
+            let written = input.toolkit.call("view_write", json!({ "html": html, "summary": "First version of the view" })).await;
             let status = if written.is_error { ToolCallStatus::Failed } else { ToolCallStatus::Completed };
             let _ = tx.send(tool("c2", "view_write", status)).await;
-            let _ = tx.send(ProviderEvent::Text { key: "t1".into(), text: "Je m'en occupe. La vue est prête.".into(), done: true }).await;
+            let _ = tx.send(ProviderEvent::Text { key: "t1".into(), text: "On it. The view is ready.".into(), done: true }).await;
             let _ = tx.send(ProviderEvent::Completed).await;
         });
         rx

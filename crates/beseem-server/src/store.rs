@@ -82,7 +82,7 @@ impl<'c> Store<'c> {
     pub fn versions(&self, view_id: &str) -> Vec<ViewVersionInfo> {
         let result = (|| -> rusqlite::Result<Vec<ViewVersionInfo>> {
             let mut stmt = self.conn.prepare_cached(
-                "SELECT version, summary, author, run_id, created_at FROM view_versions WHERE view_id = ?1 ORDER BY version",
+                "SELECT version, summary, author, run_id, created_at, restored_from FROM view_versions WHERE view_id = ?1 ORDER BY version",
             )?;
             let rows = stmt.query_map([view_id], |r| {
                 Ok(ViewVersionInfo {
@@ -92,6 +92,7 @@ impl<'c> Store<'c> {
                     author: VersionAuthor::parse(&r.get::<_, String>(2)?),
                     run_id: r.get(3)?,
                     created_at: r.get(4)?,
+                    restored_from: r.get(5)?,
                 })
             })?;
             rows.collect()
@@ -201,8 +202,8 @@ impl<'c> Store<'c> {
         match write {
             Write::InsertVersion(v) => {
                 self.conn.execute(
-                    "INSERT INTO view_versions (view_id, version, html, summary, author, run_id, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                    params![v.view_id, v.version, v.html, v.summary, v.author.as_str(), v.run_id, v.created_at],
+                    "INSERT INTO view_versions (view_id, version, html, summary, author, run_id, created_at, restored_from)                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![v.view_id, v.version, v.html, v.summary, v.author.as_str(), v.run_id, v.created_at, v.restored_from],
                 )?;
             }
             Write::SetStoreValue { view_id, key, value, at } => {
@@ -252,7 +253,7 @@ impl ReadModel for Store<'_> {
     fn version(&self, view_id: &str, version: u32) -> Option<ViewVersion> {
         self.conn
             .query_row(
-                "SELECT html, summary, author, run_id, created_at FROM view_versions WHERE view_id = ?1 AND version = ?2",
+                "SELECT html, summary, author, run_id, created_at, restored_from FROM view_versions WHERE view_id = ?1 AND version = ?2",
                 params![view_id, version],
                 |r| {
                     Ok(ViewVersion {
@@ -263,6 +264,7 @@ impl ReadModel for Store<'_> {
                         author: VersionAuthor::parse(&r.get::<_, String>(2)?),
                         run_id: r.get(3)?,
                         created_at: r.get(4)?,
+                        restored_from: r.get(5)?,
                     })
                 },
             )

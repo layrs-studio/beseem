@@ -1,4 +1,7 @@
 import { useEffect, useRef, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { isKey, t, tm } from "../i18n/index.ts";
+import { RpcCallError } from "../state/rpc.ts";
+import { RejectedError } from "../state/store.ts";
 
 export function Button({
   variant = "secondary",
@@ -10,7 +13,7 @@ export function Button({
 
 export function Spinner({ label }: { label?: string }) {
   return (
-    <span className="spinner" role="status" aria-label={label ?? "Chargement"}>
+    <span className="spinner" role="status" aria-label={label ?? t("common.loading")}>
       <span />
     </span>
   );
@@ -46,7 +49,7 @@ export function Dialog({
     >
       <div className="dialog-head">
         <h2>{title}</h2>
-        <button className="icon-btn" onClick={onClose} aria-label="Fermer">
+        <button className="icon-btn" onClick={onClose} aria-label={t("common.close")}>
           ×
         </button>
       </div>
@@ -60,4 +63,12 @@ export function ErrorNote({ error }: { error: string | null }) {
   return <p className="error-note">{error}</p>;
 }
 
-export const errorMessage = (e: unknown) => (e instanceof Error ? e.message : String(e));
+/** Text for the user from any error: refused commands and socket errors are translated. */
+export function errorMessage(e: unknown): string {
+  if (e instanceof RejectedError) return tm(e.reason);
+  if (e instanceof RpcCallError) {
+    const key = `rpc.${e.code}`;
+    return isKey(key) ? t(key) : e.message;
+  }
+  return e instanceof Error ? e.message : String(e);
+}

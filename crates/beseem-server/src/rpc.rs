@@ -300,14 +300,14 @@ fn str_param<'a>(params: &'a Value, key: &str) -> Result<&'a str> {
         .get(key)
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty() && s.len() <= 200)
-        .ok_or_else(|| rpc_error("invalid_params", &format!("`{key}` manquant ou invalide")))
+        .ok_or_else(|| rpc_error("invalid_params", &format!("`{key}` is missing or invalid")))
 }
 
 /// Ids end up in file paths: letters, digits, `-` and `_` only.
 fn id_param<'a>(params: &'a Value, key: &str) -> Result<&'a str> {
     let value = str_param(params, key)?;
     if !beseem_core::commands::is_valid_id(value) {
-        bail!(rpc_error("invalid_params", &format!("`{key}` invalide")));
+        bail!(rpc_error("invalid_params", &format!("`{key}` is invalid")));
     }
     Ok(value)
 }
@@ -339,17 +339,17 @@ async fn handle(app: &Arc<App>, conn: &Conn, method: &str, params: Value) -> Res
                     view,
                 })
             });
-            serde_json::to_value(snapshot.ok_or_else(|| rpc_error("not_found", "Vue introuvable."))?)?
+            serde_json::to_value(snapshot.ok_or_else(|| rpc_error("not_found", "View not found."))?)?
         }
         "view.version" => {
             let view_id = id_param(&params, "viewId")?;
-            let number = params.get("version").and_then(Value::as_u64).ok_or_else(|| rpc_error("invalid_params", "`version` manquant"))?;
+            let number = params.get("version").and_then(Value::as_u64).ok_or_else(|| rpc_error("invalid_params", "`version` is missing"))?;
             let version = app.orch.read(|s| s.version(view_id, number as u32));
-            serde_json::to_value(version.ok_or_else(|| rpc_error("not_found", "Version introuvable."))?)?
+            serde_json::to_value(version.ok_or_else(|| rpc_error("not_found", "Version not found."))?)?
         }
         "dispatch" => serde_json::to_value(app.orch.dispatch(params.get("command").cloned().unwrap_or(Value::Null)))?,
         "events.subscribe" => {
-            let after = params.get("afterSequence").and_then(Value::as_u64).ok_or_else(|| rpc_error("invalid_params", "`afterSequence` manquant"))?;
+            let after = params.get("afterSequence").and_then(Value::as_u64).ok_or_else(|| rpc_error("invalid_params", "`afterSequence` is missing"))?;
             let first = app.orch.first_sequence();
             if first > 0 && after + 1 < first {
                 bail!(rpc_error("resync_required", "Events were pruned; take a new snapshot."));
@@ -361,7 +361,7 @@ async fn handle(app: &Arc<App>, conn: &Conn, method: &str, params: Value) -> Res
         "accounts.detect" => serde_json::to_value(app.accounts.detect().await?)?,
         "accounts.add" => {
             let provider: ProviderKind = serde_json::from_value(params.get("provider").cloned().unwrap_or(Value::Null))
-                .map_err(|_| rpc_error("invalid_params", "`provider` invalide"))?;
+                .map_err(|_| rpc_error("invalid_params", "`provider` is invalid"))?;
             let label = params.get("label").and_then(Value::as_str).unwrap_or_default();
             serde_json::to_value(app.accounts.add(id_param(&params, "accountId")?, provider, label).await?)?
         }
@@ -383,12 +383,12 @@ async fn handle(app: &Arc<App>, conn: &Conn, method: &str, params: Value) -> Res
             let key = str_param(&params, "key")?.to_string();
             let value = params.get("value").cloned().unwrap_or(Value::Null);
             if value.to_string().len() > 1_000_000 {
-                bail!(rpc_error("too_large", "Valeur trop grande."));
+                bail!(rpc_error("too_large", "Value too large."));
             }
             let at = now_iso();
             app.orch.commit(|store| {
                 if store.view(&view_id).is_none() {
-                    return Err(anyhow!(rpc_error("not_found", "Vue introuvable.")));
+                    return Err(anyhow!(rpc_error("not_found", "View not found.")));
                 }
                 let write = if value.is_null() {
                     Write::DeleteStoreValue { view_id: view_id.clone(), key: key.clone() }
@@ -406,11 +406,11 @@ async fn handle(app: &Arc<App>, conn: &Conn, method: &str, params: Value) -> Res
         "system.openExternal" => {
             // Sign-in pages and help links only: https, no credentials in the URL.
             let raw = params.get("url").and_then(Value::as_str).unwrap_or_default();
-            let url = reqwest::Url::parse(raw).map_err(|_| rpc_error("invalid_params", "URL invalide"))?;
+            let url = reqwest::Url::parse(raw).map_err(|_| rpc_error("invalid_params", "Invalid URL."))?;
             if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
-                bail!(rpc_error("invalid_params", "Seuls les liens https peuvent être ouverts."));
+                bail!(rpc_error("invalid_params", "Only https links can be opened."));
             }
-            opener::open_browser(url.as_str()).map_err(|e| anyhow!("Impossible d'ouvrir le navigateur : {e}"))?;
+            opener::open_browser(url.as_str()).map_err(|e| anyhow!("Could not open the browser: {e}"))?;
             json!({ "opened": true })
         }
         other => bail!(rpc_error("unknown_method", &format!("Unknown method {other}"))),
