@@ -1,0 +1,42 @@
+[package]
+name = "beseem-server"
+description = "Beseem's local server: orchestrator, AI providers, MCP gateway and the web app socket."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "beseem-server"
+path = "src/main.rs"
+
+[dependencies]
+beseem-core.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tokio-util = "0.7"
+axum = { version = "0.8", features = ["ws"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json"] }
+futures = "0.3"
+sha2 = "0.10"
+base64 = "0.22"
+flate2 = "1"
+tar = "0.4"
+rand = "0.8"
+regex = "1"
+mime_guess = "2"
+
+[dev-dependencies]
+tempfile = "3"
+tokio-tungstenite = "0.26"
+futures = "0.3"

@@ -1,0 +1,348 @@
+//! HTTP + WebSocket server: the web app, Beseem's MCP endpoint and a JSON-RPC socket.
+//! Bound to localhost; sockets from other origins are refused.
+
+use crate::app::App;
+use crate::util::now_iso;
+use anyhow::{anyhow, bail, Result};
+use axum::body::Bytes;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Request, State};
+use axum::http::{header, HeaderMap, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::Router;
+use beseem_core::decide::{ReadModel, Write};
+use beseem_core::rpc::{ServerPush, ShellSnapshot, ViewSnapshot};
+use beseem_core::{DomainEvent, EventEnvelope, ProviderKind, StoreEntry};
+use futures::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tokio::sync::{broadcast, mpsc, Mutex};
+use tokio_util::sync::CancellationToken;
+
+#[derive(Clone)]
+pub struct ServeOptions {
+    pub host: String,
+    pub port: u16,
+    /// Built web app to serve.
+    pub web_dir: Option<PathBuf>,
+    /// Extra origins allowed to open the socket (the Vite dev server, the desktop shell).
+    pub allowed_origins: Vec<String>,
+}
+
+pub struct RunningServer {
+    pub url: String,
+    pub shutdown: CancellationToken,
+    pub handle: tokio::task::JoinHandle<()>,
+}
+
+#[derive(Clone)]
+struct Ctx {
+    app: Arc<App>,
+    web_dir: Option<PathBuf>,
+    origins: Arc<Vec<String>>,
+}
+
+pub async fn serve(app: Arc<App>, options: ServeOptions) -> Result<RunningServer> {
+    let listener = tokio::net::TcpListener::bind((options.host.as_str(), options.port)).await?;
+    let addr: SocketAddr = listener.local_addr()?;
+    let url = format!("http://{}:{}", options.host, addr.port());
+    app.set_base_url(url.clone());
+    let mut origins = vec![url.clone(), format!("http://localhost:{}", addr.port()), format!("http://127.0.0.1:{}", addr.port())];
+    origins.extend(options.allowed_origins);
+    let ctx = Ctx { app, web_dir: options.web_dir, origins: Arc::new(origins) };
+    let router = Router::new()
+        .route("/ws", get(ws_upgrade))
+        .route("/mcp", post(mcp).get(|| async { StatusCode::METHOD_NOT_ALLOWED }))
+        .route("/health", get(|| async { axum::Json(json!({ "ok": true })) }))
+        .fallback(static_files)
+        .with_state(ctx);
+    let shutdown = CancellationToken::new();
+    let signal = shutdown.clone();
+    let handle = tokio::spawn(async move {
+        let result = axum::serve(listener, router).with_graceful_shutdown(async move { signal.cancelled().await }).await;
+        if let Err(error) = result {
+            tracing::error!(%error, "server stopped");
+        }
+    });
+    Ok(RunningServer { url, shutdown, handle })
+}
+
+async fn mcp(State(ctx): State<Ctx>, headers: HeaderMap, body: Bytes) -> Response {
+    let Ok(value) = serde_json::from_slice::<Value>(&body) else {
+        return (StatusCode::BAD_REQUEST, "invalid JSON").into_response();
+    };
+    ctx.app.gateway.handle(headers, value).await
+}
+
+async fn static_files(State(ctx): State<Ctx>, uri: Uri) -> Response {
+    let Some(root) = ctx.web_dir.filter(|d| d.is_dir()) else {
+        return ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], "Beseem server is running. Start the web app with `pnpm dev`.")
+            .into_response();
+    };
+    let requested = uri.path().trim_start_matches('/');
+    // Only plain path segments: no "..", no absolute or drive paths.
+    let safe = requested.split('/').all(|s| !s.is_empty() && s != ".." && s != "." && !s.contains(['\\', ':']));
+    let mut file = if safe && !requested.is_empty() { root.join(requested) } else { root.join("index.html") };
+    if !file.is_file() {
+        file = root.join("index.html"); // SPA fallback
+    }
+    match tokio::fs::read(&file).await {
+        Ok(bytes) => {
+            let mime = mime_guess::from_path(&file).first_or_octet_stream();
+            ([(header::CONTENT_TYPE, mime.as_ref().to_string()), (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string())], bytes).into_response()
+        }
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn ws_upgrade(State(ctx): State<Ctx>, ws: WebSocketUpgrade, request: Request) -> Response {
+    // Non-browser clients send no Origin; browsers must come from an allowed origin.
+    if let Some(origin) = request.headers().get(header::ORIGIN).and_then(|o| o.to_str().ok()) {
+        if !ctx.origins.iter().any(|o| o == origin) {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+    }
+    ws.max_message_size(8 * 1024 * 1024).on_upgrade(move |socket| connection(ctx, socket))
+}
+
+/// Per-connection state: the last sequence sent, guarded so that replays and live
+/// events are never sent out of order or twice.
+struct Conn {
+    out: mpsc::UnboundedSender<Message>,
+    cursor: Mutex<Option<u64>>,
+}
+
+impl Conn {
+    fn send_value(&self, value: Value) {
+        let _ = self.out.send(Message::Text(value.to_string().into()));
+    }
+
+    fn push(&self, push: &ServerPush) {
+        let mut value = serde_json::to_value(push).expect("pushes serialize");
+        value["type"] = json!("push");
+        self.send_value(value);
+    }
+
+    /// Sends live events after the cursor; on lag, catches up from the database.
+    async fn forward(&self, app: &App, envelope: Option<EventEnvelope>) {
+        let mut cursor = self.cursor.lock().await;
+        let Some(current) = *cursor else { return };
+        match envelope {
+            Some(envelope) if envelope.sequence > current => {
+                if envelope.sequence == current + 1 {
+                    *cursor = Some(envelope.sequence);
+                    self.push(&ServerPush::Event { envelope });
+                    return;
+                }
+                drop(cursor);
+                self.catch_up(app).await;
+            }
+            Some(_) => {}
+            None => {
+                drop(cursor);
+                self.catch_up(app).await;
+            }
+        }
+    }
+
+    async fn catch_up(&self, app: &App) {
+        let mut cursor = self.cursor.lock().await;
+        let Some(mut current) = *cursor else { return };
+        loop {
+            let batch = match app.orch.events_after(current, 1000) {
+                Ok(batch) => batch,
+                Err(error) => {
+                    tracing::error!(%error, "replay failed");
+                    return;
+                }
+            };
+            if batch.is_empty() {
+                break;
+            }
+            for envelope in batch {
+                current = envelope.sequence;
+                self.push(&ServerPush::Event { envelope });
+            }
+        }
+        *cursor = Some(current);
+    }
+}
+
+async fn connection(ctx: Ctx, socket: WebSocket) {
+    let (mut sink, mut stream) = socket.split();
+    let (out, mut outgoing) = mpsc::unbounded_channel::<Message>();
+    let conn = Arc::new(Conn { out, cursor: Mutex::new(None) });
+    let writer = tokio::spawn(async move {
+        while let Some(message) = outgoing.recv().await {
+            if sink.send(message).await.is_err() {
+                break;
+            }
+        }
+    });
+
+    let app = ctx.app.clone();
+    let mut events = app.orch.subscribe();
+    let mut logins = app.accounts.subscribe_logins();
+    let mut runtimes = app.runtimes.subscribe();
+    let pushes = {
+        let (conn, app) = (conn.clone(), app.clone());
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    event = events.recv() => match event {
+                        Ok(envelope) => conn.forward(&app, Some(envelope)).await,
+                        Err(broadcast::error::RecvError::Lagged(_)) => conn.forward(&app, None).await,
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    },
+                    Ok(state) = logins.recv() => conn.push(&ServerPush::Login { state }),
+                    Ok(progress) = runtimes.recv() => conn.push(&ServerPush::Runtime { progress }),
+                }
+            }
+        })
+    };
+
+    while let Some(Ok(message)) = stream.next().await {
+        let Message::Text(text) = message else { continue };
+        let Ok(request) = serde_json::from_str::<Value>(&text) else { continue };
+        let Some(id) = request.get("id").and_then(Value::as_i64) else { continue };
+        let method = request.get("method").and_then(Value::as_str).unwrap_or_default().to_string();
+        let params = request.get("params").cloned().unwrap_or(Value::Null);
+        let (conn, app) = (conn.clone(), app.clone());
+        // Requests run concurrently; responses carry their id.
+        tokio::spawn(async move {
+            let reply = match handle(&app, &conn, &method, params).await {
+                Ok(result) => json!({ "type": "response", "id": id, "ok": true, "result": result }),
+                Err(error) => {
+                    let (code, message) = match error.downcast_ref::<RpcError>() {
+                        Some(e) => (e.code.clone(), e.message.clone()),
+                        None => {
+                            tracing::error!(method, error = %format!("{error:#}"), "rpc failed");
+                            ("internal".into(), format!("{error:#}"))
+                        }
+                    };
+                    json!({ "type": "response", "id": id, "ok": false, "error": { "code": code, "message": message } })
+                }
+            };
+            conn.send_value(reply);
+        });
+    }
+    pushes.abort();
+    writer.abort();
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{code}: {message}")]
+struct RpcError {
+    code: String,
+    message: String,
+}
+
+fn rpc_error(code: &str, message: &str) -> anyhow::Error {
+    RpcError { code: code.into(), message: message.into() }.into()
+}
+
+fn str_param<'a>(params: &'a Value, key: &str) -> Result<&'a str> {
+    params
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty() && s.len() <= 200)
+        .ok_or_else(|| rpc_error("invalid_params", &format!("`{key}` manquant ou invalide")))
+}
+
+async fn handle(app: &Arc<App>, conn: &Conn, method: &str, params: Value) -> Result<Value> {
+    Ok(match method {
+        "shell.snapshot" => {
+            let sequence = app.orch.last_sequence();
+            let snapshot = app.orch.read(|s| ShellSnapshot {
+                sequence,
+                workspaces: s.workspaces(),
+                views: s.views(),
+                accounts: s.accounts(),
+                active_runs: s.active_runs(),
+            });
+            serde_json::to_value(snapshot)?
+        }
+        "view.snapshot" => {
+            let view_id = str_param(&params, "viewId")?;
+            let sequence = app.orch.last_sequence();
+            let snapshot = app.orch.read(|s| {
+                let view = s.view(view_id)?;
+                Some(ViewSnapshot {
+                    sequence,
+                    versions: s.versions(view_id),
+                    current_html: if view.current_version > 0 { s.version(view_id, view.current_version).map(|v| v.html) } else { None },
+                    items: s.items(view_id, 500),
+                    runs: s.runs_for_view(view_id, 50),
+                    view,
+                })
+            });
+            serde_json::to_value(snapshot.ok_or_else(|| rpc_error("not_found", "Vue introuvable."))?)?
+        }
+        "view.version" => {
+            let view_id = str_param(&params, "viewId")?;
+            let number = params.get("version").and_then(Value::as_u64).ok_or_else(|| rpc_error("invalid_params", "`version` manquant"))?;
+            let version = app.orch.read(|s| s.version(view_id, number as u32));
+            serde_json::to_value(version.ok_or_else(|| rpc_error("not_found", "Version introuvable."))?)?
+        }
+        "dispatch" => serde_json::to_value(app.orch.dispatch(params.get("command").cloned().unwrap_or(Value::Null)))?,
+        "events.subscribe" => {
+            let after = params.get("afterSequence").and_then(Value::as_u64).ok_or_else(|| rpc_error("invalid_params", "`afterSequence` manquant"))?;
+            let first = app.orch.first_sequence();
+            if first > 0 && after + 1 < first {
+                bail!(rpc_error("resync_required", "Events were pruned; take a new snapshot."));
+            }
+            *conn.cursor.lock().await = Some(after);
+            conn.catch_up(app).await;
+            json!({ "sequence": conn.cursor.lock().await.unwrap_or(after) })
+        }
+        "accounts.detect" => serde_json::to_value(app.accounts.detect().await?)?,
+        "accounts.add" => {
+            let provider: ProviderKind = serde_json::from_value(params.get("provider").cloned().unwrap_or(Value::Null))
+                .map_err(|_| rpc_error("invalid_params", "`provider` invalide"))?;
+            let label = params.get("label").and_then(Value::as_str).unwrap_or_default();
+            serde_json::to_value(app.accounts.add(str_param(&params, "accountId")?, provider, label).await?)?
+        }
+        "accounts.refresh" => serde_json::to_value(app.accounts.refresh(str_param(&params, "accountId")?).await?)?,
+        "accounts.remove" => json!({ "removed": app.accounts.remove(str_param(&params, "accountId")?)? }),
+        "accounts.models" => serde_json::to_value(app.accounts.models(str_param(&params, "accountId")?)?)?,
+        "accounts.login.start" => serde_json::to_value(app.accounts.start_login(str_param(&params, "accountId")?).await?)?,
+        "accounts.login.input" => {
+            let text = params.get("text").and_then(Value::as_str).filter(|t| t.len() <= 2000).unwrap_or_default();
+            serde_json::to_value(app.accounts.login_input(str_param(&params, "loginId")?, text).await?)?
+        }
+        "accounts.login.cancel" => serde_json::to_value(app.accounts.cancel_login(str_param(&params, "loginId")?)?)?,
+        "store.list" => {
+            let view_id = str_param(&params, "viewId")?;
+            serde_json::to_value(app.orch.read(|s| s.store_entries(view_id)))?
+        }
+        "store.set" => {
+            let view_id = str_param(&params, "viewId")?.to_string();
+            let key = str_param(&params, "key")?.to_string();
+            let value = params.get("value").cloned().unwrap_or(Value::Null);
+            if value.to_string().len() > 1_000_000 {
+                bail!(rpc_error("too_large", "Valeur trop grande."));
+            }
+            let at = now_iso();
+            app.orch.commit(|store| {
+                if store.view(&view_id).is_none() {
+                    return Err(anyhow!(rpc_error("not_found", "Vue introuvable.")));
+                }
+                let write = if value.is_null() {
+                    Write::DeleteStoreValue { view_id: view_id.clone(), key: key.clone() }
+                } else {
+                    Write::SetStoreValue { view_id: view_id.clone(), key: key.clone(), value: value.clone(), at: at.clone() }
+                };
+                Ok(Some(crate::orchestrator::Commit {
+                    writes: vec![write],
+                    events: vec![DomainEvent::ViewStoreChanged { view_id: view_id.clone(), key: key.clone() }],
+                    ..Default::default()
+                }))
+            })?;
+            serde_json::to_value(StoreEntry { key, value, updated_at: at })?
+        }
+        other => bail!(rpc_error("unknown_method", &format!("Unknown method {other}"))),
+    })
+}

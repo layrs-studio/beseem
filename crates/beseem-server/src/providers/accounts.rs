@@ -1,0 +1,404 @@
+//! AI accounts: finding the CLIs, isolated homes, status checks and sign-in driven
+//! in the background (the user never sees a terminal).
+
+use super::env::provider_env;
+use super::executables::{find_system, ExecutableSource, ResolvedExecutable};
+use super::process::{command, run_capture};
+use super::runtimes::RuntimeManager;
+use super::Adapters;
+use crate::orchestrator::{Commit, Orchestrator};
+use crate::util::now_iso;
+use anyhow::{anyhow, Result};
+use beseem_core::decide::ReadModel;
+use beseem_core::rpc::{LoginState, LoginStatus, ModelOption};
+use beseem_core::*;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::ChildStdin;
+use tokio::sync::broadcast;
+use tokio_util::sync::CancellationToken;
+
+struct LoginHandle {
+    state: Mutex<LoginState>,
+    stdin: tokio::sync::Mutex<Option<ChildStdin>>,
+    cancel: CancellationToken,
+}
+
+pub struct AccountService {
+    orch: Arc<Orchestrator>,
+    data_dir: PathBuf,
+    adapters: Adapters,
+    runtimes: Arc<RuntimeManager>,
+    fake: bool,
+    executables: tokio::sync::Mutex<HashMap<ProviderKind, ResolvedExecutable>>,
+    logins: Mutex<HashMap<String, Arc<LoginHandle>>>,
+    login_events: broadcast::Sender<LoginState>,
+}
+
+impl AccountService {
+    pub fn new(orch: Arc<Orchestrator>, data_dir: PathBuf, adapters: Adapters, runtimes: Arc<RuntimeManager>, fake: bool) -> Self {
+        Self {
+            orch,
+            data_dir,
+            adapters,
+            runtimes,
+            fake,
+            executables: Default::default(),
+            logins: Default::default(),
+            login_events: broadcast::channel(64).0,
+        }
+    }
+
+    pub fn subscribe_logins(&self) -> broadcast::Receiver<LoginState> {
+        self.login_events.subscribe()
+    }
+
+    /// The CLI to run: the one on the PC if recent enough, else the one Beseem
+    /// downloaded, else download it now.
+    pub async fn executable(&self, provider: ProviderKind) -> Result<ResolvedExecutable> {
+        if self.fake {
+            return Ok(ResolvedExecutable { path: "fake".into(), version: "demo".into(), source: ExecutableSource::Managed, path_dirs: vec![] });
+        }
+        let mut cache = self.executables.lock().await;
+        if let Some(exe) = cache.get(&provider) {
+            if exe.path.exists() {
+                return Ok(exe.clone());
+            }
+        }
+        let resolved = match find_system(provider, &self.runtimes.spec(provider).min_cli_version).await {
+            Some(system) => system,
+            None => match self.runtimes.active(provider) {
+                Some(active) => active.executable(),
+                None => self.runtimes.ensure(provider).await?.executable(),
+            },
+        };
+        cache.insert(provider, resolved.clone());
+        Ok(resolved)
+    }
+
+    /// Forget resolved CLIs (after an update).
+    pub async fn invalidate_executables(&self) {
+        self.executables.lock().await.clear();
+    }
+
+    pub fn env(&self, account: &Account) -> HashMap<String, String> {
+        provider_env(account, std::env::vars())
+    }
+
+    pub fn list(&self) -> Vec<Account> {
+        self.orch.read(|s| s.accounts())
+    }
+
+    pub fn get(&self, id: &str) -> Result<Account> {
+        self.orch.read(|s| s.account(id)).ok_or_else(|| anyhow!("Compte introuvable."))
+    }
+
+    pub fn models(&self, id: &str) -> Result<Vec<ModelOption>> {
+        let account = self.get(id)?;
+        Ok(self.adapters[&account.provider].models(&account))
+    }
+
+    fn save(&self, account: Account) -> Result<Account> {
+        let saved = account.clone();
+        self.orch.commit(|_| Ok(Some(Commit::events(vec![DomainEvent::AccountUpserted { account }]))))?;
+        Ok(saved)
+    }
+
+    /// One-button setup: adopts the logins already on this PC as "system" accounts.
+    pub async fn detect(&self) -> Result<Vec<Account>> {
+        for provider in ProviderKind::ALL {
+            let existing = self.list().into_iter().find(|a| a.provider == provider && a.kind == AccountKind::System);
+            if let Some(existing) = existing {
+                self.refresh(&existing.id).await?;
+                continue;
+            }
+            let now = now_iso();
+            let candidate = Account {
+                id: format!("system-{}", provider.as_str()),
+                provider,
+                kind: AccountKind::System,
+                label: format!("{} (ce PC)", provider.display_name()),
+                home_path: None,
+                status: AccountStatus::Checking,
+                status_detail: None,
+                email: None,
+                plan: None,
+                cli_version: None,
+                created_at: now.clone(),
+                updated_at: now,
+            };
+            let checked = self.check(candidate).await;
+            // Only a PC login that works is adopted; otherwise the user adds an account.
+            if checked.status == AccountStatus::Ready {
+                self.save(checked)?;
+            }
+        }
+        Ok(self.list())
+    }
+
+    /// Adds an isolated account with its own home in the data folder.
+    pub async fn add(&self, id: &str, provider: ProviderKind, label: &str) -> Result<Account> {
+        if self.orch.read(|s| s.account(id)).is_some() {
+            return self.refresh(id).await;
+        }
+        let home = self.data_dir.join("profiles").join(provider.as_str()).join(id);
+        std::fs::create_dir_all(&home)?;
+        let now = now_iso();
+        let label = label.trim();
+        let account = Account {
+            id: id.into(),
+            provider,
+            kind: AccountKind::Managed,
+            label: if label.is_empty() { provider.display_name().into() } else { label.into() },
+            home_path: Some(home.to_string_lossy().into_owned()),
+            status: AccountStatus::Checking,
+            status_detail: None,
+            email: None,
+            plan: None,
+            cli_version: None,
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        self.save(account.clone())?;
+        let checked = self.check(account).await;
+        self.save(checked)
+    }
+
+    pub async fn refresh(&self, id: &str) -> Result<Account> {
+        let account = self.get(id)?;
+        let checked = self.check(account).await;
+        self.save(checked)
+    }
+
+    /// Removes the account and its attribution from every workspace.
+    pub fn remove(&self, id: &str) -> Result<bool> {
+        self.orch.write(|store| {
+            if store.account(id).is_none() {
+                return Ok((None, false));
+            }
+            let now = now_iso();
+            let mut events = vec![DomainEvent::AccountRemoved { account_id: id.into() }];
+            for mut ws in store.workspaces().into_iter().filter(|w| w.account_ids.iter().any(|a| a == id)) {
+                ws.account_ids.retain(|a| a != id);
+                if ws.default_model.as_ref().is_some_and(|m| m.account_id == id) {
+                    ws.default_model = ws.account_ids.first().map(|a| ModelSelection { account_id: a.clone(), model: String::new() });
+                }
+                ws.updated_at = now.clone();
+                events.push(DomainEvent::WorkspaceUpserted { workspace: ws });
+            }
+            Ok((Some(Commit::events(events)), true))
+        })
+    }
+
+    /// Reads the account's login state from its CLI, without starting any login.
+    async fn check(&self, account: Account) -> Account {
+        let now = now_iso();
+        if self.fake {
+            return Account { status: AccountStatus::Ready, status_detail: Some("Mode démo".into()), cli_version: Some("demo".into()), updated_at: now, ..account };
+        }
+        let exe = match self.executable(account.provider).await {
+            Ok(exe) => exe,
+            Err(error) => {
+                return Account {
+                    status: AccountStatus::MissingCli,
+                    status_detail: Some(format!("Impossible de préparer l'outil {} : {error:#}", account.provider.display_name())),
+                    updated_at: now,
+                    ..account
+                }
+            }
+        };
+        if let Some(home) = &account.home_path {
+            let _ = std::fs::create_dir_all(home);
+        }
+        let env = self.env(&account);
+        let base = Account { cli_version: Some(exe.version.clone()), updated_at: now, ..account };
+        let timeout = Duration::from_secs(20);
+        match base.provider {
+            ProviderKind::Claude => {
+                let Some(out) = run_capture(&exe.path, &["auth", "status", "--json"], &env, timeout).await else {
+                    return Account { status: AccountStatus::Error, status_detail: Some("Claude Code ne répond pas.".into()), ..base };
+                };
+                match serde_json::from_str::<serde_json::Value>(&out.stdout) {
+                    Ok(status) if status["loggedIn"].as_bool() == Some(true) => Account {
+                        status: AccountStatus::Ready,
+                        status_detail: None,
+                        email: status["email"].as_str().map(str::to_string),
+                        plan: status["subscriptionType"].as_str().map(str::to_string),
+                        ..base
+                    },
+                    Ok(_) => Account { status: AccountStatus::NeedsLogin, status_detail: None, email: None, plan: None, ..base },
+                    Err(_) => Account {
+                        status: AccountStatus::Error,
+                        status_detail: Some(format!("{}{}", out.stderr, out.stdout).chars().take(300).collect()),
+                        ..base
+                    },
+                }
+            }
+            ProviderKind::Codex => {
+                let Some(out) = run_capture(&exe.path, &["login", "status"], &env, timeout).await else {
+                    return Account { status: AccountStatus::Error, status_detail: Some("Codex ne répond pas.".into()), ..base };
+                };
+                let text = format!("{}\n{}", out.stdout, out.stderr).to_lowercase();
+                if text.contains("not logged in") {
+                    Account { status: AccountStatus::NeedsLogin, status_detail: None, ..base }
+                } else if out.success && text.contains("logged in") {
+                    let plan = if text.contains("chatgpt") { Some("ChatGPT".into()) } else if text.contains("api key") { Some("Clé API".into()) } else { None };
+                    Account { status: AccountStatus::Ready, status_detail: None, plan, ..base }
+                } else {
+                    Account { status: AccountStatus::Error, status_detail: Some(text.trim().chars().take(300).collect()), ..base }
+                }
+            }
+        }
+    }
+
+    // ---- sign-in --------------------------------------------------------------
+
+    fn publish(&self, handle: &LoginHandle) -> LoginState {
+        let mut state = handle.state.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let len = state.output.len();
+        state.output = state.output.split_off(len.saturating_sub(40));
+        let _ = self.login_events.send(state.clone());
+        state
+    }
+
+    fn login(&self, id: &str) -> Result<Arc<LoginHandle>> {
+        self.logins.lock().unwrap_or_else(|p| p.into_inner()).get(id).cloned().ok_or_else(|| anyhow!("Connexion introuvable."))
+    }
+
+    /// Starts the provider's own sign-in in the background. The CLI opens the browser;
+    /// its URL is also given to the UI, and a code can be typed if the CLI asks for one.
+    pub async fn start_login(self: &Arc<Self>, account_id: &str) -> Result<LoginState> {
+        let account = self.get(account_id)?;
+        let running = self
+            .logins
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+            .find(|h| {
+                let s = h.state.lock().unwrap_or_else(|p| p.into_inner());
+                s.account_id == account_id && s.status == LoginStatus::Running
+            })
+            .cloned();
+        if let Some(handle) = running {
+            return Ok(self.publish(&handle));
+        }
+        let exe = self.executable(account.provider).await?;
+        if let Some(home) = &account.home_path {
+            std::fs::create_dir_all(home)?;
+        }
+        let args: Vec<String> = match account.provider {
+            ProviderKind::Claude => vec!["auth".into(), "login".into(), "--claudeai".into()],
+            ProviderKind::Codex => vec!["login".into()],
+        };
+        let mut child = command(&exe.path, &args, &self.env(&account), None).spawn()?;
+        let handle = Arc::new(LoginHandle {
+            state: Mutex::new(LoginState {
+                login_id: uuid::Uuid::new_v4().to_string(),
+                account_id: account_id.into(),
+                status: LoginStatus::Running,
+                url: None,
+                awaiting_code: false,
+                output: Vec::new(),
+                message: None,
+            }),
+            stdin: tokio::sync::Mutex::new(child.stdin.take()),
+            cancel: CancellationToken::new(),
+        });
+        let login_id = handle.state.lock().unwrap_or_else(|p| p.into_inner()).login_id.clone();
+        self.logins.lock().unwrap_or_else(|p| p.into_inner()).insert(login_id.clone(), handle.clone());
+
+        let url_re = regex::Regex::new(r#"https?://[^\s"'<>]+"#).expect("valid regex");
+        let code_re = regex::Regex::new(r"(?i)(paste|enter|coller|saisir).{0,40}code|code.{0,20}(here|ici)").expect("valid regex");
+        let ansi_re = regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]").expect("valid regex");
+        for reader in [child.stdout.take().map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Send + Unpin>), child.stderr.take().map(|s| Box::new(s) as _)]
+            .into_iter()
+            .flatten()
+        {
+            let (service, handle, url_re, code_re, ansi_re) = (self.clone(), handle.clone(), url_re.clone(), code_re.clone(), ansi_re.clone());
+            tokio::spawn(async move {
+                // Reads raw chunks: a prompt without a trailing newline must still be seen.
+                let mut reader = BufReader::new(reader);
+                let mut buf = Vec::new();
+                loop {
+                    buf.clear();
+                    match reader.read_until(b'\n', &mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {
+                            let raw = String::from_utf8_lossy(&buf).to_string();
+                            let line = ansi_re.replace_all(&raw, "").trim().to_string();
+                            {
+                                let mut state = handle.state.lock().unwrap_or_else(|p| p.into_inner());
+                                if !line.is_empty() {
+                                    state.output.push(line.clone());
+                                }
+                                if state.url.is_none() {
+                                    state.url = url_re.find(&line).map(|m| m.as_str().to_string());
+                                }
+                                if code_re.is_match(&line) {
+                                    state.awaiting_code = true;
+                                }
+                            }
+                            service.publish(&handle);
+                        }
+                    }
+                }
+            });
+        }
+
+        let (service, waiter) = (self.clone(), handle.clone());
+        let account_id = account_id.to_string();
+        tokio::spawn(async move {
+            let exit = tokio::select! {
+                status = child.wait() => status.ok(),
+                _ = waiter.cancel.cancelled() => { let _ = child.kill().await; None }
+            };
+            let still_running = waiter.state.lock().unwrap_or_else(|p| p.into_inner()).status == LoginStatus::Running;
+            if still_running {
+                let refreshed = service.refresh(&account_id).await.ok();
+                let ok = exit.is_some_and(|s| s.success()) && refreshed.is_some_and(|a| a.status == AccountStatus::Ready);
+                let mut state = waiter.state.lock().unwrap_or_else(|p| p.into_inner());
+                state.status = if ok { LoginStatus::Succeeded } else { LoginStatus::Failed };
+                state.awaiting_code = false;
+                state.message = Some(if ok { "Compte connecté.".into() } else { "La connexion n'a pas abouti. Réessayez.".into() });
+            }
+            service.publish(&waiter);
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            service.logins.lock().unwrap_or_else(|p| p.into_inner()).remove(&login_id);
+        });
+        Ok(self.publish(&handle))
+    }
+
+    pub async fn login_input(&self, login_id: &str, text: &str) -> Result<LoginState> {
+        let handle = self.login(login_id)?;
+        if handle.state.lock().unwrap_or_else(|p| p.into_inner()).status == LoginStatus::Running {
+            if let Some(stdin) = handle.stdin.lock().await.as_mut() {
+                stdin.write_all(format!("{}\n", text.trim()).as_bytes()).await?;
+                stdin.flush().await?;
+            }
+            handle.state.lock().unwrap_or_else(|p| p.into_inner()).awaiting_code = false;
+        }
+        Ok(self.publish(&handle))
+    }
+
+    pub fn cancel_login(&self, login_id: &str) -> Result<LoginState> {
+        let handle = self.login(login_id)?;
+        {
+            let mut state = handle.state.lock().unwrap_or_else(|p| p.into_inner());
+            if state.status == LoginStatus::Running {
+                state.status = LoginStatus::Cancelled;
+                state.message = Some("Connexion annulée.".into());
+                handle.cancel.cancel();
+            }
+        }
+        Ok(self.publish(&handle))
+    }
+
+    pub fn dispose(&self) {
+        for handle in self.logins.lock().unwrap_or_else(|p| p.into_inner()).values() {
+            handle.cancel.cancel();
+        }
+    }
+}

@@ -1,0 +1,212 @@
+mod common;
+
+use beseem_core::*;
+use common::*;
+use serde_json::json;
+
+#[tokio::test]
+async fn a_command_dispatched_twice_is_replayed() {
+    let h = harness().await;
+    let command = json!({ "type": "workspace.create", "commandId": "c1", "workspaceId": "w1", "name": "Perso" });
+    let first = h.dispatch(command.clone());
+    let second = h.dispatch(command);
+    assert!(first.ok && !first.replayed);
+    assert!(second.ok && second.replayed);
+    assert_eq!(h.app.orch.read(|s| s.workspaces()).len(), 1);
+    h.close().await;
+}
+
+#[tokio::test]
+async fn rejections_are_recorded_and_replayed() {
+    let h = harness().await;
+    h.dispatch(json!({ "type": "workspace.create", "workspaceId": "w1", "name": "Vide" }));
+    let command = json!({ "type": "view.create", "commandId": "v", "viewId": "v1", "runId": "r1", "workspaceId": "w1", "need": "Congés" });
+    let first = h.dispatch(command.clone());
+    let again = h.dispatch(command);
+    assert_eq!(first.code.as_deref(), Some("no_account"));
+    assert!(again.replayed && again.code.as_deref() == Some("no_account"));
+    assert!(h.app.orch.view("v1").is_none());
+    h.close().await;
+}
+
+#[tokio::test]
+async fn invalid_commands_are_rejected_without_panicking() {
+    let h = harness().await;
+    let result = h.dispatch(json!({ "type": "view.create", "commandId": "x" }));
+    assert_eq!(result.code.as_deref(), Some("invalid_command"));
+    h.close().await;
+}
+
+#[tokio::test]
+async fn a_view_is_built_from_a_need() {
+    let h = harness().await;
+    let (ws, _) = h.setup_workspace("Travail").await;
+    assert!(h.create_view(&ws, "v1", "r1", "Préparer mes 1:1 de la semaine").ok);
+    h.drain().await;
+    let view = h.view("v1");
+    assert_eq!((view.current_version, view.latest_version, view.status), (1, 1, ViewStatus::Idle));
+    assert_eq!(view.provider_sessions.len(), 1);
+    assert!(h.version_html("v1", 1).contains("Préparer mes 1:1"));
+    assert_eq!(h.run("r1").status, RunStatus::Completed);
+    let stored = h.app.orch.read(|s| s.store_entries("v1"));
+    assert_eq!(stored[0].value, json!("Préparer mes 1:1 de la semaine"));
+    let kinds: Vec<ItemKind> = h.items("v1").iter().map(|i| i.kind).collect();
+    assert_eq!(kinds[0], ItemKind::UserMessage);
+    assert!(kinds.contains(&ItemKind::ViewChange) && kinds.contains(&ItemKind::AssistantMessage));
+    assert!(h.items("v1").iter().all(|i| !i.streaming));
+    h.close().await;
+}
+
+#[tokio::test]
+async fn messages_sent_during_a_turn_are_queued_and_a_turn_can_be_stopped() {
+    let h = harness().await;
+    let (ws, _) = h.setup_workspace("Travail").await;
+    h.create_view(&ws, "v1", "r1", "Lente [slow]");
+    h.wait_run("r1", RunStatus::Running).await;
+    h.send("v1", "r2", "Ajoute un filtre");
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(h.run("r2").status, RunStatus::Queued);
+
+    assert!(h.dispatch(json!({ "type": "run.interrupt", "runId": "r1" })).ok);
+    h.drain().await;
+    assert_eq!((h.run("r1").status, h.run("r1").error), (RunStatus::Interrupted, None));
+    assert_eq!(h.run("r2").status, RunStatus::Completed);
+    let view = h.view("v1");
+    assert_eq!((view.status, view.current_version), (ViewStatus::Idle, 1));
+    h.close().await;
+}
+
+#[tokio::test]
+async fn a_queued_turn_can_be_cancelled_before_it_runs() {
+    let h = harness().await;
+    let (ws, _) = h.setup_workspace("Travail").await;
+    h.create_view(&ws, "v1", "r1", "[slow]");
+    h.wait_run("r1", RunStatus::Running).await;
+    h.send("v1", "r2", "Plus tard");
+    h.dispatch(json!({ "type": "run.interrupt", "runId": "r2" }));
+    assert_eq!(h.run("r2").status, RunStatus::Cancelled);
+    h.dispatch(json!({ "type": "run.interrupt", "runId": "r1" }));
+    h.drain().await;
+    assert!(h.items("v1").iter().filter(|i| i.run_id == "r2").all(|i| i.kind == ItemKind::UserMessage));
+    h.close().await;
+}
+
+#[tokio::test]
+async fn a_failed_turn_is_reported_on_the_view() {
+    let h = harness().await;
+    let (ws, _) = h.setup_workspace("Travail").await;
+    h.create_view(&ws, "v1", "r1", "Casse [fail]");
+    h.drain().await;
+    assert_eq!(h.run("r1").error.as_deref(), Some("Échec simulé."));
+    assert_eq!(h.view("v1").status, ViewStatus::Error);
+    assert!(h.items("v1").iter().any(|i| i.kind == ItemKind::Error));
+    h.close().await;
+}
+
+#[tokio::test]
+async fn restoring_a_version_creates_a_new_one() {
+    let h = harness().await;
+    let (ws, _) = h.setup_workspace("Travail").await;
+    h.create_view(&ws, "v1", "r1", "Première");
+    h.drain().await;
+    h.send("v1", "r2", "Seconde");
+    h.drain().await;
+    assert_eq!(h.view("v1").current_version, 2);
+    assert!(h.dispatch(json!({ "type": "view.restoreVersion", "viewId": "v1", "version": 1 })).ok);
+    let view = h.view("v1");
+    assert_eq!((view.current_version, view.latest_version), (3, 3));
+    assert_eq!(h.version_html("v1", 3), h.version_html("v1", 1));
+    let authors: Vec<VersionAuthor> = h.app.orch.read(|s| s.versions("v1")).iter().map(|v| v.author).collect();
+    assert_eq!(authors, vec![VersionAuthor::Ai, VersionAuthor::Ai, VersionAuthor::User]);
+    h.close().await;
+}
+
+#[tokio::test]
+async fn workspaces_only_use_their_attributed_accounts() {
+    let h = harness().await;
+    let (_, perso_account) = h.setup_workspace("Perso").await;
+    let (travail, travail_account) = h.setup_workspace("Travail").await;
+    h.dispatch(json!({ "type": "workspace.setAccounts", "workspaceId": travail, "accountIds": [travail_account], "defaultModel": null }));
+    let result = h.dispatch(json!({
+        "type": "view.create", "viewId": "v1", "runId": "r1", "workspaceId": travail, "need": "Congés",
+        "modelSelection": { "accountId": perso_account, "model": "" }
+    }));
+    assert_eq!(result.code.as_deref(), Some("account_not_in_workspace"));
+    h.close().await;
+}
+
+#[tokio::test]
+async fn a_removed_account_falls_back_to_the_workspace_model() {
+    let h = harness().await;
+    let (ws, account) = h.setup_workspace("Travail").await;
+    h.app.accounts.add("second", ProviderKind::Codex, "Autre").await.unwrap();
+    h.dispatch(json!({ "type": "workspace.setAccounts", "workspaceId": ws, "accountIds": [account, "second"], "defaultModel": { "accountId": account, "model": "" } }));
+    h.dispatch(json!({ "type": "view.create", "viewId": "v1", "runId": "r1", "workspaceId": ws, "need": "Notes", "modelSelection": { "accountId": "second", "model": "" } }));
+    h.drain().await;
+    assert!(h.app.accounts.remove("second").unwrap());
+    assert!(h.send("v1", "r2", "Encore").ok);
+    assert_eq!(h.run("r2").model_selection.account_id, account);
+    h.close().await;
+}
+
+#[tokio::test]
+async fn stop_settles_a_run_left_running_without_a_live_turn() {
+    let h = harness().await;
+    let (ws, _) = h.setup_workspace("Travail").await;
+    h.create_view(&ws, "v1", "r1", "Notes");
+    h.drain().await;
+    let run = h.run("r1");
+    h.app
+        .orch
+        .commit(|_| Ok(Some(beseem_server::orchestrator::Commit::events(vec![DomainEvent::RunUpserted { run: Run { status: RunStatus::Running, completed_at: None, ..run } }]))))
+        .unwrap();
+    assert!(h.dispatch(json!({ "type": "run.interrupt", "runId": "r1" })).ok);
+    h.wait_run("r1", RunStatus::Interrupted).await;
+    h.close().await;
+}
+
+#[tokio::test]
+async fn reconcile_settles_runs_whose_effect_is_gone_and_leaves_live_ones() {
+    let h = harness().await;
+    let (ws, _) = h.setup_workspace("Travail").await;
+    h.create_view(&ws, "v1", "r1", "[slow]");
+    h.wait_run("r1", RunStatus::Running).await;
+    h.send("v1", "r2", "Ensuite");
+    let worker = h.app.worker.clone();
+    assert_eq!(h.app.executor.reconcile(|k| worker.status_of(k)), 0);
+    h.app.orch.db().lock().execute("DELETE FROM outbox WHERE dedupe_key = 'run.start:r2'", []).unwrap();
+    assert_eq!(h.app.executor.reconcile(|k| worker.status_of(k)), 1);
+    assert_eq!(h.run("r2").status, RunStatus::Interrupted);
+    h.dispatch(json!({ "type": "run.interrupt", "runId": "r1" }));
+    h.drain().await;
+    h.close().await;
+}
+
+#[tokio::test]
+async fn a_turn_running_when_the_process_died_is_settled_at_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = || {
+        let mut c = beseem_server::AppConfig::new(dir.path().to_path_buf());
+        c.fake_providers = true;
+        c.worker_poll = std::time::Duration::from_millis(20);
+        c
+    };
+    let first = beseem_server::App::new(config()).unwrap();
+    first.start().await.unwrap();
+    first.accounts.add("a1", ProviderKind::Claude, "Test").await.unwrap();
+    first.orch.dispatch(json!({ "type": "workspace.create", "commandId": "w", "workspaceId": "w1", "name": "Travail" }));
+    first.orch.dispatch(json!({ "type": "view.create", "commandId": "v", "viewId": "v1", "runId": "r1", "workspaceId": "w1", "need": "[slow]" }));
+    wait_for(|| first.orch.run("r1").is_some_and(|r| r.status == RunStatus::Running)).await;
+    first.orch.dispatch(json!({ "type": "view.sendMessage", "commandId": "m", "viewId": "v1", "runId": "r2", "text": "Ensuite" }));
+
+    // A second process opens the same database while the first one "died" mid-turn.
+    let second = beseem_server::App::new(config()).unwrap();
+    second.start().await.unwrap();
+    second.worker.drain(std::time::Duration::from_secs(10)).await.unwrap();
+    let r1 = second.orch.run("r1").unwrap();
+    assert_eq!((r1.status, r1.error.as_deref()), (RunStatus::Interrupted, Some("Interrompu par le redémarrage de Beseem.")));
+    assert_eq!(second.orch.run("r2").unwrap().status, RunStatus::Completed);
+    assert_eq!(second.orch.view("v1").unwrap().status, ViewStatus::Idle);
+    second.stop().await;
+    first.stop().await;
+}
