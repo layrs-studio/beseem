@@ -1,6 +1,7 @@
 //! Entities. JSON shapes are part of the contract with the web app (camelCase fields,
 //! snake_case enum values); TypeScript bindings are generated from these types.
 
+use crate::tasks::{ActionLink, ViewAction, ViewTask};
 use crate::Message;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -168,6 +169,15 @@ pub struct View {
     /// Provider conversation id per account, so a view keeps its conversation across runs.
     #[ts(type = "Record<string, string>")]
     pub provider_sessions: std::collections::BTreeMap<String, String>,
+    /// Background AI jobs of this view.
+    #[serde(default)]
+    pub tasks: Vec<ViewTask>,
+    /// Actions this view exposes to the other views of its workspace.
+    #[serde(default)]
+    pub actions: Vec<ViewAction>,
+    /// Actions of other views this view uses.
+    #[serde(default)]
+    pub uses: Vec<ActionLink>,
     pub created_at: String,
     pub updated_at: String,
     pub archived_at: Option<String>,
@@ -257,6 +267,8 @@ pub enum RunKind {
     User,
     Automation,
     System,
+    /// A view task: runs in the background, outside the view's conversation.
+    Task,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -269,6 +281,12 @@ pub enum RunStatus {
     Failed,
     Interrupted,
     Cancelled,
+}
+
+impl Run {
+    pub fn is_task(&self) -> bool {
+        self.kind == RunKind::Task
+    }
 }
 
 impl RunStatus {
@@ -303,6 +321,12 @@ pub struct Run {
     pub prompt: String,
     pub model_selection: ModelSelection,
     pub error: Option<Message>,
+    /// For task runs: the task and the input it was given.
+    #[serde(default)]
+    pub task_id: Option<String>,
+    #[serde(default)]
+    #[ts(type = "unknown")]
+    pub task_input: Option<serde_json::Value>,
     pub created_at: String,
     pub started_at: Option<String>,
     pub completed_at: Option<String>,

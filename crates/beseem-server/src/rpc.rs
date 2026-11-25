@@ -12,7 +12,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
 use beseem_core::decide::{ReadModel, Write};
-use beseem_core::rpc::{ServerPush, ShellSnapshot, ViewSnapshot};
+use beseem_core::rpc::{CallReply, ServerPush, ShellSnapshot, ViewSnapshot};
 use beseem_core::{DomainEvent, EventEnvelope, ProviderKind, StoreEntry};
 use futures::{SinkExt, StreamExt};
 use serde_json::{json, Value};
@@ -164,7 +164,7 @@ impl Conn {
 
     /// Sends one event if there is room; false when the queue is full.
     fn try_event(&self, envelope: EventEnvelope) -> bool {
-        self.out.try_send(push_message(&ServerPush::Event { envelope })).is_ok()
+        self.out.try_send(push_message(&ServerPush::Event { envelope: Box::new(envelope) })).is_ok()
     }
 
     /// Sends live events after the cursor; when behind, catches up from the database.
@@ -312,6 +312,9 @@ fn id_param<'a>(params: &'a Value, key: &str) -> Result<&'a str> {
     Ok(value)
 }
 
+/// How long `tasks.run` and `actions.call` wait for a task before answering "still running".
+const TASK_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
+
 async fn handle(app: &Arc<App>, conn: &Conn, method: &str, params: Value) -> Result<Value> {
     Ok(match method {
         "shell.snapshot" => {
@@ -336,6 +339,7 @@ async fn handle(app: &Arc<App>, conn: &Conn, method: &str, params: Value) -> Res
                     current_html: if view.current_version > 0 { s.version(view_id, view.current_version).map(|v| v.html) } else { None },
                     items: s.items(view_id, 500),
                     runs: s.runs_for_view(view_id, 50),
+                    task_runs: s.last_task_runs(view_id),
                     view,
                 })
             });
@@ -402,6 +406,27 @@ async fn handle(app: &Arc<App>, conn: &Conn, method: &str, params: Value) -> Res
                 }))
             })?;
             serde_json::to_value(StoreEntry { key, value, updated_at: at })?
+        }
+        "tasks.run" => {
+            let view_id = id_param(&params, "viewId")?;
+            let task_id = id_param(&params, "taskId")?;
+            let input = params.get("input").cloned().unwrap_or(Value::Null);
+            serde_json::to_value(crate::actions::run_task(&app.orch, view_id, task_id, input, TASK_WAIT).await?)?
+        }
+        "actions.call" => {
+            let caller = id_param(&params, "callerViewId")?;
+            let target = id_param(&params, "viewId")?;
+            let action = id_param(&params, "actionId")?;
+            let input = params.get("input").cloned().unwrap_or_else(|| json!({}));
+            let outcome = app.orch.read(|s| crate::actions::resolve(s, caller, target, action, &input));
+            let reply = match outcome {
+                Err(error) => CallReply::refused(beseem_core::Message::raw(error.to_string())),
+                Ok(crate::actions::ActionOutcome::Value(value)) => CallReply::value(value),
+                Ok(crate::actions::ActionOutcome::RunTask { view_id, task_id, input }) => {
+                    crate::actions::run_task(&app.orch, &view_id, &task_id, input, TASK_WAIT).await?
+                }
+            };
+            serde_json::to_value(reply)?
         }
         "system.openExternal" => {
             // Sign-in pages and help links only: https, no credentials in the URL.

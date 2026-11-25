@@ -92,3 +92,31 @@ async fn tools_refuse_to_write_once_the_run_is_over() {
     assert_eq!(h.view("v1").latest_version, 0);
     h.close().await;
 }
+
+#[tokio::test]
+async fn the_ai_defines_tasks_and_keeps_a_model_the_user_chose() {
+    let define = json!({
+        "id": "summarize", "label": "Résumer", "instructions": "Summarize the email.",
+        "input": { "documentId": "string" }, "output_key": "summaries/{documentId}", "trigger": { "kind": "manual" }
+    });
+    let (adapters, results, _) = scripted(vec![("task_define", define), ("task_result", json!({ "value": 1 }))]);
+    let h = harness_with(Some(adapters)).await;
+    let (ws, account) = h.setup_workspace("Travail").await;
+    h.create_view(&ws, "v1", "r1", "Mails");
+    h.drain().await;
+    let task = h.view("v1").tasks[0].clone();
+    assert_eq!((task.definition.model.clone(), task.updated_by), (TaskModel::Fast, Author::Ai));
+    let unknown = results.lock().unwrap()[1].clone();
+    assert!(unknown.starts_with("ERR") && unknown.contains("Unknown tool"), "builder runs cannot save task results: {unknown}");
+
+    // The user picks a model in the view settings; the AI then rewrites the task without one.
+    let mut definition = task.definition.clone();
+    definition.model = TaskModel::Custom { selection: ModelSelection { account_id: account.clone(), model: "sonnet".into() } };
+    assert!(h.dispatch(json!({ "type": "view.task.save", "viewId": "v1", "author": "user", "task": definition })).ok);
+    h.send("v1", "r2", "Change les consignes");
+    h.drain().await;
+    let task = h.view("v1").tasks[0].clone();
+    assert_eq!(task.updated_by, Author::Ai);
+    assert_eq!(task.definition.model, TaskModel::Custom { selection: ModelSelection { account_id: account, model: "sonnet".into() } });
+    h.close().await;
+}

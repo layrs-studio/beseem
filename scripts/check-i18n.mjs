@@ -22,6 +22,8 @@ const patterns = [
   [/\breject\("(\w+)"\)/g, (k) => `rejection.${k}`],
   [/\breject_as\("\w+", "([\w.]+)"\)/g, (k) => k],
   [/Rejection::new\("(\w+)"\)/g, (k) => `rejection.${k}`],
+  // Any literal that looks like a catalog key (helpers such as invalid("rejection.…")).
+  [/"(rejection\.[a-z_]+)"/g, (k) => k],
   [/^\s*name: "(\w+)",/gm, (k) => `tool.${k}`, "tools.rs"],
 ];
 

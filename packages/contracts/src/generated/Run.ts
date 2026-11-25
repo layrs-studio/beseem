@@ -11,4 +11,8 @@ export type Run = { id: string, viewId: string, workspaceId: string, kind: RunKi
 /**
  * Reserved for future delegation; always None in v1.
  */
-parentRunId: string | null, status: RunStatus, prompt: string, modelSelection: ModelSelection, error: Message | null, createdAt: string, startedAt: string | null, completedAt: string | null, };
+parentRunId: string | null, status: RunStatus, prompt: string, modelSelection: ModelSelection, error: Message | null, 
+/**
+ * For task runs: the task and the input it was given.
+ */
+taskId: string | null, taskInput: unknown, createdAt: string, startedAt: string | null, completedAt: string | null, };

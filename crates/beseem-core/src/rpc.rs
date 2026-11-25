@@ -1,6 +1,6 @@
 //! Payloads of the JSON-RPC socket between the web app and the server.
 
-use crate::entities::{Account, Item, ProviderKind, Run, View, ViewVersionInfo, Workspace};
+use crate::entities::{Account, Item, ProviderKind, Run, RunStatus, View, ViewVersionInfo, Workspace};
 use crate::events::EventEnvelope;
 use crate::Message;
 use serde::{Deserialize, Serialize};
@@ -31,7 +31,35 @@ pub struct ViewSnapshot {
     /// HTML of the current version, or None when nothing is built yet.
     pub current_html: Option<String>,
     pub items: Vec<Item>,
+    /// Recent runs of the conversation (task runs excluded).
     pub runs: Vec<Run>,
+    /// The latest run of each task.
+    pub task_runs: Vec<Run>,
+}
+
+/// Answer to `tasks.run` and `actions.call`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct CallReply {
+    /// The task run, when one was queued or joined.
+    pub run_id: Option<String>,
+    /// Its status when the reply was sent: still `running` after the wait limit.
+    pub status: Option<RunStatus>,
+    #[ts(type = "unknown")]
+    pub value: serde_json::Value,
+    /// Why it failed or was refused.
+    pub error: Option<Message>,
+}
+
+impl CallReply {
+    pub fn value(value: serde_json::Value) -> Self {
+        Self { run_id: None, status: None, value, error: None }
+    }
+
+    pub fn refused(error: Message) -> Self {
+        Self { run_id: None, status: None, value: serde_json::Value::Null, error: Some(error) }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -95,7 +123,7 @@ pub struct RuntimeProgress {
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[ts(export)]
 pub enum ServerPush {
-    Event { envelope: EventEnvelope },
+    Event { envelope: Box<EventEnvelope> },
     Login { state: LoginState },
     Runtime { progress: RuntimeProgress },
 }

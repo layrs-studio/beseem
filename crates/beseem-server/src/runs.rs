@@ -1,12 +1,14 @@
 //! Runs one AI turn (outbox effect `run.start`). Turns of one view run one at a time
-//! (one outbox lane per view), so messages sent during a turn are queued.
+//! (one outbox lane per view), so messages sent during a turn are queued. Task runs
+//! have their own lane and stay out of the view's conversation: no timeline items, no
+//! change to the view's status, no provider session kept.
 
 use crate::mcp::McpGateway;
 use crate::orchestrator::{Commit, Orchestrator};
-use crate::prompt::build_system_prompt;
+use crate::prompt::{build_system_prompt, build_task_prompt};
 use crate::providers::accounts::AccountService;
 use crate::providers::{is_lost_session, Adapters, ProviderEvent, TurnInput};
-use crate::tools::ViewToolkit;
+use crate::tools::{ToolkitKind, ViewToolkit};
 use crate::util::now_iso;
 use crate::worker::{EffectHandler, EffectRow};
 use anyhow::Result;
@@ -94,13 +96,12 @@ impl RunExecutor {
             let Some(run) = store.run(run_id).filter(|r| r.status == RunStatus::Queued) else { return Ok((None, false)) };
             let Some(view) = store.view(&run.view_id) else { return Ok((None, false)) };
             let now = now_iso();
-            Ok((
-                Some(Commit::events(vec![
-                    DomainEvent::RunUpserted { run: Run { status: RunStatus::Running, started_at: Some(now.clone()), ..run } },
-                    DomainEvent::ViewUpserted { view: View { status: ViewStatus::Running, updated_at: now, ..view } },
-                ])),
-                true,
-            ))
+            let is_task = run.is_task();
+            let mut events = vec![DomainEvent::RunUpserted { run: Run { status: RunStatus::Running, started_at: Some(now.clone()), ..run } }];
+            if !is_task {
+                events.push(DomainEvent::ViewUpserted { view: View { status: ViewStatus::Running, updated_at: now, ..view } });
+            }
+            Ok((Some(Commit::events(events)), true))
         })
     }
 
@@ -113,9 +114,13 @@ impl RunExecutor {
             }
             let now = now_iso();
             let view_id = run.view_id.clone();
+            let is_task = run.is_task();
             let mut events = vec![DomainEvent::RunUpserted {
                 run: Run { status, error: error.clone(), completed_at: Some(now.clone()), ..run },
             }];
+            if is_task {
+                return Ok(Some(Commit::events(events)));
+            }
             for item in store.items(&view_id, 200).into_iter().filter(|i| i.run_id == run_id && i.streaming) {
                 let tool_status = match item.tool_status {
                     Some(ToolCallStatus::Running) => Some(ToolCallStatus::Failed),
@@ -142,7 +147,7 @@ impl RunExecutor {
                 });
             }
             if let Some(view) = store.view(&view_id) {
-                let others = store.active_runs().iter().any(|r| r.view_id == view_id && r.id != run_id);
+                let others = store.active_runs().iter().any(|r| r.view_id == view_id && r.id != run_id && !r.is_task());
                 let view_status = if others {
                     ViewStatus::Queued
                 } else if status == RunStatus::Failed {
@@ -216,8 +221,9 @@ impl RunExecutor {
         }
     }
 
-    /// One provider attempt. Returns the failure message, if any.
-    async fn attempt(&self, run: &Run, mut input: TurnInput) -> Option<Message> {
+    /// One provider attempt. Returns the failure message, if any. Task runs (`record`
+    /// false) leave no trace in the view's timeline and keep no session.
+    async fn attempt(&self, run: &Run, mut input: TurnInput, record: bool) -> Option<Message> {
         let cancel = input.cancel.clone();
         let account_id = input.account.id.clone();
         let provider = input.account.provider;
@@ -247,6 +253,14 @@ impl RunExecutor {
                 Ok(Some(event)) => {
                     if cancel.is_cancelled() {
                         break;
+                    }
+                    if !record {
+                        match event {
+                            ProviderEvent::Completed => completed = true,
+                            ProviderEvent::Failed(message) => failed = Some(message),
+                            _ => {}
+                        }
+                        continue;
                     }
                     match event {
                         ProviderEvent::Session(session) => {
@@ -341,7 +355,18 @@ impl RunExecutor {
                 })
             }
         };
-        let toolkit = Arc::new(ViewToolkit::new(self.orch.clone(), run.id.clone()));
+        let is_task = run.is_task();
+        let task = run.task_id.as_ref().and_then(|id| view.tasks.iter().find(|t| &t.definition.id == id)).cloned();
+        if is_task && task.is_none() {
+            return Some(Outcome { status: RunStatus::Failed, error: Some(Message::new("run.task_gone")) });
+        }
+        let model = match (run.model_selection.model.as_str(), self.adapters.get(&account.provider)) {
+            (FAST_MODEL, Some(adapter)) => adapter.fast_model(&account),
+            (FAST_MODEL, None) => String::new(),
+            (model, _) => model.to_string(),
+        };
+        let kind = if is_task { ToolkitKind::Task } else { ToolkitKind::Builder };
+        let toolkit = Arc::new(ViewToolkit::new(self.orch.clone(), run.id.clone(), kind));
         let token = self.gateway.issue(toolkit.clone());
         let _revoke = Revoke { gateway: self.gateway.clone(), token: token.clone() };
         let working_directory = self.data_dir.join("views").join(&view.id);
@@ -349,12 +374,19 @@ impl RunExecutor {
             return Some(Outcome { status: RunStatus::Failed, error: Some(Message::raw(error.to_string())) });
         }
         let base_url = self.base_url.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let (instructions, prompt) = match &task {
+            Some(task) => {
+                let input = run.task_input.clone().unwrap_or(serde_json::Value::Null);
+                (build_task_prompt(&view, &workspace, &task.definition), format!("Run the task now. Input:\n{input}"))
+            }
+            None => (build_system_prompt(&view, &workspace, view.current_version == 0), run.prompt.clone()),
+        };
         let make_input = |resume: Option<String>| TurnInput {
             account: account.clone(),
             executable: executable.clone(),
-            model: run.model_selection.model.clone(),
-            instructions: build_system_prompt(&view, &workspace, view.current_version == 0),
-            prompt: run.prompt.clone(),
+            model: model.clone(),
+            instructions: instructions.clone(),
+            prompt: prompt.clone(),
             resume_session_id: resume,
             toolkit: toolkit.clone(),
             mcp_url: format!("{base_url}/mcp"),
@@ -364,14 +396,15 @@ impl RunExecutor {
             cancel: live_cancel.clone(),
         };
 
-        let resume = view.provider_sessions.get(&account.id).cloned();
-        let mut failed = self.attempt(&run, make_input(resume.clone())).await;
+        // A task starts fresh each time: no conversation to resume.
+        let resume = if is_task { None } else { view.provider_sessions.get(&account.id).cloned() };
+        let mut failed = self.attempt(&run, make_input(resume.clone()), !is_task).await;
         // Only a conversation the provider no longer knows is dropped; any other failure
         // (usage limit, login…) keeps the view's history for the next turn.
         if let (Some(message), Some(_)) = (&failed, &resume) {
             if is_lost_session(message) && !live_cancel.is_cancelled() {
                 let _ = self.remember_session(&view.id, &account.id, None);
-                failed = self.attempt(&run, make_input(None)).await;
+                failed = self.attempt(&run, make_input(None), !is_task).await;
             }
         }
         if live_cancel.is_cancelled() {
@@ -383,6 +416,7 @@ impl RunExecutor {
         }
         Some(match failed {
             Some(message) => Outcome { status: RunStatus::Failed, error: Some(message) },
+            None if is_task && !toolkit.result_saved() => Outcome { status: RunStatus::Failed, error: Some(Message::new("run.task_no_result")) },
             None => Outcome { status: RunStatus::Completed, error: None },
         })
     }

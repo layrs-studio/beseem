@@ -3,6 +3,7 @@
 //! by a command are chosen by the client too, so a retry never creates a duplicate.
 
 use crate::entities::ModelSelection;
+use crate::tasks::{ActionDefinition, Author, TaskDefinition};
 use crate::{Message, Rejection};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -116,6 +117,95 @@ pub struct RunInterrupt {
     pub run_id: String,
 }
 
+/// Creates or replaces a task of a view (by its id).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ViewTaskSave {
+    pub command_id: String,
+    pub view_id: String,
+    pub task: TaskDefinition,
+    pub author: Author,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ViewTaskRemove {
+    pub command_id: String,
+    pub view_id: String,
+    pub task_id: String,
+}
+
+/// Queues a run of a task, outside the view's conversation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ViewTaskRun {
+    pub command_id: String,
+    pub view_id: String,
+    pub task_id: String,
+    pub run_id: String,
+    #[serde(default)]
+    #[ts(type = "unknown", optional)]
+    pub input: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ViewActionSave {
+    pub command_id: String,
+    pub view_id: String,
+    pub action: ActionDefinition,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ViewActionRemove {
+    pub command_id: String,
+    pub view_id: String,
+    pub action_id: String,
+    /// Removes it even if other views use it.
+    #[serde(default)]
+    #[ts(optional)]
+    pub force: Option<bool>,
+}
+
+/// Declares that a view uses an action of another view.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ViewLinkAdd {
+    pub command_id: String,
+    pub view_id: String,
+    pub target_view_id: String,
+    pub action_id: String,
+}
+
+/// The user allows (or stops allowing) a view to run another view's action.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ViewLinkApprove {
+    pub command_id: String,
+    pub view_id: String,
+    pub target_view_id: String,
+    pub action_id: String,
+    pub approved: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ViewLinkRemove {
+    pub command_id: String,
+    pub view_id: String,
+    pub target_view_id: String,
+    pub action_id: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "type")]
 #[ts(export)]
@@ -140,6 +230,22 @@ pub enum Command {
     ViewSendMessage(ViewSendMessage),
     #[serde(rename = "view.restoreVersion")]
     ViewRestoreVersion(ViewRestoreVersion),
+    #[serde(rename = "view.task.save")]
+    ViewTaskSave(ViewTaskSave),
+    #[serde(rename = "view.task.remove")]
+    ViewTaskRemove(ViewTaskRemove),
+    #[serde(rename = "view.task.run")]
+    ViewTaskRun(ViewTaskRun),
+    #[serde(rename = "view.action.save")]
+    ViewActionSave(ViewActionSave),
+    #[serde(rename = "view.action.remove")]
+    ViewActionRemove(ViewActionRemove),
+    #[serde(rename = "view.link.add")]
+    ViewLinkAdd(ViewLinkAdd),
+    #[serde(rename = "view.link.approve")]
+    ViewLinkApprove(ViewLinkApprove),
+    #[serde(rename = "view.link.remove")]
+    ViewLinkRemove(ViewLinkRemove),
     #[serde(rename = "run.interrupt")]
     RunInterrupt(RunInterrupt),
 }
@@ -211,6 +317,14 @@ impl Command {
             Command::ViewSetModel(c) => &c.command_id,
             Command::ViewSendMessage(c) => &c.command_id,
             Command::ViewRestoreVersion(c) => &c.command_id,
+            Command::ViewTaskSave(c) => &c.command_id,
+            Command::ViewTaskRemove(c) => &c.command_id,
+            Command::ViewTaskRun(c) => &c.command_id,
+            Command::ViewActionSave(c) => &c.command_id,
+            Command::ViewActionRemove(c) => &c.command_id,
+            Command::ViewLinkAdd(c) => &c.command_id,
+            Command::ViewLinkApprove(c) => &c.command_id,
+            Command::ViewLinkRemove(c) => &c.command_id,
             Command::RunInterrupt(c) => &c.command_id,
         }
     }
@@ -256,6 +370,37 @@ impl Command {
                 if c.version == 0 {
                     return Err(Rejection::invalid(Message::new("rejection.invalid_version")));
                 }
+            }
+            Command::ViewTaskSave(c) => {
+                id(&c.view_id, "viewId")?;
+                c.task = c.task.clone().normalized()?;
+            }
+            Command::ViewTaskRemove(c) => {
+                id(&c.view_id, "viewId")?;
+                id(&c.task_id, "taskId")?;
+            }
+            Command::ViewTaskRun(c) => {
+                id(&c.view_id, "viewId")?;
+                id(&c.task_id, "taskId")?;
+                id(&c.run_id, "runId")?;
+                if c.input.as_ref().is_some_and(|i| i.to_string().len() > 100_000) {
+                    return Err(Rejection::invalid(Message::new("rejection.invalid_input")));
+                }
+            }
+            Command::ViewActionSave(c) => {
+                id(&c.view_id, "viewId")?;
+                c.action = c.action.clone().normalized()?;
+            }
+            Command::ViewActionRemove(c) => {
+                id(&c.view_id, "viewId")?;
+                id(&c.action_id, "actionId")?;
+            }
+            Command::ViewLinkAdd(ViewLinkAdd { view_id, target_view_id, action_id, .. })
+            | Command::ViewLinkApprove(ViewLinkApprove { view_id, target_view_id, action_id, .. })
+            | Command::ViewLinkRemove(ViewLinkRemove { view_id, target_view_id, action_id, .. }) => {
+                id(view_id, "viewId")?;
+                id(target_view_id, "targetViewId")?;
+                id(action_id, "actionId")?;
             }
             Command::RunInterrupt(c) => id(&c.run_id, "runId")?,
         }

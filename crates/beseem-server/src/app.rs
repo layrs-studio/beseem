@@ -12,7 +12,9 @@ use crate::providers::Adapters;
 use crate::runs::RunExecutor;
 use crate::worker::EffectWorker;
 use anyhow::Result;
-use beseem_core::{ProviderKind, Signal};
+use beseem_core::{parse_time, ProviderKind, Signal, TaskTrigger};
+use chrono::Timelike;
+use sha2::Digest;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -133,6 +135,7 @@ impl App {
         let worker = self.worker.clone();
         self.executor.reconcile(|key| worker.status_of(key));
         let mut tasks = vec![self.worker.start()];
+        self.schedule_tasks(chrono::Local::now());
         let app = self.clone();
         tasks.push(tokio::spawn(async move {
             let mut ticks: u64 = 0;
@@ -144,6 +147,7 @@ impl App {
                 // Runs that nothing will ever move again (e.g. a failed settle) are settled.
                 let worker = app.worker.clone();
                 app.executor.reconcile(|key| worker.status_of(key));
+                app.schedule_tasks(chrono::Local::now());
                 if ticks.is_multiple_of(60) {
                     // The event log is a replay buffer: keep a week of it.
                     let _ = app.orch.prune_events(chrono::Duration::days(7), 1000);
@@ -153,6 +157,46 @@ impl App {
         }));
         self.tasks.lock().unwrap_or_else(|p| p.into_inner()).extend(tasks);
         Ok(())
+    }
+
+    /// Queues the scheduled task runs that are due at `now`. Each slot (an interval
+    /// period, or a day) maps to a fixed command id, so it runs at most once however
+    /// often this is called; slots missed while Beseem was closed are not replayed.
+    pub fn schedule_tasks(&self, now: chrono::DateTime<chrono::Local>) -> usize {
+        let views = self.orch.read(|s| {
+            let live: Vec<String> = s.workspaces().into_iter().filter(|w| w.archived_at.is_none()).map(|w| w.id).collect();
+            s.views().into_iter().filter(|v| v.archived_at.is_none() && live.contains(&v.workspace_id)).collect::<Vec<_>>()
+        });
+        let epoch_minutes = now.timestamp() / 60;
+        let local_minutes = now.hour() * 60 + now.minute();
+        let mut queued = 0;
+        for view in views {
+            for task in view.tasks.iter().filter(|t| t.definition.enabled) {
+                let slot = match &task.definition.trigger {
+                    TaskTrigger::Manual => continue,
+                    TaskTrigger::Interval { minutes } => format!("i{minutes}:{}", epoch_minutes / i64::from((*minutes).max(1))),
+                    TaskTrigger::Daily { time } => match parse_time(time) {
+                        Some(at) if local_minutes >= at => format!("d{time}:{}", now.format("%Y-%m-%d")),
+                        _ => continue,
+                    },
+                };
+                let digest = sha2::Sha256::digest(format!("{}:{}:{slot}", view.id, task.definition.id));
+                let hash: String = digest.iter().take(16).map(|b| format!("{b:02x}")).collect();
+                let result = self.orch.dispatch(serde_json::json!({
+                    "type": "view.task.run", "commandId": format!("sched-{hash}"),
+                    "viewId": view.id, "taskId": task.definition.id, "runId": format!("run-sched-{hash}"),
+                }));
+                if result.replayed {
+                    continue;
+                }
+                if result.ok {
+                    queued += 1;
+                } else {
+                    tracing::warn!(view = view.id, task = task.definition.id, code = ?result.code, "scheduled task refused");
+                }
+            }
+        }
+        queued
     }
 
     /// Updates the CLIs Beseem downloaded itself. Running turns keep their binary.

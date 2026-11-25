@@ -112,7 +112,7 @@ async fn sockets_need_the_session_secret_and_an_allowed_origin() {
 async fn mcp_exposes_a_turns_tools_only_with_its_token() {
     let h = harness().await;
     let server = start(&h).await;
-    let toolkit = Arc::new(ViewToolkit::new(h.app.orch.clone(), "no-such-run".into()));
+    let toolkit = Arc::new(ViewToolkit::new(h.app.orch.clone(), "no-such-run".into(), beseem_server::tools::ToolkitKind::Builder));
     let token = h.app.gateway.issue(toolkit);
     let http = reqwest::Client::new();
     let post = |body: Value, token: &str| {

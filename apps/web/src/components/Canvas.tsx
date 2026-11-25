@@ -1,13 +1,26 @@
 import { buildCanvasDocument, type CanvasRequest } from "@beseem/contracts";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { t } from "../i18n/index.ts";
+import type { CallReply } from "@beseem/contracts";
+import { t, tm } from "../i18n/index.ts";
 import { newId, run, store } from "../state/store.ts";
 
 const ASK_MIN_INTERVAL_MS = 3000;
+/** Background calls a canvas may start per minute (tasks and other views' actions). */
+const CALLS_PER_MINUTE = 20;
+
+/** The value of a finished call, or an error the canvas can show. */
+function settle(reply: CallReply): unknown {
+  if (reply.error) throw new Error(tm(reply.error));
+  if (reply.status === "failed" || reply.status === "interrupted" || reply.status === "cancelled") {
+    throw new Error(t(`runStatus.${reply.status}`));
+  }
+  // Still running after the wait limit: the result will land in the store.
+  return reply.value ?? null;
+}
 
 function hasActiveRun(viewId: string): boolean {
   return Object.values(store.getState().runs).some(
-    (r) => r.viewId === viewId && (r.status === "queued" || r.status === "running"),
+    (r) => r.viewId === viewId && r.kind !== "task" && (r.status === "queued" || r.status === "running"),
   );
 }
 
@@ -26,6 +39,7 @@ export function Canvas({ viewId, html }: { viewId: string; html: string }) {
   const doc = useMemo(() => buildCanvasDocument(html, nonce), [html, nonce]);
   const loads = useRef(0);
   const lastAsk = useRef(0);
+  const calls = useRef<number[]>([]);
 
   useEffect(() => {
     loads.current = 0;
@@ -72,6 +86,24 @@ export function Canvas({ viewId, html }: { viewId: string; html: string }) {
               text: String(data.params.text ?? "").slice(0, 20000),
             });
             result = true;
+            break;
+          }
+          case "tasks.run":
+          case "views.call": {
+            const now = Date.now();
+            calls.current = calls.current.filter((at) => now - at < 60_000);
+            if (calls.current.length >= CALLS_PER_MINUTE) throw new Error("Too many background calls; wait a minute.");
+            calls.current.push(now);
+            const reply =
+              data.method === "tasks.run"
+                ? await store.rpc.call("tasks.run", { viewId, taskId: String(data.params.taskId), input: data.params.input ?? {} })
+                : await store.rpc.call("actions.call", {
+                    callerViewId: viewId,
+                    viewId: String(data.params.viewId),
+                    actionId: String(data.params.actionId),
+                    input: data.params.input ?? {},
+                  });
+            result = settle(reply);
             break;
           }
           default:

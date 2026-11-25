@@ -2,7 +2,7 @@
 //! Each AI turn gets a bearer token bound to that turn's tools, revoked when it ends.
 //! This is the seed of the per-workspace gateway: connections will plug in here.
 
-use crate::tools::{definitions, ViewToolkit, MCP_SERVER_NAME};
+use crate::tools::{ViewToolkit, MCP_SERVER_NAME};
 use crate::util::{constant_time_eq, random_token};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -95,7 +95,7 @@ async fn handle_message(toolkit: &ViewToolkit, message: Value) -> Option<Value> 
         "tools/list" => result(
             id,
             json!({
-                "tools": definitions().into_iter().map(|t| json!({
+                "tools": toolkit.definitions().into_iter().map(|t| json!({
                     "name": t.name,
                     "description": t.description,
                     "inputSchema": t.input_schema,

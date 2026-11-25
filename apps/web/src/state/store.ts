@@ -21,6 +21,8 @@ export interface ViewData {
   /** HTML of `htmlVersion` (the view's current version once loaded). */
   html: string | null;
   htmlVersion: number;
+  /** Latest run of each task, by task id. */
+  taskRuns: Record<string, Run>;
 }
 
 export interface State {
@@ -144,6 +146,7 @@ class AppStore {
           versions: snap.versions,
           html: snap.currentHtml,
           htmlVersion: snap.view.currentVersion,
+          taskRuns: Object.fromEntries(snap.taskRuns.map((r) => [r.taskId ?? "", r])),
         },
       },
     });
@@ -194,9 +197,17 @@ class AppStore {
         });
         return;
       }
-      case "run.upserted":
-        this.set({ runs: { ...s.runs, [event.run.id]: event.run } });
+      case "run.upserted": {
+        const runs = { ...s.runs, [event.run.id]: event.run };
+        const data = s.viewData[event.run.viewId];
+        if (event.run.kind === "task" && event.run.taskId && data) {
+          const taskRuns = { ...data.taskRuns, [event.run.taskId]: event.run };
+          this.set({ runs, viewData: { ...s.viewData, [event.run.viewId]: { ...data, taskRuns } } });
+        } else {
+          this.set({ runs });
+        }
         return;
+      }
       case "item.upserted": {
         const data = s.viewData[event.item.viewId];
         if (!data) return;

@@ -130,6 +130,11 @@ pub fn parse_event(event: &Value) -> Option<ProviderEvent> {
 }
 
 impl ProviderAdapter for CodexAdapter {
+    /// The first listed "mini" model of this account, else the default model.
+    fn fast_model(&self, account: &Account) -> String {
+        cached_models(account).into_iter().map(|m| m.id).find(|id| id.contains("mini")).unwrap_or_default()
+    }
+
     fn kind(&self) -> ProviderKind {
         ProviderKind::Codex
     }

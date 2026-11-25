@@ -8,4 +8,12 @@ export type ViewSnapshot = { sequence: number, view: View, versions: Array<ViewV
 /**
  * HTML of the current version, or None when nothing is built yet.
  */
-currentHtml: string | null, items: Array<Item>, runs: Array<Run>, };
+currentHtml: string | null, items: Array<Item>, 
+/**
+ * Recent runs of the conversation (task runs excluded).
+ */
+runs: Array<Run>, 
+/**
+ * The latest run of each task.
+ */
+taskRuns: Array<Run>, };

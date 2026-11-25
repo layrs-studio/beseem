@@ -5,7 +5,7 @@
 
 use super::process::spawn_group;
 use super::{friendly_error, ProviderAdapter, ProviderEvent, TurnInput};
-use crate::tools::{definitions, MCP_SERVER_NAME};
+use crate::tools::{all_tool_names, MCP_SERVER_NAME};
 use beseem_core::rpc::ModelOption;
 use beseem_core::{Account, Message, ProviderKind, ToolCallStatus};
 use serde_json::{json, Value};
@@ -49,7 +49,7 @@ pub fn turn_args(input: &TurnInput, mcp_config: &str, instructions_file: &str) -
     .map(|s| s.to_string())
     .collect();
     args.push("--allowedTools".into());
-    args.extend(definitions().iter().map(|t| format!("mcp__{MCP_SERVER_NAME}__{}", t.name)));
+    args.extend(all_tool_names().into_iter().map(|name| format!("mcp__{MCP_SERVER_NAME}__{name}")));
     if !input.model.is_empty() {
         args.extend(["--model".into(), input.model.clone()]);
     }
@@ -159,6 +159,10 @@ impl StreamParser {
 }
 
 impl ProviderAdapter for ClaudeAdapter {
+    fn fast_model(&self, _account: &Account) -> String {
+        "haiku".into()
+    }
+
     fn kind(&self) -> ProviderKind {
         ProviderKind::Claude
     }

@@ -4,6 +4,7 @@ import { dateTimeFormat, isKey, t, tm } from "../i18n/index.ts";
 import { newId, run, store, useStore, type ViewData } from "../state/store.ts";
 import { Canvas } from "./Canvas.tsx";
 import { ModelPicker } from "./ModelPicker.tsx";
+import { ViewSettings } from "./ViewSettings.tsx";
 import { Button, ErrorNote, Spinner, errorMessage } from "./ui.tsx";
 
 function versionSummary(summary: string, restoredFrom: number | null): string {
@@ -243,6 +244,7 @@ export function ViewScreen({ viewId }: { viewId: string }) {
   const runs = useStore((s) => s.runs);
   const data = useViewData(viewId);
   const [expanded, setExpanded] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   const items = useMemo(
     () => (data ? Object.values(data.items).sort((a, b) => a.createdAt.localeCompare(b.createdAt)) : []),
@@ -251,7 +253,7 @@ export function ViewScreen({ viewId }: { viewId: string }) {
   const activeRun = useMemo(
     () =>
       Object.values(runs)
-        .filter((r) => r.viewId === viewId && (r.status === "running" || r.status === "queued"))
+        .filter((r) => r.viewId === viewId && r.kind !== "task" && (r.status === "running" || r.status === "queued"))
         .sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0],
     [runs, viewId],
   );
@@ -277,8 +279,14 @@ export function ViewScreen({ viewId }: { viewId: string }) {
             {t("view.bornFrom", { need: view.need })}
           </p>
         </div>
-        <VersionMenu view={view} data={data} />
+        <div className="row">
+          <VersionMenu view={view} data={data} />
+          <button className="chip" onClick={() => setSettingsOpen(true)} title={t("viewSettings.open")}>
+            ⚙ {view.tasks.length > 0 ? view.tasks.length : ""}
+          </button>
+        </div>
       </header>
+      {settingsOpen && <ViewSettings view={view} workspace={workspace} onClose={() => setSettingsOpen(false)} />}
       <div className="view-body">
         <div className="canvas-wrap">
           {data.html ? (

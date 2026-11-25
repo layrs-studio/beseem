@@ -74,6 +74,12 @@ impl ReadModel for MemoryModel {
     fn version(&self, view_id: &str, version: u32) -> Option<ViewVersion> {
         self.versions.get(&(view_id.to_string(), version)).cloned()
     }
+    fn views_in_workspace(&self, workspace_id: &str) -> Vec<View> {
+        self.views.values().filter(|v| v.workspace_id == workspace_id).cloned().collect()
+    }
+    fn task_runs_since(&self, view_id: &str, since: &str) -> u32 {
+        self.runs.values().filter(|r| r.view_id == view_id && r.is_task() && r.created_at.as_str() >= since).count() as u32
+    }
 }
 
 #[cfg(test)]
@@ -81,6 +87,7 @@ mod tests {
     use super::*;
     use crate::commands::*;
     use crate::decide::{decide, Signal};
+    use crate::tasks::*;
 
     const NOW: &str = "2026-11-25T10:00:00Z";
 
@@ -287,5 +294,84 @@ mod tests {
         assert_eq!(crate::decide::title_from_need("Court"), "Court");
         let long = "a".repeat(80);
         assert_eq!(crate::decide::title_from_need(&long).chars().count(), 58);
+    }
+
+    fn command(value: serde_json::Value) -> Command {
+        serde_json::from_value(value).unwrap()
+    }
+
+    fn save_task(m: &mut MemoryModel, view: &str, id: &str, model: serde_json::Value) -> Result<crate::Decision, crate::Rejection> {
+        run(
+            m,
+            command(serde_json::json!({
+                "type": "view.task.save", "commandId": format!("save-{view}-{id}"), "viewId": view, "author": "ai",
+                "task": { "id": id, "label": "Résumer", "instructions": "Summarize.", "input": { "documentId": "string" },
+                          "outputKey": "summaries/{documentId}", "trigger": { "kind": "manual" }, "model": model }
+            })),
+        )
+    }
+
+    #[test]
+    fn a_task_runs_outside_the_conversation_with_the_fast_model() {
+        let mut m = setup();
+        create_view(&mut m, "Mails");
+        save_task(&mut m, "v", "summarize", serde_json::json!({ "mode": "fast" })).unwrap();
+        let d = run(&mut m, command(serde_json::json!({ "type": "view.task.run", "commandId": "t1", "viewId": "v", "taskId": "summarize", "runId": "tr1", "input": { "documentId": "m1" } }))).unwrap();
+        let r = m.run("tr1").unwrap();
+        assert_eq!((r.kind, r.model_selection.model.as_str(), r.task_id.as_deref()), (RunKind::Task, FAST_MODEL, Some("summarize")));
+        assert_eq!(d.effects[0].lane, "view-tasks:v");
+        assert!(d.events.iter().all(|e| !matches!(e, DomainEvent::ViewUpserted { .. } | DomainEvent::ItemUpserted { .. })));
+        let missing = run(&mut m, command(serde_json::json!({ "type": "view.task.run", "commandId": "t2", "viewId": "v", "taskId": "summarize", "runId": "tr2" })));
+        assert_eq!(missing.unwrap_err().message.key, "rejection.missing_input_field");
+        // Cancelling a queued task run leaves the view's status alone.
+        let status = m.view("v").unwrap().status;
+        run(&mut m, command(serde_json::json!({ "type": "run.interrupt", "commandId": "i", "runId": "tr1" }))).unwrap();
+        assert_eq!((m.run("tr1").unwrap().status, m.view("v").unwrap().status), (RunStatus::Cancelled, status));
+    }
+
+    #[test]
+    fn a_task_model_must_use_an_attributed_account() {
+        let mut m = setup();
+        create_view(&mut m, "Mails");
+        let custom = save_task(&mut m, "v", "summarize", serde_json::json!({ "mode": "custom", "selection": { "accountId": "other", "model": "" } }));
+        assert_eq!(custom.unwrap_err().code, "account_not_in_workspace");
+        save_task(&mut m, "v", "summarize", serde_json::json!({ "mode": "custom", "selection": { "accountId": "a1", "model": "sonnet" } })).unwrap();
+        assert_eq!(m.view("v").unwrap().tasks[0].updated_by, Author::Ai);
+    }
+
+    #[test]
+    fn task_runs_have_a_daily_budget() {
+        let mut m = setup();
+        create_view(&mut m, "Mails");
+        save_task(&mut m, "v", "summarize", serde_json::json!({ "mode": "fast" })).unwrap();
+        for i in 0..MAX_TASK_RUNS_PER_DAY {
+            let mut r = m.run("r1").unwrap();
+            r.id = format!("old{i}");
+            r.kind = RunKind::Task;
+            m.apply(&DomainEvent::RunUpserted { run: r });
+        }
+        let over = run(&mut m, command(serde_json::json!({ "type": "view.task.run", "commandId": "t", "viewId": "v", "taskId": "summarize", "runId": "x", "input": { "documentId": "m" } })));
+        assert_eq!(over.unwrap_err().code, "task_budget_exceeded");
+    }
+
+    #[test]
+    fn links_need_an_existing_action_and_approval_is_explicit() {
+        let mut m = setup();
+        create_view(&mut m, "Mails");
+        let mut other = m.view("v").unwrap();
+        other.id = "v2".into();
+        m.apply(&DomainEvent::ViewUpserted { view: other });
+        let add = |m: &mut MemoryModel, id: &str| run(m, command(serde_json::json!({ "type": "view.link.add", "commandId": id, "viewId": "v2", "targetViewId": "v", "actionId": "client_emails" })));
+        assert_eq!(add(&mut m, "l0").unwrap_err().code, "action_not_found");
+        run(&mut m, command(serde_json::json!({ "type": "view.action.save", "commandId": "a", "viewId": "v",
+            "action": { "id": "client_emails", "label": "Mails", "implementation": { "kind": "store_prefix", "prefix": "summaries/" } } }))).unwrap();
+        add(&mut m, "l1").unwrap();
+        assert!(!m.view("v2").unwrap().uses[0].approved);
+        run(&mut m, command(serde_json::json!({ "type": "view.link.approve", "commandId": "ap", "viewId": "v2", "targetViewId": "v", "actionId": "client_emails", "approved": true }))).unwrap();
+        assert!(m.view("v2").unwrap().uses[0].approved);
+        let removal = run(&mut m, command(serde_json::json!({ "type": "view.action.remove", "commandId": "rm", "viewId": "v", "actionId": "client_emails" })));
+        assert_eq!(removal.unwrap_err().code, "action_in_use");
+        run(&mut m, command(serde_json::json!({ "type": "view.action.remove", "commandId": "rm2", "viewId": "v", "actionId": "client_emails", "force": true }))).unwrap();
+        assert!(m.view("v2").unwrap().uses.is_empty() && m.view("v").unwrap().actions.is_empty());
     }
 }

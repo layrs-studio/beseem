@@ -1,5 +1,6 @@
-//! The tools an AI turn uses to build and change its view. Every write checks that the
-//! run is still running: a finished or interrupted turn cannot change the view.
+//! The tools an AI turn uses: building and changing its view (builder runs), or
+//! producing a task's result (task runs). Every write checks that the run is still
+//! running: a finished or interrupted turn cannot change anything.
 
 use crate::orchestrator::{Commit, Orchestrator};
 use crate::store::Store;
@@ -8,6 +9,7 @@ use anyhow::{anyhow, bail, Result};
 use beseem_core::decide::{ReadModel, Write};
 use beseem_core::*;
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 const MAX_HTML_BYTES: usize = 2_000_000;
@@ -29,13 +31,46 @@ pub struct ToolResult {
 /// Name of the MCP server exposing these tools.
 pub const MCP_SERVER_NAME: &str = "beseem";
 
+/// What a run may do: build its view, or run one task of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolkitKind {
+    Builder,
+    Task,
+}
 
-pub fn definitions() -> Vec<ToolDef> {
+/// Tools of a run of this kind.
+pub fn definitions(kind: ToolkitKind) -> Vec<ToolDef> {
+    match kind {
+        ToolkitKind::Builder => builder_definitions(),
+        ToolkitKind::Task => {
+            let mut list: Vec<ToolDef> = builder_definitions().into_iter().filter(|t| t.name == "store_list").collect();
+            list.push(ToolDef {
+                name: "task_result",
+                description: "Save the result of this task. Call it exactly once, when the task is done. The canvas shows this value.",
+                input_schema: json!({
+                    "type": "object",
+                    "properties": { "value": { "description": "The result as a JSON value: a plain string for text (no extra quotes), or a list or object when the task asks for a structure." } },
+                    "required": ["value"],
+                }),
+            });
+            list
+        }
+    }
+}
+
+/// Every tool name, for the providers' allow-lists.
+pub fn all_tool_names() -> Vec<&'static str> {
+    let mut names: Vec<&'static str> = builder_definitions().iter().map(|t| t.name).collect();
+    names.push("task_result");
+    names
+}
+
+fn builder_definitions() -> Vec<ToolDef> {
     let summary = json!({ "type": "string", "description": "One short sentence, in the user's language, describing what changed." });
     vec![
         ToolDef {
             name: "view_read",
-            description: "Read the current view: title, the user's original need, current version number, prompt box position, the canvas HTML and the keys saved in the view's store.",
+            description: "Read the current view: title, the user's original need, current version number, prompt box position, its tasks, shared actions and the actions it uses, the canvas HTML and the keys saved in the view's store.",
             input_schema: json!({ "type": "object", "properties": {} }),
         },
         ToolDef {
@@ -106,6 +141,77 @@ pub fn definitions() -> Vec<ToolDef> {
                 "required": ["key", "value"],
             }),
         },
+        ToolDef {
+            name: "task_define",
+            description: "Create or update a task of this view: a background AI job (summarize, classify, extract…) whose result is saved in the view's store under output_key. The canvas runs it with beseem.tasks.run(id, input) or it runs on a schedule. Leave `model` out to keep the task's current model: the user may have chosen it in the view settings; a new task uses the fast model.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "Short id: letters, digits, - and _." },
+                    "label": { "type": "string", "description": "Name shown to the user, in their language." },
+                    "instructions": { "type": "string", "description": "What the task must do, written for an AI that only sees these instructions, the input and the view's store." },
+                    "input": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Input fields: name → \"string\" | \"number\" | \"boolean\" | \"json\" (add \"?\" when optional). Scheduled tasks take no required input." },
+                    "output_key": { "type": "string", "description": "Store key of the result; {field} placeholders come from the input, e.g. \"summaries/{documentId}\"." },
+                    "trigger": {
+                        "description": "When it runs: {\"kind\":\"manual\"} (canvas or settings), {\"kind\":\"interval\",\"minutes\":60} (at least 15), {\"kind\":\"daily\",\"time\":\"08:30\"}.",
+                        "type": "object",
+                    },
+                    "model": {
+                        "description": "Only when the user asked for a model: {\"mode\":\"fast\"}, {\"mode\":\"view\"} (the view's model) or {\"mode\":\"custom\",\"selection\":{\"accountId\":\"…\",\"model\":\"…\"}}.",
+                        "type": "object",
+                    },
+                },
+                "required": ["id", "label", "instructions", "output_key", "trigger"],
+            }),
+        },
+        ToolDef {
+            name: "task_remove",
+            description: "Delete a task of this view.",
+            input_schema: json!({ "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"] }),
+        },
+        ToolDef {
+            name: "action_define",
+            description: "Expose an action other views of the workspace can call, so they reuse this view's data or tasks instead of rebuilding them. Implementation: {\"kind\":\"store_key\",\"key\":\"…\"} returns one stored value; {\"kind\":\"store_prefix\",\"prefix\":\"…\"} returns every value under a prefix; {\"kind\":\"task\",\"taskId\":\"…\"} runs a task of this view (the user must allow each view that uses it). Everything not exposed stays private.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string" },
+                    "label": { "type": "string", "description": "Shown to the user, in their language." },
+                    "description": { "type": "string", "description": "What it returns, for the AI of other views." },
+                    "input": { "type": "object", "additionalProperties": { "type": "string" } },
+                    "implementation": { "type": "object" },
+                },
+                "required": ["id", "label", "implementation"],
+            }),
+        },
+        ToolDef {
+            name: "action_remove",
+            description: "Stop exposing an action. Refused while other views use it, unless force is true (it then breaks them: only when the user asked).",
+            input_schema: json!({ "type": "object", "properties": { "id": { "type": "string" }, "force": { "type": "boolean" } }, "required": ["id"] }),
+        },
+        ToolDef {
+            name: "actions_catalog",
+            description: "List the actions the other views of this workspace expose, and the ones this view already uses. Check it before rebuilding data another view already has.",
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        ToolDef {
+            name: "action_use",
+            description: "Declare that this view uses an action of another view, so its canvas may call it with beseem.views.call(viewId, actionId, input). Actions that run a task also need the user's approval in the view settings.",
+            input_schema: json!({
+                "type": "object",
+                "properties": { "view_id": { "type": "string" }, "action_id": { "type": "string" } },
+                "required": ["view_id", "action_id"],
+            }),
+        },
+        ToolDef {
+            name: "action_call",
+            description: "Call an action this view uses that reads data (store_key, store_prefix), to see what it returns. Actions that run a task are called from the canvas only.",
+            input_schema: json!({
+                "type": "object",
+                "properties": { "view_id": { "type": "string" }, "action_id": { "type": "string" }, "input": { "type": "object" } },
+                "required": ["view_id", "action_id"],
+            }),
+        },
     ]
 }
 
@@ -113,15 +219,42 @@ pub fn definitions() -> Vec<ToolDef> {
 pub struct ViewToolkit {
     orch: Arc<Orchestrator>,
     run_id: String,
+    kind: ToolkitKind,
+    result_saved: AtomicBool,
 }
 
 impl ViewToolkit {
-    pub fn new(orch: Arc<Orchestrator>, run_id: String) -> Self {
-        Self { orch, run_id }
+    pub fn new(orch: Arc<Orchestrator>, run_id: String, kind: ToolkitKind) -> Self {
+        Self { orch, run_id, kind, result_saved: AtomicBool::new(false) }
     }
 
     pub fn run_id(&self) -> &str {
         &self.run_id
+    }
+
+    pub fn kind(&self) -> ToolkitKind {
+        self.kind
+    }
+
+    pub fn definitions(&self) -> Vec<ToolDef> {
+        definitions(self.kind)
+    }
+
+    /// A task run called task_result.
+    pub fn result_saved(&self) -> bool {
+        self.result_saved.load(Ordering::SeqCst)
+    }
+
+    /// Dispatches a command on behalf of this run, while it is still running.
+    fn dispatch(&self, mut command: Value) -> Result<()> {
+        self.orch.read(|store| self.context(store).map(|_| ()))?;
+        command["commandId"] = json!(format!("cmd_{}", uuid::Uuid::new_v4().simple()));
+        let result = self.orch.dispatch(command);
+        if !result.ok {
+            let message = result.message.map(|m| m.to_string()).unwrap_or_default();
+            bail!("refused ({}): {message}", result.code.unwrap_or_default());
+        }
+        Ok(())
     }
 
     /// The run and its view, if the run may still change the view.
@@ -153,6 +286,9 @@ impl ViewToolkit {
         let str_arg = |key: &str| -> Result<String> {
             args.get(key).and_then(Value::as_str).map(str::to_string).ok_or_else(|| anyhow!("missing string argument `{key}`"))
         };
+        if !definitions(self.kind).iter().any(|t| t.name == name) {
+            bail!("Unknown tool `{name}`.");
+        }
         match name {
             "view_read" => self.orch.read(|store| {
                 let (_, view) = self.context(store)?;
@@ -163,6 +299,9 @@ impl ViewToolkit {
                     "currentVersion": view.current_version,
                     "promptDock": view.layout.prompt_dock,
                     "storeKeys": keys,
+                    "tasks": view.tasks,
+                    "sharedActions": view.actions,
+                    "uses": view.uses,
                     "html": Self::current_html(store, &view),
                 }))?)
             }),
@@ -235,8 +374,127 @@ impl ViewToolkit {
                 })?;
                 Ok(if deleted { format!("Deleted \"{key}\".") } else { format!("Saved \"{key}\".") })
             }
+            "task_result" => {
+                let value = args.get("value").cloned().unwrap_or(Value::Null);
+                if value.to_string().len() > MAX_STORE_VALUE_BYTES {
+                    bail!("Value too large.");
+                }
+                let key = self.orch.commit(|store| {
+                    let (run, view) = self.context(store)?;
+                    let task = view.tasks.iter().find(|t| Some(&t.definition.id) == run.task_id.as_ref());
+                    let Some(task) = task else { bail!("This task no longer exists.") };
+                    let key = fill_key(&task.definition.output_key, run.task_input.as_ref().unwrap_or(&Value::Null));
+                    Ok(Some(Commit {
+                        writes: vec![Write::SetStoreValue { view_id: view.id.clone(), key: key.clone(), value, at: now_iso() }],
+                        events: vec![DomainEvent::ViewStoreChanged { view_id: view.id, key }],
+                        ..Default::default()
+                    }))
+                });
+                key?;
+                self.result_saved.store(true, Ordering::SeqCst);
+                Ok("Result saved. The task is done.".into())
+            }
+            "task_define" => {
+                let id = str_arg("id")?;
+                let existing = self.orch.read(|store| {
+                    let (_, view) = self.context(store)?;
+                    Ok::<_, anyhow::Error>(view.tasks.into_iter().find(|t| t.definition.id == id))
+                })?;
+                let model = match args.get("model").filter(|m| !m.is_null()) {
+                    Some(model) => serde_json::from_value(model.clone()).map_err(|e| anyhow!("invalid model: {e}"))?,
+                    None => existing.as_ref().map(|t| t.definition.model.clone()).unwrap_or(TaskModel::Fast),
+                };
+                let task = json!({
+                    "id": id,
+                    "label": str_arg("label")?,
+                    "instructions": str_arg("instructions")?,
+                    "input": args.get("input").filter(|v| !v.is_null()).cloned().unwrap_or_else(|| json!({})),
+                    "outputKey": str_arg("output_key")?,
+                    "trigger": args.get("trigger").cloned().unwrap_or(Value::Null),
+                    "model": model,
+                    "enabled": existing.as_ref().map(|t| t.definition.enabled).unwrap_or(true),
+                });
+                let view_id = self.view_id()?;
+                self.dispatch(json!({ "type": "view.task.save", "viewId": view_id, "author": "ai", "task": task }))?;
+                Ok(format!("Task \"{id}\" saved."))
+            }
+            "task_remove" => {
+                let id = str_arg("id")?;
+                self.dispatch(json!({ "type": "view.task.remove", "viewId": self.view_id()?, "taskId": id }))?;
+                Ok(format!("Task \"{id}\" removed."))
+            }
+            "action_define" => {
+                let id = str_arg("id")?;
+                let action = json!({
+                    "id": id,
+                    "label": str_arg("label")?,
+                    "description": args.get("description").and_then(Value::as_str).unwrap_or_default(),
+                    "input": args.get("input").filter(|v| !v.is_null()).cloned().unwrap_or_else(|| json!({})),
+                    "implementation": args.get("implementation").cloned().unwrap_or(Value::Null),
+                });
+                self.dispatch(json!({ "type": "view.action.save", "viewId": self.view_id()?, "action": action }))?;
+                Ok(format!("Action \"{id}\" exposed to the other views of the workspace."))
+            }
+            "action_remove" => {
+                let id = str_arg("id")?;
+                let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
+                self.dispatch(json!({ "type": "view.action.remove", "viewId": self.view_id()?, "actionId": id, "force": force }))?;
+                Ok(format!("Action \"{id}\" is no longer exposed."))
+            }
+            "actions_catalog" => self.orch.read(|store| {
+                let (_, view) = self.context(store)?;
+                let others: Vec<Value> = store
+                    .views_in_workspace(&view.workspace_id)
+                    .into_iter()
+                    .filter(|v| v.id != view.id && v.archived_at.is_none() && !v.actions.is_empty())
+                    .map(|v| {
+                        json!({
+                            "viewId": v.id,
+                            "viewTitle": v.title,
+                            "actions": v.actions.iter().map(|a| json!({
+                                "id": a.definition.id,
+                                "label": a.definition.label,
+                                "description": a.definition.description,
+                                "input": a.definition.input,
+                                "kind": a.definition.implementation,
+                            })).collect::<Vec<_>>(),
+                        })
+                    })
+                    .collect();
+                Ok(serde_json::to_string_pretty(&json!({ "otherViews": others, "thisViewUses": view.uses }))?)
+            }),
+            "action_use" => {
+                let (target, action) = (str_arg("view_id")?, str_arg("action_id")?);
+                self.dispatch(json!({ "type": "view.link.add", "viewId": self.view_id()?, "targetViewId": target, "actionId": action }))?;
+                let needs_approval = self.orch.read(|s| {
+                    s.view(&target).and_then(|v| v.actions.into_iter().find(|a| a.definition.id == action)).map(|a| a.definition.implementation.needs_approval())
+                });
+                Ok(if needs_approval == Some(true) {
+                    "Declared. This action runs a task: the user must allow it in the view settings (Links tab) before the canvas can call it. Tell the user.".into()
+                } else {
+                    "Declared. The canvas can call it with beseem.views.call(viewId, actionId, input).".into()
+                })
+            }
+            "action_call" => {
+                let (target, action) = (str_arg("view_id")?, str_arg("action_id")?);
+                let input = args.get("input").cloned().unwrap_or_else(|| json!({}));
+                let outcome = self.orch.read(|store| {
+                    let (_, view) = self.context(store)?;
+                    crate::actions::resolve(store, &view.id, &target, &action, &input)
+                })?;
+                match outcome {
+                    crate::actions::ActionOutcome::Value(value) => Ok(serde_json::to_string_pretty(&value)?),
+                    crate::actions::ActionOutcome::RunTask { .. } => {
+                        Ok("This action runs an AI task: call it from the canvas with beseem.views.call.".into())
+                    }
+                }
+            }
             other => bail!("Unknown tool `{other}`."),
         }
+    }
+
+    fn view_id(&self) -> Result<String> {
+        self.orch.read(|store| self.context(store).map(|(_, view)| view.id))
     }
 
     /// Creates a new version from the current state, atomically.

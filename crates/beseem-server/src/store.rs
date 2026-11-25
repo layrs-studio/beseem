@@ -105,11 +105,19 @@ impl<'c> Store<'c> {
 
     pub fn runs_for_view(&self, view_id: &str, limit: u32) -> Vec<Run> {
         let mut list: Vec<Run> = self.many(
-            "SELECT data FROM runs WHERE view_id = ?1 ORDER BY created_at DESC LIMIT ?2",
+            "SELECT data FROM runs WHERE view_id = ?1 AND json_extract(data, '$.kind') != 'task' ORDER BY created_at DESC LIMIT ?2",
             params![view_id, limit],
         );
         list.reverse();
         list
+    }
+
+    /// The latest run of each task of a view.
+    pub fn last_task_runs(&self, view_id: &str) -> Vec<Run> {
+        self.many(
+            "SELECT data FROM runs r WHERE view_id = ?1 AND json_extract(data, '$.kind') = 'task'              AND created_at = (SELECT MAX(created_at) FROM runs WHERE view_id = r.view_id                                AND json_extract(data, '$.taskId') = json_extract(r.data, '$.taskId'))",
+            [view_id],
+        )
     }
 
     pub fn item(&self, id: &str) -> Option<Item> {
@@ -222,6 +230,23 @@ impl<'c> Store<'c> {
 }
 
 impl ReadModel for Store<'_> {
+    fn views_in_workspace(&self, workspace_id: &str) -> Vec<View> {
+        self.many("SELECT data FROM views WHERE workspace_id = ?1", [workspace_id])
+    }
+
+    fn task_runs_since(&self, view_id: &str, since: &str) -> u32 {
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM runs WHERE view_id = ?1 AND created_at >= ?2 AND json_extract(data, '$.kind') = 'task'",
+                params![view_id, since],
+                |r| r.get(0),
+            )
+            .unwrap_or_else(|error| {
+                self.failed(&error, "runs");
+                u32::MAX
+            })
+    }
+
     fn workspace(&self, id: &str) -> Option<Workspace> {
         self.one("SELECT data FROM workspaces WHERE id = ?1", id)
     }

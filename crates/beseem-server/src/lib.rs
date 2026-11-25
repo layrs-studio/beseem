@@ -2,6 +2,7 @@
 //! providers driven through their CLIs, the per-turn MCP gateway and the web app's
 //! JSON-RPC socket. Used by the `beseem-server` binary and the desktop shell.
 
+pub mod actions;
 pub mod app;
 pub mod db;
 pub mod mcp;

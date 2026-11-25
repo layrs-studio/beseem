@@ -60,6 +60,21 @@ async fn main() -> anyhow::Result<()> {
         if run.status != RunStatus::Completed || view.current_version == 0 {
             failures += 1;
         }
+
+        // A background task with the fast model, outside the conversation.
+        let saved = app.orch.dispatch(json!({
+            "type": "view.task.save", "commandId": format!("t-{p}"), "viewId": view.id, "author": "user",
+            "task": { "id": "summarize", "label": "Résumer", "input": { "text": "string" }, "outputKey": "summaries/latest",
+                      "instructions": "Summarize the given text in one short sentence, in French. The result is that sentence, as a JSON string.",
+                      "trigger": { "kind": "manual" }, "model": { "mode": "fast" } }
+        }));
+        let started = Instant::now();
+        let text = "Bonjour, la réunion budget de jeudi est déplacée à vendredi 10h, salle B. Merci de confirmer votre présence.";
+        let reply = beseem_server::actions::run_task(&app.orch, &view.id, "summarize", json!({ "text": text }), Duration::from_secs(300)).await?;
+        println!("  {p} task (saved {}): {:?} {:?} in {}s -> {}", saved.ok, reply.status, reply.error, started.elapsed().as_secs(), reply.value);
+        if reply.status != Some(RunStatus::Completed) {
+            failures += 1;
+        }
     }
     server.shutdown.cancel();
     app.stop().await;

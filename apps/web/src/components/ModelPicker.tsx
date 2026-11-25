@@ -1,4 +1,4 @@
-import type { ModelOption, ModelSelection, Workspace } from "@beseem/contracts";
+import type { ModelOption, ModelSelection, TaskModel, Workspace } from "@beseem/contracts";
 import { useEffect, useState } from "react";
 import { t, tm } from "../i18n/index.ts";
 import { store, useStore } from "../state/store.ts";
@@ -88,6 +88,66 @@ export function ModelPicker({
               <option key={m.id || "default"} value={`${account.id}::${m.id}`}>
                 {tm(m.label)}
                 {m.hint && !compact ? ` — ${tm(m.hint)}` : ""}
+              </option>
+            ))}
+          </optgroup>
+        );
+      })}
+    </select>
+  );
+}
+
+/** Model of a task: the fast model (default), the view's model, or a chosen one. */
+export function TaskModelPicker({
+  workspace,
+  value,
+  onChange,
+}: {
+  workspace: Workspace;
+  value: TaskModel;
+  onChange: (value: TaskModel) => void;
+}) {
+  const accounts = useStore((s) => s.accounts);
+  const [models, setModels] = useState<Record<string, ModelOption[]>>({});
+  const usable = workspace.accountIds.map((id) => accounts[id]).filter((a) => a !== undefined);
+  useEffect(() => {
+    let alive = true;
+    for (const account of usable) {
+      void loadModels(account.id).then((list) => {
+        if (alive) setModels((m) => ({ ...m, [account.id]: list }));
+      });
+    }
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [usable.map((a) => a.id).join(",")]);
+
+  const encoded = value.mode === "custom" ? `custom::${value.selection.accountId}::${value.selection.model}` : value.mode;
+  return (
+    <select
+      className="model-picker"
+      value={encoded}
+      aria-label={t("task.model")}
+      onChange={(e) => {
+        const [mode, accountId, model] = e.target.value.split("::");
+        if (mode === "fast" || mode === "view") onChange({ mode });
+        else onChange({ mode: "custom", selection: { accountId: accountId!, model: model ?? "" } });
+      }}
+    >
+      <option value="fast">{t("task.modelFast")}</option>
+      <option value="view">{t("task.modelView")}</option>
+      {usable.map((account) => {
+        const list: ModelOption[] = models[account.id] ?? [{ id: "", label: { key: "model.default", params: {} }, hint: null }];
+        const known = value.mode !== "custom" || value.selection.accountId !== account.id || list.some((m) => m.id === value.selection.model);
+        const options: ModelOption[] = known
+          ? list
+          : [...list, { id: value.mode === "custom" ? value.selection.model : "", label: { key: "raw", params: { text: value.mode === "custom" ? value.selection.model : "" } }, hint: null }];
+        return (
+          <optgroup key={account.id} label={account.label}>
+            {options.map((m) => (
+              <option key={m.id || "default"} value={`custom::${account.id}::${m.id}`}>
+                {tm(m.label)}
               </option>
             ))}
           </optgroup>

@@ -8,12 +8,14 @@ pub mod events;
 pub mod memory;
 pub mod message;
 pub mod rpc;
+pub mod tasks;
 
 pub use commands::{Command, CommandResult};
 pub use decide::{decide, Decision, EffectKind, EffectRequest, ReadModel, Signal, Write};
 pub use entities::*;
 pub use events::{DomainEvent, EventEnvelope};
 pub use message::Message;
+pub use tasks::*;
 
 /// A command refused by the decision step: a machine-readable `code` and a message
 /// for the user.

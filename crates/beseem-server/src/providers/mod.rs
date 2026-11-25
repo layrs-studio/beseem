@@ -55,6 +55,10 @@ pub struct TurnInput {
 pub trait ProviderAdapter: Send + Sync {
     fn kind(&self) -> ProviderKind;
     fn models(&self, account: &Account) -> Vec<ModelOption>;
+    /// Model id of the provider's fast, economical model ("" = the default model).
+    fn fast_model(&self, _account: &Account) -> String {
+        String::new()
+    }
     /// Starts the turn; events arrive on the receiver, which closes when the turn ends.
     fn run_turn(&self, input: TurnInput) -> mpsc::Receiver<ProviderEvent>;
 }

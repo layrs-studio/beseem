@@ -3,6 +3,7 @@
 //! interrupted, "[fail]" fails; otherwise it writes a small canvas echoing the prompt.
 
 use super::{ProviderAdapter, ProviderEvent, TurnInput};
+use crate::tools::ToolkitKind;
 use beseem_core::rpc::ModelOption;
 use beseem_core::{Account, Message, ProviderKind, ToolCallStatus};
 use serde_json::json;
@@ -29,8 +30,20 @@ impl ProviderAdapter for FakeAdapter {
                 input.cancel.cancelled().await;
                 return;
             }
-            if input.prompt.contains("[fail]") {
+            if input.prompt.contains("[fail]") || input.instructions.contains("[fail]") {
                 let _ = tx.send(ProviderEvent::Failed(Message::raw("Simulated failure."))).await;
+                return;
+            }
+            if input.toolkit.kind() == ToolkitKind::Task {
+                if input.instructions.contains("[slow]") {
+                    input.cancel.cancelled().await;
+                    return;
+                }
+                if !input.instructions.contains("[no result]") {
+                    let input_line = input.prompt.lines().last().unwrap_or_default().to_string();
+                    input.toolkit.call("task_result", json!({ "value": format!("Simulated result for {input_line}") })).await;
+                }
+                let _ = tx.send(ProviderEvent::Completed).await;
                 return;
             }
             let tool = |key: &str, name: &str, status| ProviderEvent::Tool { key: key.into(), name: name.into(), status };

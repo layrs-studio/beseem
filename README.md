@@ -11,6 +11,8 @@ You bring your own AI subscriptions: Claude (through Claude Code) and ChatGPT (t
 - **Workspace** — groups the views of one big subject ("Work", "Personal"). The unit of isolation: it only uses the AI accounts attributed to it.
 - **View** — a canvas (a self-contained HTML document in a sandboxed iframe) born from a need. Every change is a new **version**; any version can be restored. A view has its own small data store, read by the canvas through `window.beseem.store`.
 - **Run** — one AI turn on a view. Turns of a view are queued and run one at a time; a running turn can be stopped.
+- **Tasks** — small AI jobs a view declares (summarize an item, sort entries, a morning digest). They run in the background, outside the view's conversation, on demand from the canvas (`beseem.tasks.run`) or on a schedule, with a fast and economical model unless the user picks another one in the view settings. The AI and the user can both edit them.
+- **Shared actions** — a view is private by default; it can expose actions (read some of its data, or run one of its tasks) to the other views of its workspace. A view must declare what it uses, and actions that run a task need the user's permission (view settings, Links tab).
 - **Accounts** — your Claude / ChatGPT logins. The login already on your PC is reused; each account you add gets its own isolated config home, so two Claude accounts never mix.
 
 ## Getting started

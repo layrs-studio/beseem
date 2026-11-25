@@ -4,6 +4,7 @@ import { t, tn, type Key } from "../i18n/index.ts";
 import { navigate, type Route } from "../router.ts";
 import { newId, run, useStore } from "../state/store.ts";
 import { Button, Dialog, ErrorNote, errorMessage } from "./ui.tsx";
+import { triggerLabel } from "./ViewSettings.tsx";
 
 const STATUS_HINT: Record<View["status"], Key | null> = {
   idle: null,
@@ -91,6 +92,9 @@ export function Sidebar({
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
     [views, workspace.id],
   );
+  const scheduled = workspaceViews.flatMap((v) =>
+    v.tasks.filter((task) => task.enabled && task.trigger.kind !== "manual").map((task) => ({ view: v, task })),
+  );
   const usedAccounts = workspace.accountIds.map((id) => accounts[id]).filter((a) => a !== undefined);
 
   return (
@@ -147,7 +151,18 @@ export function Sidebar({
 
       <div className="side-section">
         <div className="side-title">{t("sidebar.scheduled")}</div>
-        <p className="muted small side-empty">{t("sidebar.scheduledSoon")}</p>
+        {scheduled.length === 0 && <p className="muted small side-empty">{t("sidebar.noScheduled")}</p>}
+        {scheduled.map(({ view: v, task }) => (
+          <button
+            key={`${v.id}:${task.id}`}
+            className="side-item"
+            onClick={() => navigate({ name: "view", viewId: v.id })}
+            title={`${v.title} · ${task.label}`}
+          >
+            <span className="side-label">{task.label}</span>
+            <span className="side-hint">{triggerLabel(task.trigger)}</span>
+          </button>
+        ))}
       </div>
 
       <div className="side-footer">
