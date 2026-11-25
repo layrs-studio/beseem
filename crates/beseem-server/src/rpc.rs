@@ -428,6 +428,17 @@ async fn handle(app: &Arc<App>, conn: &Conn, method: &str, params: Value) -> Res
             };
             serde_json::to_value(reply)?
         }
+        "memory.snapshot" => {
+            let workspace_id = id_param(&params, "workspaceId")?;
+            app.orch.read(|s| crate::memory::snapshot(s, workspace_id))
+        }
+        "memory.ingest" => {
+            let workspace_id = id_param(&params, "workspaceId")?;
+            let request: beseem_core::IngestRequest = serde_json::from_value(params.get("request").cloned().unwrap_or(Value::Null))
+                .map_err(|_| rpc_error("invalid_params", "`request` is invalid"))?;
+            let id = app.memory.queue_ingest(workspace_id, request).map_err(|e| rpc_error("refused", &e.to_string()))?;
+            json!({ "ingestId": id })
+        }
         "system.openExternal" => {
             // Sign-in pages and help links only: https, no credentials in the URL.
             let raw = params.get("url").and_then(Value::as_str).unwrap_or_default();

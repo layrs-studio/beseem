@@ -3,6 +3,7 @@
 //! by a command are chosen by the client too, so a retry never creates a duplicate.
 
 use crate::entities::ModelSelection;
+use crate::memory_graph::{EdgeKind, EdgeStatus, EntityKind};
 use crate::tasks::{ActionDefinition, Author, TaskDefinition};
 use crate::{Message, Rejection};
 use serde::{Deserialize, Serialize};
@@ -206,6 +207,89 @@ pub struct ViewLinkRemove {
     pub action_id: String,
 }
 
+/// The user writes or edits a fact of the workspace's profile.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct MemoryFactSave {
+    pub command_id: String,
+    pub workspace_id: String,
+    pub node_id: String,
+    pub text: String,
+}
+
+/// The user writes or edits an entry of the lexicon.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct MemoryEntitySave {
+    pub command_id: String,
+    pub workspace_id: String,
+    pub node_id: String,
+    pub name: String,
+    pub entity_kind: EntityKind,
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    #[serde(default)]
+    pub note: String,
+}
+
+/// Renames a topic or an entry, or rewrites its summary.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct MemoryNodeEdit {
+    pub command_id: String,
+    pub workspace_id: String,
+    pub node_id: String,
+    pub title: String,
+    pub body: String,
+}
+
+/// Forgets a fact, an entity, a topic or an entry, with its links.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct MemoryNodeRemove {
+    pub command_id: String,
+    pub workspace_id: String,
+    pub node_id: String,
+}
+
+/// Accepts (active) or refuses (rejected, never proposed again) a link.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct MemoryEdgeSet {
+    pub command_id: String,
+    pub workspace_id: String,
+    pub edge_id: String,
+    pub status: EdgeStatus,
+}
+
+/// The user links two elements.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct MemoryEdgeAdd {
+    pub command_id: String,
+    pub workspace_id: String,
+    pub from: String,
+    pub to: String,
+    pub kind: EdgeKind,
+}
+
+/// Files an entry under another topic, or none ("to sort").
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct MemoryEntryMove {
+    pub command_id: String,
+    pub workspace_id: String,
+    pub entry_id: String,
+    pub topic_id: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "type")]
 #[ts(export)]
@@ -246,6 +330,20 @@ pub enum Command {
     ViewLinkApprove(ViewLinkApprove),
     #[serde(rename = "view.link.remove")]
     ViewLinkRemove(ViewLinkRemove),
+    #[serde(rename = "memory.fact.save")]
+    MemoryFactSave(MemoryFactSave),
+    #[serde(rename = "memory.entity.save")]
+    MemoryEntitySave(MemoryEntitySave),
+    #[serde(rename = "memory.node.edit")]
+    MemoryNodeEdit(MemoryNodeEdit),
+    #[serde(rename = "memory.node.remove")]
+    MemoryNodeRemove(MemoryNodeRemove),
+    #[serde(rename = "memory.edge.set")]
+    MemoryEdgeSet(MemoryEdgeSet),
+    #[serde(rename = "memory.edge.add")]
+    MemoryEdgeAdd(MemoryEdgeAdd),
+    #[serde(rename = "memory.entry.move")]
+    MemoryEntryMove(MemoryEntryMove),
     #[serde(rename = "run.interrupt")]
     RunInterrupt(RunInterrupt),
 }
@@ -325,6 +423,13 @@ impl Command {
             Command::ViewLinkAdd(c) => &c.command_id,
             Command::ViewLinkApprove(c) => &c.command_id,
             Command::ViewLinkRemove(c) => &c.command_id,
+            Command::MemoryFactSave(c) => &c.command_id,
+            Command::MemoryEntitySave(c) => &c.command_id,
+            Command::MemoryNodeEdit(c) => &c.command_id,
+            Command::MemoryNodeRemove(c) => &c.command_id,
+            Command::MemoryEdgeSet(c) => &c.command_id,
+            Command::MemoryEdgeAdd(c) => &c.command_id,
+            Command::MemoryEntryMove(c) => &c.command_id,
             Command::RunInterrupt(c) => &c.command_id,
         }
     }
@@ -401,6 +506,44 @@ impl Command {
                 id(view_id, "viewId")?;
                 id(target_view_id, "targetViewId")?;
                 id(action_id, "actionId")?;
+            }
+            Command::MemoryFactSave(c) => {
+                id(&c.workspace_id, "workspaceId")?;
+                id(&c.node_id, "nodeId")?;
+                text(&mut c.text, "text", 500)?;
+            }
+            Command::MemoryEntitySave(c) => {
+                id(&c.workspace_id, "workspaceId")?;
+                id(&c.node_id, "nodeId")?;
+                text(&mut c.name, "name", 120)?;
+                c.note = c.note.trim().chars().take(2000).collect();
+                c.aliases = c.aliases.iter().map(|a| a.trim().chars().take(120).collect::<String>()).filter(|a| !a.is_empty()).take(30).collect();
+            }
+            Command::MemoryNodeEdit(c) => {
+                id(&c.workspace_id, "workspaceId")?;
+                id(&c.node_id, "nodeId")?;
+                text(&mut c.title, "title", 300)?;
+                c.body = c.body.trim().chars().take(8000).collect();
+            }
+            Command::MemoryNodeRemove(c) => {
+                id(&c.workspace_id, "workspaceId")?;
+                id(&c.node_id, "nodeId")?;
+            }
+            Command::MemoryEdgeSet(c) => {
+                id(&c.workspace_id, "workspaceId")?;
+                id(&c.edge_id, "edgeId")?;
+            }
+            Command::MemoryEdgeAdd(c) => {
+                id(&c.workspace_id, "workspaceId")?;
+                id(&c.from, "from")?;
+                id(&c.to, "to")?;
+            }
+            Command::MemoryEntryMove(c) => {
+                id(&c.workspace_id, "workspaceId")?;
+                id(&c.entry_id, "entryId")?;
+                if let Some(topic) = &c.topic_id {
+                    id(topic, "topicId")?;
+                }
             }
             Command::RunInterrupt(c) => id(&c.run_id, "runId")?,
         }

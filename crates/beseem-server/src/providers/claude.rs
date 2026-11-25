@@ -187,8 +187,10 @@ impl ProviderAdapter for ClaudeAdapter {
 async fn run(input: &TurnInput, tx: &mpsc::Sender<ProviderEvent>) -> anyhow::Result<()> {
     // Secrets and long texts go through files in the view's folder, not the command line.
     let dir = &input.working_directory;
-    let mcp_path = dir.join(".beseem-mcp.json");
-    let instructions_path = dir.join(".beseem-instructions.md");
+    // One pair of files per turn: a task and a conversation of the same view can run at once.
+    let turn = uuid::Uuid::new_v4().simple().to_string();
+    let mcp_path = dir.join(format!(".beseem-mcp-{turn}.json"));
+    let instructions_path = dir.join(format!(".beseem-instructions-{turn}.md"));
     let mcp_config = json!({
         "mcpServers": {
             MCP_SERVER_NAME: {

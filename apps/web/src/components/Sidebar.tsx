@@ -166,6 +166,9 @@ export function Sidebar({
       </div>
 
       <div className="side-footer">
+        <button className={`side-item ${route.name === "memory" ? "active" : ""}`} onClick={() => navigate({ name: "memory" })}>
+          <span className="side-label">{t("sidebar.memory")}</span>
+        </button>
         <button className="side-item" onClick={onOpenSettings}>
           <span className="side-label">{t("sidebar.accounts")}</span>
           <span className="side-hint">

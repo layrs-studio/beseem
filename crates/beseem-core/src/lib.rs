@@ -6,6 +6,7 @@ pub mod decide;
 pub mod entities;
 pub mod events;
 pub mod memory;
+pub mod memory_graph;
 pub mod message;
 pub mod rpc;
 pub mod tasks;
@@ -15,6 +16,7 @@ pub use decide::{decide, Decision, EffectKind, EffectRequest, ReadModel, Signal,
 pub use entities::*;
 pub use events::{DomainEvent, EventEnvelope};
 pub use message::Message;
+pub use memory_graph::*;
 pub use tasks::*;
 
 /// A command refused by the decision step: a machine-readable `code` and a message

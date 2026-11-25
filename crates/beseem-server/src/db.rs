@@ -78,6 +78,64 @@ const MIGRATIONS: &[(u32, &str, &str)] = &[
     "#,
     ),
     (2, "version_restored_from", "ALTER TABLE view_versions ADD COLUMN restored_from INTEGER;"),
+    (
+        3,
+        "workspace_memory",
+        r#"
+    CREATE TABLE memory_nodes (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        data TEXT NOT NULL
+    );
+    CREATE INDEX memory_nodes_by_workspace ON memory_nodes(workspace_id, kind, updated_at);
+    CREATE INDEX memory_nodes_by_thread ON memory_nodes(workspace_id, json_extract(data, '$.source.threadKey'));
+    CREATE TABLE memory_edges (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        from_id TEXT NOT NULL,
+        to_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        status TEXT NOT NULL,
+        data TEXT NOT NULL
+    );
+    CREATE INDEX memory_edges_from ON memory_edges(from_id);
+    CREATE INDEX memory_edges_to ON memory_edges(to_id);
+    CREATE INDEX memory_edges_by_workspace ON memory_edges(workspace_id, status);
+    -- Names and aliases of entities, normalized: how text is matched to the lexicon.
+    CREATE TABLE memory_aliases (
+        workspace_id TEXT NOT NULL,
+        alias TEXT NOT NULL,
+        node_id TEXT NOT NULL,
+        PRIMARY KEY (workspace_id, alias, node_id)
+    );
+    CREATE INDEX memory_aliases_by_node ON memory_aliases(node_id);
+    -- Source references already ingested: ingesting one again updates its entry.
+    CREATE TABLE memory_sources (
+        workspace_id TEXT NOT NULL,
+        source TEXT NOT NULL,
+        node_id TEXT NOT NULL,
+        PRIMARY KEY (workspace_id, source)
+    );
+    CREATE INDEX memory_sources_by_node ON memory_sources(node_id);
+    CREATE VIRTUAL TABLE memory_fts USING fts5(
+        node_id UNINDEXED, workspace_id UNINDEXED, kind UNINDEXED, text,
+        tokenize = 'unicode61 remove_diacritics 2'
+    );
+    CREATE TABLE memory_ingests (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        entry_id TEXT,
+        error TEXT,
+        request TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    CREATE INDEX memory_ingests_by_workspace ON memory_ingests(workspace_id, created_at);
+    "#,
+    ),
 ];
 
 /// One connection behind a mutex: every state change is a short synchronous

@@ -87,6 +87,31 @@ pub fn friendly_error(provider: ProviderKind, raw: &str) -> Message {
     Message::new(key).with("provider", provider.display_name()).with("detail", raw.trim())
 }
 
+/// The simulated provider's answer to memory work: files the item under the first
+/// candidate topic (or a new one named after its first words), summaries are the
+/// latest entry. Deterministic, for tests and demos.
+pub fn fake_memory_answer(instructions: &str, prompt: &str) -> String {
+    if instructions.contains("summarize a topic") {
+        let entry = prompt.split("## Entries, newest first\n").nth(1).and_then(|e| e.lines().next()).unwrap_or_default();
+        return format!("Latest: {}", entry.trim_start_matches("- "));
+    }
+    let item = prompt.split("## Item\n").nth(1).unwrap_or_default();
+    let first_line = item.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().trim();
+    let candidate = prompt.lines().find_map(|l| l.strip_prefix("- topic [").and_then(|r| r.split(']').next()));
+    let topic = match candidate {
+        Some(id) => serde_json::json!({ "id": id }),
+        None => serde_json::json!({ "new": { "title": first_line.split_whitespace().take(4).collect::<Vec<_>>().join(" ") } }),
+    };
+    serde_json::json!({
+        "topic": topic,
+        "topicConfidence": 0.9,
+        "entry": { "summary": first_line.chars().take(120).collect::<String>(), "facts": [], "dates": [] },
+        "entities": [],
+        "links": [],
+    })
+    .to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

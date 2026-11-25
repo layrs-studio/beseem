@@ -13,6 +13,7 @@ You bring your own AI subscriptions: Claude (through Claude Code) and ChatGPT (t
 - **Run** — one AI turn on a view. Turns of a view are queued and run one at a time; a running turn can be stopped.
 - **Tasks** — small AI jobs a view declares (summarize an item, sort entries, a morning digest). They run in the background, outside the view's conversation, on demand from the canvas (`beseem.tasks.run`) or on a schedule, with a fast and economical model unless the user picks another one in the view settings. The AI and the user can both edit them.
 - **Shared actions** — a view is private by default; it can expose actions (read some of its data, or run one of its tasks) to the other views of its workspace. A view must declare what it uses, and actions that run a task need the user's permission (view settings, Links tab).
+- **Memory** — each workspace remembers how the person works (profile facts, always given to the AI), who and what they deal with (lexicon: names, acronyms, email addresses), and past subjects (topics with a living summary, and entries), all joined by typed links. Nothing is ingested in bulk: views, tasks or the user hand over what matters (`memory_ingest`); a fast model summarizes and files each item in one call, after everything that can be linked without AI (same thread, known names) is linked. Before each AI turn, a local search (lexicon, full-text, graph neighbours) gives the AI a small packet of pointers; it opens more with capped tools. The Memory page shows and corrects everything; uncertain links wait for the user, and refused ones are never proposed again.
 - **Accounts** — your Claude / ChatGPT logins. The login already on your PC is reused; each account you add gets its own isolated config home, so two Claude accounts never mix.
 
 ## Getting started
@@ -56,6 +57,7 @@ To add a language, copy `apps/web/src/i18n/en.ts` to a new catalog and register 
 ```bash
 cargo test --workspace                                       # simulated AI
 cargo run -p beseem-server --example smoke_real -- claude    # ONE small real turn with your logged-in account
+cargo run -p beseem-server --example smoke_memory             # three emails filed by the memory with your Claude account
 pnpm gen:types                                               # regenerate TypeScript types from Rust
 ```
 

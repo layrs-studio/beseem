@@ -202,6 +202,52 @@ impl<'c> Store<'c> {
             }
             // Version bodies and store values come as `Write`s in the same commit.
             DomainEvent::ViewVersionAdded { .. } | DomainEvent::ViewStoreChanged { .. } => {}
+            DomainEvent::MemoryNodeUpserted { node } => {
+                self.conn.execute(
+                    "INSERT INTO memory_nodes (id, workspace_id, kind, updated_at, data) VALUES (?1, ?2, ?3, ?4, ?5) \
+                     ON CONFLICT(id) DO UPDATE SET updated_at = excluded.updated_at, data = excluded.data",
+                    params![node.id, node.workspace_id, node.kind.as_str(), node.updated_at, json(node)],
+                )?;
+                self.unindex_node(&node.id)?;
+                let mut text = format!("{}\n{}", node.title, node.body);
+                if node.kind == NodeKind::Entity {
+                    let mut names = vec![normalize_name(&node.title)];
+                    names.extend(node.aliases.iter().map(|a| normalize_name(a)));
+                    for alias in names.into_iter().filter(|a| a.chars().count() >= 2) {
+                        self.conn.execute(
+                            "INSERT OR IGNORE INTO memory_aliases (workspace_id, alias, node_id) VALUES (?1, ?2, ?3)",
+                            params![node.workspace_id, alias, node.id],
+                        )?;
+                    }
+                    text.push('\n');
+                    text.push_str(&node.aliases.join(" "));
+                }
+                if let Some(source) = &node.source {
+                    self.conn.execute(
+                        "INSERT INTO memory_sources (workspace_id, source, node_id) VALUES (?1, ?2, ?3) \
+                         ON CONFLICT(workspace_id, source) DO UPDATE SET node_id = excluded.node_id",
+                        params![node.workspace_id, format!("{}:{}", source.kind, source.reference), node.id],
+                    )?;
+                }
+                self.conn.execute(
+                    "INSERT INTO memory_fts (node_id, workspace_id, kind, text) VALUES (?1, ?2, ?3, ?4)",
+                    params![node.id, node.workspace_id, node.kind.as_str(), text],
+                )?;
+            }
+            DomainEvent::MemoryNodeRemoved { node_id, .. } => {
+                self.conn.execute("DELETE FROM memory_nodes WHERE id = ?1", [node_id])?;
+                self.unindex_node(node_id)?;
+            }
+            DomainEvent::MemoryEdgeUpserted { edge } => {
+                self.conn.execute(
+                    "INSERT INTO memory_edges (id, workspace_id, from_id, to_id, kind, status, data) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+                     ON CONFLICT(id) DO UPDATE SET status = excluded.status, data = excluded.data",
+                    params![edge.id, edge.workspace_id, edge.from, edge.to, edge.kind.as_str(), edge_status(edge.status), json(edge)],
+                )?;
+            }
+            DomainEvent::MemoryEdgeRemoved { edge_id, .. } => {
+                self.conn.execute("DELETE FROM memory_edges WHERE id = ?1", [edge_id])?;
+            }
         }
         Ok(())
     }
@@ -224,12 +270,159 @@ impl<'c> Store<'c> {
             Write::DeleteStoreValue { view_id, key } => {
                 self.conn.execute("DELETE FROM view_store WHERE view_id = ?1 AND key = ?2", params![view_id, key])?;
             }
+            Write::QueueIngest { id, workspace_id, request, at } => {
+                self.conn.execute(
+                    "INSERT INTO memory_ingests (id, workspace_id, status, request, created_at, updated_at) VALUES (?1, ?2, 'queued', ?3, ?4, ?4)",
+                    params![id, workspace_id, json(request), at],
+                )?;
+            }
+            Write::SettleIngest { id, status, entry_id, error, at } => {
+                self.conn.execute(
+                    "UPDATE memory_ingests SET status = ?2, entry_id = ?3, error = ?4, updated_at = ?5 WHERE id = ?1",
+                    params![id, status, entry_id, error, at],
+                )?;
+            }
         }
         Ok(())
     }
 }
 
+fn edge_status(status: EdgeStatus) -> &'static str {
+    match status {
+        EdgeStatus::Active => "active",
+        EdgeStatus::Suggested => "suggested",
+        EdgeStatus::Rejected => "rejected",
+    }
+}
+
+/// A full-text hit.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MemoryHit {
+    pub node_id: String,
+    /// Lower is better (bm25).
+    pub rank: f64,
+    pub snippet: String,
+}
+
+impl Store<'_> {
+    fn unindex_node(&self, node_id: &str) -> rusqlite::Result<()> {
+        self.conn.execute("DELETE FROM memory_aliases WHERE node_id = ?1", [node_id])?;
+        self.conn.execute("DELETE FROM memory_sources WHERE node_id = ?1", [node_id])?;
+        self.conn.execute("DELETE FROM memory_fts WHERE node_id = ?1", [node_id])?;
+        Ok(())
+    }
+
+    pub fn memory_nodes(&self, workspace_id: &str, kind: NodeKind, limit: u32) -> Vec<MemoryNode> {
+        self.many(
+            "SELECT data FROM memory_nodes WHERE workspace_id = ?1 AND kind = ?2 ORDER BY updated_at DESC LIMIT ?3",
+            params![workspace_id, kind.as_str(), limit],
+        )
+    }
+
+    pub fn memory_edges_in(&self, workspace_id: &str, status: EdgeStatus, limit: u32) -> Vec<MemoryEdge> {
+        self.many(
+            "SELECT data FROM memory_edges WHERE workspace_id = ?1 AND status = ?2 LIMIT ?3",
+            params![workspace_id, edge_status(status), limit],
+        )
+    }
+
+    pub fn memory_all_edges(&self, workspace_id: &str, limit: u32) -> Vec<MemoryEdge> {
+        self.many("SELECT data FROM memory_edges WHERE workspace_id = ?1 LIMIT ?2", params![workspace_id, limit])
+    }
+
+    /// Every normalized alias of the workspace's lexicon, with its entity.
+    pub fn memory_aliases(&self, workspace_id: &str) -> Vec<(String, String)> {
+        let result = (|| -> rusqlite::Result<Vec<(String, String)>> {
+            let mut stmt = self.conn.prepare_cached("SELECT alias, node_id FROM memory_aliases WHERE workspace_id = ?1")?;
+            let rows = stmt.query_map([workspace_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect()
+        })();
+        result.unwrap_or_else(|error| {
+            self.failed(&error, "memory_aliases");
+            Vec::new()
+        })
+    }
+
+    pub fn memory_entry_for_source(&self, workspace_id: &str, source: &SourceRef) -> Option<String> {
+        self.conn
+            .query_row(
+                "SELECT node_id FROM memory_sources WHERE workspace_id = ?1 AND source = ?2",
+                params![workspace_id, format!("{}:{}", source.kind, source.reference)],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap_or(None)
+    }
+
+    /// Entries of a thread, oldest first.
+    pub fn memory_thread(&self, workspace_id: &str, thread_key: &str) -> Vec<MemoryNode> {
+        let mut list: Vec<MemoryNode> = self.many(
+            "SELECT data FROM memory_nodes WHERE workspace_id = ?1 AND json_extract(data, '$.source.threadKey') = ?2",
+            params![workspace_id, thread_key],
+        );
+        list.sort_by(|a, b| a.occurred_at.clone().unwrap_or_default().cmp(&b.occurred_at.clone().unwrap_or_default()).then(a.created_at.cmp(&b.created_at)));
+        list
+    }
+
+    /// Full-text search over the workspace's memory. `query` is an FTS5 expression.
+    pub fn memory_search(&self, workspace_id: &str, query: &str, kinds: &[NodeKind], limit: u32) -> Vec<MemoryHit> {
+        let result = (|| -> rusqlite::Result<Vec<(String, String, f64, String)>> {
+            let mut stmt = self.conn.prepare_cached(
+                "SELECT node_id, kind, bm25(memory_fts), snippet(memory_fts, 3, '[', ']', '…', 16) FROM memory_fts \
+                 WHERE memory_fts MATCH ?1 AND workspace_id = ?2 ORDER BY bm25(memory_fts) LIMIT ?3",
+            )?;
+            let rows = stmt.query_map(params![query, workspace_id, limit * 3], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+            rows.collect()
+        })();
+        match result {
+            Ok(rows) => rows
+                .into_iter()
+                .filter(|(_, kind, _, _)| kinds.is_empty() || kinds.iter().any(|k| k.as_str() == kind))
+                .take(limit as usize)
+                .map(|(node_id, _, rank, snippet)| MemoryHit { node_id, rank, snippet })
+                .collect(),
+            // A malformed query is not a broken store.
+            Err(error) => {
+                tracing::debug!(%error, "memory search failed");
+                Vec::new()
+            }
+        }
+    }
+
+    pub fn ingests_since(&self, workspace_id: &str, since: &str) -> u32 {
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM memory_ingests WHERE workspace_id = ?1 AND created_at >= ?2",
+                params![workspace_id, since],
+                |r| r.get(0),
+            )
+            .unwrap_or(u32::MAX)
+    }
+
+    pub fn ingest_request(&self, id: &str) -> Option<(String, IngestRequest, String)> {
+        let row: Option<(String, String, String)> = self
+            .conn
+            .query_row("SELECT workspace_id, request, status FROM memory_ingests WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .optional()
+            .unwrap_or(None);
+        let (workspace_id, request, status) = row?;
+        Some((workspace_id, decode(request)?, status))
+    }
+}
+
 impl ReadModel for Store<'_> {
+    fn memory_node(&self, id: &str) -> Option<MemoryNode> {
+        self.one("SELECT data FROM memory_nodes WHERE id = ?1", id)
+    }
+
+    fn memory_edge(&self, id: &str) -> Option<MemoryEdge> {
+        self.one("SELECT data FROM memory_edges WHERE id = ?1", id)
+    }
+
+    fn memory_edges(&self, node_id: &str) -> Vec<MemoryEdge> {
+        self.many("SELECT data FROM memory_edges WHERE from_id = ?1 OR to_id = ?1", [node_id])
+    }
+
     fn views_in_workspace(&self, workspace_id: &str) -> Vec<View> {
         self.many("SELECT data FROM views WHERE workspace_id = ?1", [workspace_id])
     }

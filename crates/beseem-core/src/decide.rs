@@ -4,6 +4,7 @@
 use crate::commands::*;
 use crate::entities::*;
 use crate::events::DomainEvent;
+use crate::memory_graph::*;
 use crate::tasks::*;
 use crate::{Message, Rejection};
 use serde_json::json;
@@ -20,23 +21,35 @@ pub trait ReadModel {
     fn views_in_workspace(&self, workspace_id: &str) -> Vec<View>;
     /// Task runs of a view created at or after `since` (an ISO prefix such as "2026-11-25").
     fn task_runs_since(&self, view_id: &str, since: &str) -> u32;
+    fn memory_node(&self, id: &str) -> Option<MemoryNode>;
+    fn memory_edge(&self, id: &str) -> Option<MemoryEdge>;
+    /// Links from or to a node, whatever their status.
+    fn memory_edges(&self, node_id: &str) -> Vec<MemoryEdge>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EffectKind {
     RunStart,
+    /// Summarize and file one ingestion request.
+    MemoryIngest,
+    /// Rewrite the summary of a topic.
+    MemorySummarize,
 }
 
 impl EffectKind {
     pub fn as_str(self) -> &'static str {
         match self {
             EffectKind::RunStart => "run.start",
+            EffectKind::MemoryIngest => "memory.ingest",
+            EffectKind::MemorySummarize => "memory.summarize",
         }
     }
 
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "run.start" => Some(EffectKind::RunStart),
+            "memory.ingest" => Some(EffectKind::MemoryIngest),
+            "memory.summarize" => Some(EffectKind::MemorySummarize),
             _ => None,
         }
     }
@@ -60,6 +73,10 @@ pub enum Write {
     InsertVersion(ViewVersion),
     SetStoreValue { view_id: String, key: String, value: serde_json::Value, at: String },
     DeleteStoreValue { view_id: String, key: String },
+    /// Queues an ingestion request (its effect comes in the same commit).
+    QueueIngest { id: String, workspace_id: String, request: IngestRequest, at: String },
+    /// Records how an ingestion ended.
+    SettleIngest { id: String, status: String, entry_id: Option<String>, error: Option<String>, at: String },
 }
 
 /// Out-of-band signals acted on after commit (no state of their own).
@@ -83,6 +100,11 @@ pub fn view_lane(view_id: &str) -> String {
 /// Task runs have their own lane: a running task never blocks the view's conversation.
 pub fn task_lane(view_id: &str) -> String {
     format!("view-tasks:{view_id}")
+}
+
+/// Ingestions and summaries of one workspace run one at a time: no topic is created twice.
+pub fn memory_lane(workspace_id: &str) -> String {
+    format!("memory:{workspace_id}")
 }
 
 pub fn run_start_key(run_id: &str) -> String {
@@ -210,6 +232,49 @@ fn find_task<'a>(view: &'a View, task_id: &str) -> Result<&'a ViewTask, Rejectio
 
 fn upsert_view(d: &mut Decision, view: View, now: &str) {
     d.events.push(DomainEvent::ViewUpserted { view: View { updated_at: now.into(), ..view } });
+}
+
+/// A memory node of a live workspace.
+fn memory_node(read: &impl ReadModel, workspace_id: &str, node_id: &str) -> Result<MemoryNode, Rejection> {
+    live_workspace(read, workspace_id)?;
+    read.memory_node(node_id).filter(|n| n.workspace_id == workspace_id).ok_or_else(|| Rejection::new("memory_not_found"))
+}
+
+fn user_edge(workspace_id: &str, from: &str, to: &str, kind: EdgeKind, now: &str) -> MemoryEdge {
+    MemoryEdge {
+        id: edge_id(from, kind, to),
+        workspace_id: workspace_id.into(),
+        from: from.into(),
+        to: to.into(),
+        kind,
+        label: String::new(),
+        confidence: 1.0,
+        status: EdgeStatus::Active,
+        source_entry: None,
+        created_by: MemoryAuthor::User,
+        valid_until: None,
+        created_at: now.into(),
+        updated_at: now.into(),
+    }
+}
+
+pub fn new_node(workspace_id: &str, id: &str, kind: NodeKind, title: &str, now: &str) -> MemoryNode {
+    MemoryNode {
+        id: id.into(),
+        workspace_id: workspace_id.into(),
+        kind,
+        title: title.into(),
+        body: String::new(),
+        entity_kind: None,
+        aliases: Vec::new(),
+        source: None,
+        occurred_at: None,
+        dates: Vec::new(),
+        summary_pending: false,
+        created_by: MemoryAuthor::User,
+        created_at: now.into(),
+        updated_at: now.into(),
+    }
 }
 
 pub fn decide(read: &impl ReadModel, command: &Command, now: &str) -> Result<Decision, Rejection> {
@@ -536,6 +601,89 @@ pub fn decide(read: &impl ReadModel, command: &Command, now: &str) -> Result<Dec
             };
             link.approved = c.approved;
             upsert_view(&mut d, View { uses, ..view }, now);
+        }
+        Command::MemoryFactSave(c) => {
+            live_workspace(read, &c.workspace_id)?;
+            let node = match read.memory_node(&c.node_id) {
+                Some(n) if n.workspace_id != c.workspace_id || n.kind != NodeKind::Fact => return reject("memory_not_found"),
+                Some(n) => MemoryNode { title: c.text.clone(), created_by: MemoryAuthor::User, updated_at: now.into(), ..n },
+                None => new_node(&c.workspace_id, &c.node_id, NodeKind::Fact, &c.text, now),
+            };
+            d.events.push(DomainEvent::MemoryNodeUpserted { node });
+        }
+        Command::MemoryEntitySave(c) => {
+            live_workspace(read, &c.workspace_id)?;
+            let base = match read.memory_node(&c.node_id) {
+                Some(n) if n.workspace_id != c.workspace_id || n.kind != NodeKind::Entity => return reject("memory_not_found"),
+                Some(n) => n,
+                None => new_node(&c.workspace_id, &c.node_id, NodeKind::Entity, &c.name, now),
+            };
+            d.events.push(DomainEvent::MemoryNodeUpserted {
+                node: MemoryNode {
+                    title: c.name.clone(),
+                    body: c.note.clone(),
+                    entity_kind: Some(c.entity_kind),
+                    aliases: c.aliases.clone(),
+                    updated_at: now.into(),
+                    ..base
+                },
+            });
+        }
+        Command::MemoryNodeEdit(c) => {
+            let node = memory_node(read, &c.workspace_id, &c.node_id)?;
+            d.events.push(DomainEvent::MemoryNodeUpserted {
+                node: MemoryNode { title: c.title.clone(), body: c.body.clone(), updated_at: now.into(), ..node },
+            });
+        }
+        Command::MemoryNodeRemove(c) => {
+            let node = memory_node(read, &c.workspace_id, &c.node_id)?;
+            for edge in read.memory_edges(&node.id) {
+                d.events.push(DomainEvent::MemoryEdgeRemoved { workspace_id: node.workspace_id.clone(), edge_id: edge.id });
+            }
+            d.events.push(DomainEvent::MemoryNodeRemoved { workspace_id: node.workspace_id, node_id: node.id });
+        }
+        Command::MemoryEdgeSet(c) => {
+            live_workspace(read, &c.workspace_id)?;
+            let Some(edge) = read.memory_edge(&c.edge_id).filter(|e| e.workspace_id == c.workspace_id) else {
+                return reject("memory_not_found");
+            };
+            d.events.push(DomainEvent::MemoryEdgeUpserted {
+                edge: MemoryEdge { status: c.status, created_by: MemoryAuthor::User, updated_at: now.into(), ..edge },
+            });
+        }
+        Command::MemoryEdgeAdd(c) => {
+            let from = memory_node(read, &c.workspace_id, &c.from)?;
+            let to = memory_node(read, &c.workspace_id, &c.to)?;
+            if from.id == to.id || matches!(from.kind, NodeKind::Fact) || matches!(to.kind, NodeKind::Fact) {
+                return reject("invalid_memory_link");
+            }
+            d.events.push(DomainEvent::MemoryEdgeUpserted { edge: user_edge(&c.workspace_id, &from.id, &to.id, c.kind, now) });
+        }
+        Command::MemoryEntryMove(c) => {
+            let entry = memory_node(read, &c.workspace_id, &c.entry_id)?;
+            if entry.kind != NodeKind::Entry {
+                return reject("memory_not_found");
+            }
+            if let Some(topic_id) = &c.topic_id {
+                let topic = memory_node(read, &c.workspace_id, topic_id)?;
+                if topic.kind != NodeKind::Topic {
+                    return reject("memory_not_found");
+                }
+            }
+            // The old filing is refused, so nothing files the entry there again.
+            for edge in read.memory_edges(&entry.id) {
+                if edge.kind == EdgeKind::About && edge.from == entry.id && edge.status != EdgeStatus::Rejected && Some(&edge.to) != c.topic_id.as_ref() {
+                    d.events.push(DomainEvent::MemoryEdgeUpserted {
+                        edge: MemoryEdge { status: EdgeStatus::Rejected, created_by: MemoryAuthor::User, updated_at: now.into(), ..edge },
+                    });
+                }
+            }
+            if let Some(topic_id) = &c.topic_id {
+                d.events.push(DomainEvent::MemoryEdgeUpserted { edge: user_edge(&c.workspace_id, &entry.id, topic_id, EdgeKind::About, now) });
+                if let Some(topic) = read.memory_node(topic_id) {
+                    d.events.push(DomainEvent::MemoryNodeUpserted { node: MemoryNode { summary_pending: true, updated_at: now.into(), ..topic } });
+                }
+            }
         }
         Command::ViewLinkRemove(c) => {
             let view = live_view(read, &c.view_id)?;

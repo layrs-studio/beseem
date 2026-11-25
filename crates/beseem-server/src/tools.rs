@@ -9,7 +9,7 @@ use anyhow::{anyhow, bail, Result};
 use beseem_core::decide::{ReadModel, Write};
 use beseem_core::*;
 use serde_json::{json, Value};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 const MAX_HTML_BYTES: usize = 2_000_000;
@@ -31,19 +31,32 @@ pub struct ToolResult {
 /// Name of the MCP server exposing these tools.
 pub const MCP_SERVER_NAME: &str = "beseem";
 
-/// What a run may do: build its view, or run one task of it.
+/// What a run may do: build its view, run one task of it, or (memory work) nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolkitKind {
     Builder,
     Task,
+    /// Ingestion and summaries: a model call without tools.
+    Memory,
 }
+
+/// Characters the memory read tools may return in one run.
+const MEMORY_READ_BUDGET: usize = 60_000;
+
+const MEMORY_READ_TOOLS: [&str; 3] = ["memory_search", "memory_get", "memory_expand"];
 
 /// Tools of a run of this kind.
 pub fn definitions(kind: ToolkitKind) -> Vec<ToolDef> {
     match kind {
         ToolkitKind::Builder => builder_definitions(),
+        ToolkitKind::Memory => Vec::new(),
         ToolkitKind::Task => {
-            let mut list: Vec<ToolDef> = builder_definitions().into_iter().filter(|t| t.name == "store_list").collect();
+            // Tasks read the memory and may hand content to ingestion; they never write
+            // the profile or the lexicon (their input is not the user speaking).
+            let mut list: Vec<ToolDef> = builder_definitions()
+                .into_iter()
+                .filter(|t| t.name == "store_list" || t.name == "memory_ingest" || MEMORY_READ_TOOLS.contains(&t.name))
+                .collect();
             list.push(ToolDef {
                 name: "task_result",
                 description: "Save the result of this task. Call it exactly once, when the task is done. The canvas shows this value.",
@@ -204,6 +217,60 @@ fn builder_definitions() -> Vec<ToolDef> {
             }),
         },
         ToolDef {
+            name: "memory_note",
+            description: "Remember a lasting fact about how the user works, said by the user in this conversation: a preference, a rule, a recurring date, a format they want. Not for content of documents or emails. Tell the user in one short sentence what you remembered.",
+            input_schema: json!({ "type": "object", "properties": { "text": { "type": "string", "description": "One short sentence, in the user's language." } }, "required": ["text"] }),
+        },
+        ToolDef {
+            name: "memory_forget",
+            description: "Forget a fact of the profile (its id is shown in the memory section of your instructions), when the user asks you to.",
+            input_schema: json!({ "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"] }),
+        },
+        ToolDef {
+            name: "memory_entity",
+            description: "Add or complete an entry of the workspace's lexicon when the user explains who someone is, an organization, a project, a document or an acronym. Merged with the entry it names, if any.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string" },
+                    "kind": { "type": "string", "enum": ["person", "organization", "project", "document", "term", "other"] },
+                    "aliases": { "type": "array", "items": { "type": "string" }, "description": "Other names: acronyms, spellings, email addresses." },
+                    "note": { "type": "string", "description": "Who or what it is, in the user's language." },
+                },
+                "required": ["name", "kind"],
+            }),
+        },
+        ToolDef {
+            name: "memory_ingest",
+            description: "Hand something worth remembering to the workspace's memory (a decision, an email that matters, a meeting note). Give only the relevant part, trimmed, with enough context to place it. It is summarized and filed in the background with links to what it relates to.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "content": { "type": "string", "description": "The text to remember (at most 8000 characters)." },
+                    "source": { "type": "object", "description": "{\"kind\":\"email\",\"ref\":\"<id at the source>\",\"threadKey\":\"<conversation id>\",\"url\":\"…\"}: ingesting the same ref again updates it." },
+                    "occurred_at": { "type": "string", "description": "Date of the item, YYYY-MM-DD." },
+                    "topic_id": { "type": "string", "description": "A topic you know it belongs to." },
+                    "entities": { "type": "array", "items": { "type": "string" }, "description": "Names of people or organizations involved." },
+                },
+                "required": ["content"],
+            }),
+        },
+        ToolDef {
+            name: "memory_search",
+            description: "Search the workspace's memory (topics, entries, lexicon). Returns short extracts with ids; open one with memory_get.",
+            input_schema: json!({ "type": "object", "properties": { "query": { "type": "string" } }, "required": ["query"] }),
+        },
+        ToolDef {
+            name: "memory_get",
+            description: "Open one element of the memory by id: its text, dates, source and links (a topic also lists its latest entries).",
+            input_schema: json!({ "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"] }),
+        },
+        ToolDef {
+            name: "memory_expand",
+            description: "List what an element of the memory is linked to, most relevant first, with short texts.",
+            input_schema: json!({ "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"] }),
+        },
+        ToolDef {
             name: "action_call",
             description: "Call an action this view uses that reads data (store_key, store_prefix), to see what it returns. Actions that run a task are called from the canvas only.",
             input_schema: json!({
@@ -221,11 +288,12 @@ pub struct ViewToolkit {
     run_id: String,
     kind: ToolkitKind,
     result_saved: AtomicBool,
+    memory_read: AtomicUsize,
 }
 
 impl ViewToolkit {
     pub fn new(orch: Arc<Orchestrator>, run_id: String, kind: ToolkitKind) -> Self {
-        Self { orch, run_id, kind, result_saved: AtomicBool::new(false) }
+        Self { orch, run_id, kind, result_saved: AtomicBool::new(false), memory_read: AtomicUsize::new(0) }
     }
 
     pub fn run_id(&self) -> &str {
@@ -289,7 +357,50 @@ impl ViewToolkit {
         if !definitions(self.kind).iter().any(|t| t.name == name) {
             bail!("Unknown tool `{name}`.");
         }
+        if MEMORY_READ_TOOLS.contains(&name) {
+            let out = self.memory_read(name, args)?;
+            let used = self.memory_read.fetch_add(out.len(), Ordering::SeqCst) + out.len();
+            if used > MEMORY_READ_BUDGET {
+                bail!("This run read enough of the memory. Work with what you have, or ask the user.");
+            }
+            return Ok(out);
+        }
         match name {
+            "memory_note" => {
+                let workspace = self.workspace_id()?;
+                let id = crate::memory::note_fact(&self.orch, &workspace, &str_arg("text")?, MemoryAuthor::Ai)?;
+                Ok(format!("Remembered [{id}]."))
+            }
+            "memory_forget" => {
+                let id = str_arg("id")?;
+                let workspace = self.workspace_id()?;
+                let is_fact = self.orch.read(|s| s.memory_node(&id)).is_some_and(|n| n.kind == NodeKind::Fact && n.workspace_id == workspace);
+                if !is_fact {
+                    bail!("No fact of the profile has this id.");
+                }
+                self.dispatch(json!({ "type": "memory.node.remove", "workspaceId": workspace, "nodeId": id }))?;
+                Ok("Forgotten.".into())
+            }
+            "memory_entity" => {
+                let workspace = self.workspace_id()?;
+                let kind: EntityKind = serde_json::from_value(args.get("kind").cloned().unwrap_or(json!("other"))).unwrap_or(EntityKind::Other);
+                let aliases: Vec<String> = args.get("aliases").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+                let note = args.get("note").and_then(Value::as_str).unwrap_or_default();
+                let id = crate::memory::note_entity(&self.orch, &workspace, &str_arg("name")?, kind, &aliases, note)?;
+                Ok(format!("Lexicon entry saved [{id}]."))
+            }
+            "memory_ingest" => {
+                let workspace = self.workspace_id()?;
+                let request = IngestRequest {
+                    content: str_arg("content")?,
+                    source: args.get("source").filter(|s| !s.is_null()).map(|s| serde_json::from_value(s.clone())).transpose().map_err(|e| anyhow!("invalid source: {e}"))?,
+                    occurred_at: args.get("occurred_at").and_then(Value::as_str).map(str::to_string),
+                    topic_id: args.get("topic_id").and_then(Value::as_str).map(str::to_string),
+                    entities: args.get("entities").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).take(20).collect(),
+                };
+                let id = crate::memory::ingest::queue(&self.orch, &workspace, request)?;
+                Ok(format!("Queued for the memory [{id}]: it is summarized and filed in the background."))
+            }
             "view_read" => self.orch.read(|store| {
                 let (_, view) = self.context(store)?;
                 let keys: Vec<String> = store.store_entries(&view.id).into_iter().map(|e| e.key).collect();
@@ -491,6 +602,24 @@ impl ViewToolkit {
             }
             other => bail!("Unknown tool `{other}`."),
         }
+    }
+
+    fn workspace_id(&self) -> Result<String> {
+        self.orch.read(|store| self.context(store).map(|(_, view)| view.workspace_id))
+    }
+
+    fn memory_read(&self, name: &str, args: &Value) -> Result<String> {
+        let workspace = self.workspace_id()?;
+        let arg = |key: &str| args.get(key).and_then(Value::as_str).map(str::to_string).ok_or_else(|| anyhow!("missing string argument `{key}`"));
+        let value = self.orch.read(|store| -> Result<Value> {
+            use crate::memory::retrieval;
+            Ok(match name {
+                "memory_search" => json!(retrieval::search(store, &workspace, &arg("query")?, 12)),
+                "memory_get" => retrieval::node_card(store, &workspace, &arg("id")?).ok_or_else(|| anyhow!("No element of the memory has this id."))?,
+                _ => json!(retrieval::neighbours(store, &workspace, &arg("id")?, 20)),
+            })
+        })?;
+        Ok(serde_json::to_string_pretty(&value)?)
     }
 
     fn view_id(&self) -> Result<String> {

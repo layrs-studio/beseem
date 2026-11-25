@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { SettingsDialog } from "./components/Accounts.tsx";
+import { MemoryPage } from "./components/MemoryPage.tsx";
 import { NewView } from "./components/NewView.tsx";
 import { Sidebar } from "./components/Sidebar.tsx";
 import { Spinner } from "./components/ui.tsx";
@@ -85,6 +86,8 @@ export function App() {
       <main className="main">
         {route.name === "view" && routeView ? (
           <ViewScreen key={route.viewId} viewId={route.viewId} />
+        ) : route.name === "memory" ? (
+          <MemoryPage key={workspace.id} workspace={workspace} />
         ) : (
           <NewView key={workspace.id} workspace={workspace} onOpenSettings={() => setSettingsOpen(true)} />
         )}

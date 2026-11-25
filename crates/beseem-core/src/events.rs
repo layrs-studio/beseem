@@ -2,6 +2,7 @@
 //! orchestrator v2: a client that missed events can always catch up with a snapshot.
 
 use crate::entities::{Account, Item, Run, View, ViewVersionInfo, Workspace};
+use crate::memory_graph::{MemoryEdge, MemoryNode};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -25,6 +26,14 @@ pub enum DomainEvent {
     ItemUpserted { item: Item },
     #[serde(rename = "view.store.changed", rename_all = "camelCase")]
     ViewStoreChanged { view_id: String, key: String },
+    #[serde(rename = "memory.node.upserted")]
+    MemoryNodeUpserted { node: MemoryNode },
+    #[serde(rename = "memory.node.removed", rename_all = "camelCase")]
+    MemoryNodeRemoved { workspace_id: String, node_id: String },
+    #[serde(rename = "memory.edge.upserted")]
+    MemoryEdgeUpserted { edge: MemoryEdge },
+    #[serde(rename = "memory.edge.removed", rename_all = "camelCase")]
+    MemoryEdgeRemoved { workspace_id: String, edge_id: String },
 }
 
 impl DomainEvent {
@@ -38,6 +47,10 @@ impl DomainEvent {
             DomainEvent::RunUpserted { .. } => "run.upserted",
             DomainEvent::ItemUpserted { .. } => "item.upserted",
             DomainEvent::ViewStoreChanged { .. } => "view.store.changed",
+            DomainEvent::MemoryNodeUpserted { .. } => "memory.node.upserted",
+            DomainEvent::MemoryNodeRemoved { .. } => "memory.node.removed",
+            DomainEvent::MemoryEdgeUpserted { .. } => "memory.edge.upserted",
+            DomainEvent::MemoryEdgeRemoved { .. } => "memory.edge.removed",
         }
     }
 }

@@ -2,6 +2,7 @@
 
 use crate::db::Database;
 use crate::mcp::McpGateway;
+use crate::memory::{EffectRouter, MemoryService, ModelCaller};
 use crate::orchestrator::Orchestrator;
 use crate::providers::accounts::AccountService;
 use crate::providers::claude::ClaudeAdapter;
@@ -64,7 +65,8 @@ pub struct App {
     pub runtimes: Arc<RuntimeManager>,
     pub accounts: Arc<AccountService>,
     pub executor: Arc<RunExecutor>,
-    pub worker: Arc<EffectWorker<RunExecutor>>,
+    pub memory: Arc<MemoryService>,
+    pub worker: Arc<EffectWorker<EffectRouter>>,
     base_url: Arc<Mutex<String>>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
@@ -113,17 +115,29 @@ impl App {
         let executor = Arc::new(RunExecutor::new(
             orch.clone(),
             accounts.clone(),
-            adapters,
+            adapters.clone(),
             gateway.clone(),
             config.data_dir.clone(),
             base_url.clone(),
         ));
-        let worker = EffectWorker::new(db, executor.clone(), orch.effects_notify(), config.worker_poll);
+        let memory = Arc::new(MemoryService {
+            orch: orch.clone(),
+            models: ModelCaller {
+                orch: orch.clone(),
+                accounts: accounts.clone(),
+                adapters,
+                gateway: gateway.clone(),
+                data_dir: config.data_dir.clone(),
+                base_url: base_url.clone(),
+            },
+        });
+        let router = Arc::new(EffectRouter { runs: executor.clone(), memory: memory.clone() });
+        let worker = EffectWorker::new(db, router, orch.effects_notify(), config.worker_poll);
         let interrupts = executor.clone();
         orch.on_signal(move |signal| match signal {
             Signal::InterruptRun(run_id) => interrupts.interrupt(&run_id),
         });
-        Ok(Arc::new(Self { _instance_lock: instance_lock, config, orch, gateway, runtimes, accounts, executor, worker, base_url, tasks: Mutex::new(Vec::new()) }))
+        Ok(Arc::new(Self { _instance_lock: instance_lock, config, orch, gateway, runtimes, accounts, executor, memory, worker, base_url, tasks: Mutex::new(Vec::new()) }))
     }
 
     pub fn set_base_url(&self, url: String) {

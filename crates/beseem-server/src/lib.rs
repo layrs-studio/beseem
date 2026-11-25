@@ -6,6 +6,7 @@ pub mod actions;
 pub mod app;
 pub mod db;
 pub mod mcp;
+pub mod memory;
 pub mod orchestrator;
 pub mod prompt;
 pub mod providers;

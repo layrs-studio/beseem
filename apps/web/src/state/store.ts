@@ -5,6 +5,8 @@ import type {
   DomainEvent,
   Item,
   LoginState,
+  MemoryEdge,
+  MemoryNode,
   Message,
   Run,
   RuntimeProgress,
@@ -25,6 +27,12 @@ export interface ViewData {
   taskRuns: Record<string, Run>;
 }
 
+/** The memory of one workspace, once its page was opened (kept live by events). */
+export interface MemoryData {
+  nodes: Record<string, MemoryNode>;
+  edges: Record<string, MemoryEdge>;
+}
+
 export interface State {
   connected: boolean;
   /** No session secret: Beseem must be opened from the app or the terminal link. */
@@ -38,6 +46,7 @@ export interface State {
   logins: Record<string, LoginState>;
   /** Provider CLIs being downloaded or updated. */
   runtimes: Partial<Record<RuntimeProgress["provider"], RuntimeProgress>>;
+  memory: Record<string, MemoryData>;
 }
 
 const initial: State = {
@@ -51,6 +60,7 @@ const initial: State = {
   viewData: {},
   logins: {},
   runtimes: {},
+  memory: {},
 };
 
 const byId = <T extends { id: string }>(list: T[]) => Object.fromEntries(list.map((x) => [x.id, x]));
@@ -130,6 +140,7 @@ class AppStore {
     });
     await this.rpc.call("events.subscribe", { afterSequence: snapshot.sequence });
     for (const viewId of this.openViews) void this.loadView(viewId);
+    for (const workspaceId of Object.keys(this.state.memory)) void this.loadMemory(workspaceId);
   }
 
   /** Loads a view's timeline, versions and canvas; keeps it live while open. */
@@ -150,6 +161,17 @@ class AppStore {
         },
       },
     });
+  }
+
+  /** Loads a workspace's memory; events keep it live afterwards. */
+  async loadMemory(workspaceId: string): Promise<void> {
+    const snap = await this.rpc.call("memory.snapshot", { workspaceId });
+    this.set({ memory: { ...this.state.memory, [workspaceId]: { nodes: byId(snap.nodes), edges: byId(snap.edges) } } });
+  }
+
+  private patchMemory(workspaceId: string, patch: (data: MemoryData) => MemoryData): void {
+    const data = this.state.memory[workspaceId];
+    if (data) this.set({ memory: { ...this.state.memory, [workspaceId]: patch(data) } });
   }
 
   closeView(viewId: string): void {
@@ -221,6 +243,24 @@ class AppStore {
       }
       case "view.store.changed":
         this.storeChangeListeners.forEach((l) => l(event.viewId, event.key));
+        return;
+      case "memory.node.upserted":
+        this.patchMemory(event.node.workspaceId, (d) => ({ ...d, nodes: { ...d.nodes, [event.node.id]: event.node } }));
+        return;
+      case "memory.node.removed":
+        this.patchMemory(event.workspaceId, (d) => {
+          const { [event.nodeId]: _gone, ...nodes } = d.nodes;
+          return { ...d, nodes };
+        });
+        return;
+      case "memory.edge.upserted":
+        this.patchMemory(event.edge.workspaceId, (d) => ({ ...d, edges: { ...d.edges, [event.edge.id]: event.edge } }));
+        return;
+      case "memory.edge.removed":
+        this.patchMemory(event.workspaceId, (d) => {
+          const { [event.edgeId]: _gone, ...edges } = d.edges;
+          return { ...d, edges };
+        });
         return;
     }
   }

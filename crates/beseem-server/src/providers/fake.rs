@@ -34,6 +34,12 @@ impl ProviderAdapter for FakeAdapter {
                 let _ = tx.send(ProviderEvent::Failed(Message::raw("Simulated failure."))).await;
                 return;
             }
+            if input.toolkit.kind() == ToolkitKind::Memory {
+                let text = super::fake_memory_answer(&input.instructions, &input.prompt);
+                let _ = tx.send(ProviderEvent::Text { key: "m".into(), text, done: true }).await;
+                let _ = tx.send(ProviderEvent::Completed).await;
+                return;
+            }
             if input.toolkit.kind() == ToolkitKind::Task {
                 if input.instructions.contains("[slow]") {
                     input.cancel.cancelled().await;

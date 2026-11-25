@@ -4,7 +4,10 @@ import type {
   CallReply,
   Command,
   CommandResult,
+  IngestRequest,
   LoginState,
+  MemoryEdge,
+  MemoryNode,
   ModelOption,
   ProviderKind,
   ServerPush,
@@ -13,6 +16,13 @@ import type {
   ViewSnapshot,
   ViewVersion,
 } from "./generated/index";
+
+/** Everything the memory page shows for a workspace. */
+export interface MemorySnapshot {
+  workspaceId: string;
+  nodes: MemoryNode[];
+  edges: MemoryEdge[];
+}
 
 /** Request/response methods. Params and results are JSON. */
 export interface RpcMethods {
@@ -38,6 +48,9 @@ export interface RpcMethods {
     params: { callerViewId: string; viewId: string; actionId: string; input?: unknown };
     result: CallReply;
   };
+  "memory.snapshot": { params: { workspaceId: string }; result: MemorySnapshot };
+  /** Hands content to the workspace's memory: summarized and filed in the background. */
+  "memory.ingest": { params: { workspaceId: string; request: IngestRequest }; result: { ingestId: string } };
   /** Opens an https link in the system browser (works in the desktop window too). */
   "system.openExternal": { params: { url: string }; result: { opened: boolean } };
 }

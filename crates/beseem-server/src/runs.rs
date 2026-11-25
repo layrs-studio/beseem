@@ -377,9 +377,14 @@ impl RunExecutor {
         let (instructions, prompt) = match &task {
             Some(task) => {
                 let input = run.task_input.clone().unwrap_or(serde_json::Value::Null);
-                (build_task_prompt(&view, &workspace, &task.definition), format!("Run the task now. Input:\n{input}"))
+                let memory = self.orch.read(|s| crate::memory::prompt_context(s, &workspace.id, &input.to_string()));
+                (build_task_prompt(&view, &workspace, &task.definition, &memory), format!("Run the task now. Input:\n{input}"))
             }
-            None => (build_system_prompt(&view, &workspace, view.current_version == 0), run.prompt.clone()),
+            None => {
+                let about = if view.current_version == 0 { format!("{}\n{}", view.need, run.prompt) } else { run.prompt.clone() };
+                let memory = self.orch.read(|s| crate::memory::prompt_context(s, &workspace.id, &about));
+                (build_system_prompt(&view, &workspace, view.current_version == 0, &memory), run.prompt.clone())
+            }
         };
         let make_input = |resume: Option<String>| TurnInput {
             account: account.clone(),
