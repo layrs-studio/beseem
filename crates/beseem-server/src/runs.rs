@@ -361,8 +361,7 @@ impl RunExecutor {
             return Some(Outcome { status: RunStatus::Failed, error: Some(Message::new("run.task_gone")) });
         }
         let model = match (run.model_selection.model.as_str(), self.adapters.get(&account.provider)) {
-            (FAST_MODEL, Some(adapter)) => adapter.fast_model(&account),
-            (FAST_MODEL, None) => String::new(),
+            (FAST_MODEL, _) => self.accounts.fast_model(&account).await,
             (model, _) => model.to_string(),
         };
         let kind = if is_task { ToolkitKind::Task } else { ToolkitKind::Builder };

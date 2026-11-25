@@ -158,7 +158,50 @@ impl StreamParser {
     }
 }
 
+/// The models of the account's subscription: Claude Code answers an `initialize` control
+/// request with them, without calling a model. Aliases only (default, opus, sonnet…):
+/// pinned older versions are left out.
+async fn subscription_models(executable: &super::executables::ResolvedExecutable, env: &HashMap<String, String>) -> Option<Vec<ModelOption>> {
+    let args: Vec<String> = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--setting-sources", "", "--strict-mcp-config"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    let mut child = spawn_group(&executable.path, &args, env, None).ok()?;
+    let mut stdin = child.inner().stdin.take()?;
+    let stdout = child.inner().stdout.take()?;
+    let request = json!({ "type": "control_request", "request_id": "beseem-models", "request": { "subtype": "initialize" } });
+    stdin.write_all(format!("{request}\n").as_bytes()).await.ok()?;
+    stdin.flush().await.ok()?;
+    let models = super::read_json_until(stdout, std::time::Duration::from_secs(20), |v| {
+        (v["type"] == "control_response").then(|| v.pointer("/response/response/models").cloned().unwrap_or(Value::Null))
+    })
+    .await;
+    drop(stdin);
+    let _ = child.kill().await;
+    let mut list = Vec::new();
+    for m in models?.as_array()? {
+        let value = m["value"].as_str().unwrap_or_default();
+        let description = m["description"].as_str().filter(|d| !d.is_empty()).map(Message::raw);
+        if value == "default" {
+            list.insert(0, ModelOption { id: String::new(), label: Message::new("model.default"), hint: description });
+        } else if !value.is_empty() && !value.starts_with("claude-") {
+            let label = m["displayName"].as_str().unwrap_or(value);
+            list.push(ModelOption { id: value.into(), label: Message::raw(label), hint: description });
+        }
+    }
+    (list.len() > 1).then_some(list)
+}
+
 impl ProviderAdapter for ClaudeAdapter {
+    fn list_models<'a>(
+        &'a self,
+        _account: &'a Account,
+        executable: &'a super::executables::ResolvedExecutable,
+        env: &'a HashMap<String, String>,
+    ) -> futures::future::BoxFuture<'a, Vec<ModelOption>> {
+        Box::pin(async move { subscription_models(executable, env).await.unwrap_or_else(models) })
+    }
+
     fn fast_model(&self, _account: &Account) -> String {
         "haiku".into()
     }

@@ -53,6 +53,8 @@ pub struct AccountService {
     executables: HashMap<ProviderKind, tokio::sync::Mutex<Option<ResolvedExecutable>>>,
     logins: Mutex<HashMap<String, Arc<LoginHandle>>>,
     login_events: broadcast::Sender<LoginState>,
+    /// Models of each account's subscription, asked to its CLI at most once an hour.
+    models: Mutex<HashMap<String, (std::time::Instant, Vec<ModelOption>)>>,
 }
 
 impl AccountService {
@@ -66,6 +68,7 @@ impl AccountService {
             executables: ProviderKind::ALL.into_iter().map(|p| (p, tokio::sync::Mutex::new(None))).collect(),
             logins: Default::default(),
             login_events: broadcast::channel(64).0,
+            models: Mutex::new(HashMap::new()),
         }
     }
 
@@ -113,9 +116,34 @@ impl AccountService {
         self.orch.read(|s| s.account(id)).ok_or_else(|| anyhow!("Account not found."))
     }
 
-    pub fn models(&self, id: &str) -> Result<Vec<ModelOption>> {
+    /// The models of an account's subscription (cached for an hour).
+    pub async fn models(&self, id: &str) -> Result<Vec<ModelOption>> {
         let account = self.get(id)?;
-        Ok(self.adapters[&account.provider].models(&account))
+        let adapter = self.adapters.get(&account.provider).ok_or_else(|| anyhow!("Provider unavailable."))?.clone();
+        if self.fake {
+            return Ok(adapter.models(&account));
+        }
+        if let Some((at, list)) = self.models.lock().unwrap_or_else(|p| p.into_inner()).get(id) {
+            if at.elapsed() < Duration::from_secs(3600) {
+                return Ok(list.clone());
+            }
+        }
+        let exe = self.executable(account.provider).await?;
+        let list = adapter.list_models(&account, &exe, &self.env(&account)).await;
+        if list.len() > 1 {
+            self.models.lock().unwrap_or_else(|p| p.into_inner()).insert(id.to_string(), (std::time::Instant::now(), list.clone()));
+        }
+        Ok(list)
+    }
+
+    /// The fast, economical model of an account's subscription ("" = its default).
+    pub async fn fast_model(&self, account: &Account) -> String {
+        let list = self.models(&account.id).await.unwrap_or_default();
+        let fast = super::pick_fast(&list);
+        if !fast.is_empty() {
+            return fast;
+        }
+        self.adapters.get(&account.provider).map(|a| a.fast_model(account)).unwrap_or_default()
     }
 
     fn save(&self, account: Account) -> Result<Account> {
@@ -186,6 +214,8 @@ impl AccountService {
 
     pub async fn refresh(&self, id: &str) -> Result<Account> {
         let account = self.get(id)?;
+        // A new sign-in can change the subscription, hence the models.
+        self.models.lock().unwrap_or_else(|p| p.into_inner()).remove(id);
         let checked = self.check(account).await;
         self.save(checked)
     }

@@ -8,7 +8,11 @@ const modelCache = new Map<string, Promise<ModelOption[]>>();
 export function loadModels(accountId: string): Promise<ModelOption[]> {
   let pending = modelCache.get(accountId);
   if (!pending) {
-    pending = store.rpc.call("accounts.models", { accountId }).catch(() => []);
+    // A failure is not kept: the next picker asks again.
+    pending = store.rpc.call("accounts.models", { accountId }).catch(() => {
+      modelCache.delete(accountId);
+      return [];
+    });
     modelCache.set(accountId, pending);
   }
   return pending;

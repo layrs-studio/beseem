@@ -129,10 +129,55 @@ pub fn parse_event(event: &Value) -> Option<ProviderEvent> {
     }
 }
 
+/// The models of the account's subscription, from Codex's app server (`model/list`).
+async fn subscription_models(executable: &super::executables::ResolvedExecutable, env: &std::collections::HashMap<String, String>) -> Option<Vec<ModelOption>> {
+    let mut child = spawn_group(&executable.path, &["app-server".to_string()], env, None).ok()?;
+    let mut stdin = child.inner().stdin.take()?;
+    let stdout = child.inner().stdout.take()?;
+    let requests = [
+        serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "clientInfo": { "name": "beseem", "version": env!("CARGO_PKG_VERSION") } } }),
+        serde_json::json!({ "jsonrpc": "2.0", "method": "initialized" }),
+        serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "model/list", "params": {} }),
+    ];
+    for request in requests {
+        stdin.write_all(format!("{request}\n").as_bytes()).await.ok()?;
+    }
+    stdin.flush().await.ok()?;
+    let data = super::read_json_until(stdout, std::time::Duration::from_secs(20), |v| {
+        (v["id"] == 2).then(|| v.pointer("/result/data").cloned().unwrap_or(Value::Null))
+    })
+    .await;
+    drop(stdin);
+    let _ = child.kill().await;
+    let mut list = vec![ModelOption { id: String::new(), label: Message::new("model.default"), hint: None }];
+    for m in data?.as_array()? {
+        if m["hidden"].as_bool() == Some(true) {
+            continue;
+        }
+        let Some(id) = m["model"].as_str().or_else(|| m["id"].as_str()) else { continue };
+        let label = m["displayName"].as_str().unwrap_or(id);
+        if m["isDefault"].as_bool() == Some(true) {
+            list[0].hint = Some(Message::raw(label));
+        }
+        let hint = m["description"].as_str().filter(|d| !d.is_empty()).map(Message::raw);
+        list.push(ModelOption { id: id.into(), label: Message::raw(label), hint });
+    }
+    (list.len() > 1).then_some(list)
+}
+
 impl ProviderAdapter for CodexAdapter {
+    fn list_models<'a>(
+        &'a self,
+        account: &'a Account,
+        executable: &'a super::executables::ResolvedExecutable,
+        env: &'a std::collections::HashMap<String, String>,
+    ) -> futures::future::BoxFuture<'a, Vec<ModelOption>> {
+        Box::pin(async move { subscription_models(executable, env).await.unwrap_or_else(|| self.models(account)) })
+    }
+
     /// The first listed "mini" model of this account, else the default model.
     fn fast_model(&self, account: &Account) -> String {
-        cached_models(account).into_iter().map(|m| m.id).find(|id| id.contains("mini")).unwrap_or_default()
+        super::pick_fast(&cached_models(account))
     }
 
     fn kind(&self) -> ProviderKind {

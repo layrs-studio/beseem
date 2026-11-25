@@ -54,7 +54,17 @@ pub struct TurnInput {
 
 pub trait ProviderAdapter: Send + Sync {
     fn kind(&self) -> ProviderKind;
+    /// Models known without asking the CLI (fallback).
     fn models(&self, account: &Account) -> Vec<ModelOption>;
+    /// Models of this account's subscription, as its CLI reports them (no model call).
+    fn list_models<'a>(
+        &'a self,
+        account: &'a Account,
+        _executable: &'a ResolvedExecutable,
+        _env: &'a HashMap<String, String>,
+    ) -> futures::future::BoxFuture<'a, Vec<ModelOption>> {
+        Box::pin(async move { self.models(account) })
+    }
     /// Model id of the provider's fast, economical model ("" = the default model).
     fn fast_model(&self, _account: &Account) -> String {
         String::new()
@@ -64,6 +74,47 @@ pub trait ProviderAdapter: Send + Sync {
 }
 
 pub type Adapters = HashMap<ProviderKind, Arc<dyn ProviderAdapter>>;
+
+/// The fast, economical model among a subscription's models ("" = none found).
+pub fn pick_fast(models: &[ModelOption]) -> String {
+    let score = |m: &ModelOption| {
+        let id = m.id.to_lowercase();
+        let hint = m.hint.as_ref().and_then(|h| h.params.get("text")).map(|t| t.to_lowercase()).unwrap_or_default();
+        let mut score = 0;
+        if ["mini", "nano", "luna", "haiku", "flash"].iter().any(|k| id.contains(k)) {
+            score += 3;
+        }
+        if ["affordable", "cheap", "fastest", "easier", "quick"].iter().any(|k| hint.contains(k)) {
+            score += 2;
+        }
+        if ["legacy", "previous"].iter().any(|k| hint.contains(k)) {
+            score -= 3;
+        }
+        score
+    };
+    models.iter().filter(|m| !m.id.is_empty()).map(|m| (score(m), m)).filter(|(s, _)| *s > 0).max_by_key(|(s, _)| *s).map(|(_, m)| m.id.clone()).unwrap_or_default()
+}
+
+/// Reads JSON lines from a child's stdout until `done` returns a value, or the time runs out.
+pub async fn read_json_until<T>(
+    stdout: tokio::process::ChildStdout,
+    timeout: std::time::Duration,
+    mut done: impl FnMut(&serde_json::Value) -> Option<T>,
+) -> Option<T> {
+    use tokio::io::AsyncBufReadExt;
+    let mut lines = tokio::io::BufReader::new(stdout).lines();
+    let read = async {
+        while let Ok(Some(line)) = lines.next_line().await {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) {
+                if let Some(found) = done(&value) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    };
+    tokio::time::timeout(timeout, read).await.ok().flatten()
+}
 
 /// Provider errors meaning the conversation to resume no longer exists.
 pub fn is_lost_session(message: &Message) -> bool {

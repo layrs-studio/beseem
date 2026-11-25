@@ -371,7 +371,7 @@ async fn handle(app: &Arc<App>, conn: &Conn, method: &str, params: Value) -> Res
         }
         "accounts.refresh" => serde_json::to_value(app.accounts.refresh(id_param(&params, "accountId")?).await?)?,
         "accounts.remove" => json!({ "removed": app.accounts.remove(id_param(&params, "accountId")?)? }),
-        "accounts.models" => serde_json::to_value(app.accounts.models(id_param(&params, "accountId")?)?)?,
+        "accounts.models" => serde_json::to_value(app.accounts.models(id_param(&params, "accountId")?).await?)?,
         "accounts.login.start" => serde_json::to_value(app.accounts.start_login(id_param(&params, "accountId")?).await?)?,
         "accounts.login.input" => {
             let text = params.get("text").and_then(Value::as_str).filter(|t| t.len() <= 2000).unwrap_or_default();
