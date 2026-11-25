@@ -918,3 +918,13 @@ textarea.input {
     flex-direction: column;
   }
 }
+
+.runtime-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  background: var(--primary-soft);
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin: 8px 0;
+}

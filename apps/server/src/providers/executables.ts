@@ -11,8 +11,11 @@ export interface ResolvedExecutable {
   /** Absolute path to the native binary. */
   path: string;
   version: string;
-  /** `system`: found on the PC; `bundled`: shipped with Beseem (app-local, nothing installed globally). */
-  source: "system" | "bundled";
+  /**
+   * `system`: found on the PC · `managed`: downloaded by Beseem into its data folder ·
+   * `bundled`: the SDK's own npm copy (development). Never installed globally.
+   */
+  source: "system" | "managed" | "bundled";
 }
 
 export function run(
@@ -111,24 +114,24 @@ async function probe(path: string): Promise<string | null> {
   return v ? v.join(".") : null;
 }
 
-/**
- * Picks the binary for a provider: the one already on the PC when it works and is at
- * least as recent as the one shipped with Beseem, otherwise the bundled one.
- */
-export async function resolveExecutable(provider: ProviderKind): Promise<ResolvedExecutable | null> {
-  const bundled = provider === "claude" ? bundledClaudePath() : bundledCodexPath();
-  const bundledVersion = bundled ? await probe(bundled) : null;
-
+/** The CLI already on the PC, when it works and is recent enough for this build. */
+export async function findSystemExecutable(
+  provider: ProviderKind,
+  minCliVersion: string,
+): Promise<ResolvedExecutable | null> {
+  const min = parseVersion(minCliVersion)!;
   for (const candidate of await findOnPath(provider)) {
     if (!isNativeBinary(candidate)) continue;
-    if (bundled && candidate.toLowerCase() === bundled.toLowerCase()) continue;
     const version = await probe(candidate);
-    if (!version) continue;
-    const sys = parseVersion(version)!;
-    const min = bundledVersion ? parseVersion(bundledVersion) : null;
-    if (min && compareVersions(sys, min) < 0) continue;
+    if (!version || compareVersions(parseVersion(version)!, min) < 0) continue;
     return { path: candidate, version, source: "system" };
   }
-  if (bundled && bundledVersion) return { path: bundled, version: bundledVersion, source: "bundled" };
   return null;
+}
+
+/** The copy pulled in by the SDK's npm dependencies (development checkouts). */
+export async function findDevExecutable(provider: ProviderKind): Promise<ResolvedExecutable | null> {
+  const path = provider === "claude" ? bundledClaudePath() : bundledCodexPath();
+  const version = path ? await probe(path) : null;
+  return path && version ? { path, version, source: "bundled" } : null;
 }

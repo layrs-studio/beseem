@@ -81,10 +81,18 @@ export interface RpcMethods {
 }
 export type RpcMethod = keyof RpcMethods;
 
+/** Progress of a provider CLI being downloaded or updated by Beseem. */
+export interface RuntimeProgress {
+  provider: ProviderKind;
+  phase: "metadata" | "downloading" | "unpacking" | "done" | "failed";
+  percent: number | null;
+}
+
 /** Server-pushed messages. */
 export type ServerPush =
   | { kind: "event"; envelope: EventEnvelope }
-  | { kind: "login"; state: LoginState };
+  | { kind: "login"; state: LoginState }
+  | { kind: "runtime"; progress: RuntimeProgress };
 
 export const RpcRequest = z.object({
   id: z.number().int(),

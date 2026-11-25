@@ -35,7 +35,14 @@ pnpm --filter @beseem/web build
 pnpm --filter @beseem/server start   # http://127.0.0.1:4317
 ```
 
-No global install is needed: the Claude Agent SDK and the Codex SDK ship their own CLI binaries. If `claude` / `codex` are already installed on the PC and recent enough, Beseem uses them instead.
+Nothing is installed globally. For each provider Beseem uses, in order:
+
+1. the `claude` / `codex` CLI already on the PC, if it is recent enough for this build;
+2. the copy Beseem downloaded into its data folder (`runtimes/<provider>/<version>`), from the same npm packages the SDKs use, verified against the registry's sha512 integrity — and updated hourly, never under a running turn;
+3. in a development checkout, the SDK's own npm copy (packaged builds set `BESEEM_NO_DEV_CLI=1`);
+4. otherwise it downloads the newest compatible version on first use.
+
+Each added account gets its own config home (`profiles/<provider>/<account>`), so credentials never mix.
 
 | Variable | Default | |
 | --- | --- | --- |
@@ -48,6 +55,7 @@ No global install is needed: the Claude Agent SDK and the Codex SDK ship their o
 ```bash
 pnpm test                                   # unit + integration (simulated AI)
 pnpm --filter @beseem/server smoke:real     # ONE small real turn per account logged in on this PC
+pnpm --filter @beseem/server runtime:check  # real npm registry check (+ `claude`/`codex` to test a download)
 ```
 
 ## Architecture

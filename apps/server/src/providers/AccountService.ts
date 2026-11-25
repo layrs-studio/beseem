@@ -4,7 +4,8 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Orchestrator } from "../orchestrator/Orchestrator.ts";
-import { resolveExecutable, run, type ResolvedExecutable } from "./executables.ts";
+import { findDevExecutable, findSystemExecutable, run, type ResolvedExecutable } from "./executables.ts";
+import type { RuntimeManager } from "./runtimes/RuntimeManager.ts";
 import { providerEnv } from "./providerEnv.ts";
 import type { ProviderAdapter } from "./types.ts";
 
@@ -15,6 +16,9 @@ const CODE_PROMPT_RE = /(paste|enter|coller|saisir).{0,40}code|code.{0,20}(here|
 export interface AccountServiceOptions {
   dataDir: string;
   adapters: Record<ProviderKind, ProviderAdapter>;
+  runtimes: RuntimeManager;
+  /** Use the SDK's npm copy of the CLIs before downloading (development checkouts). */
+  allowDevExecutables?: boolean;
   /** Skip real CLIs (tests, demo mode): accounts are always ready. */
   fake?: boolean;
 }
@@ -42,14 +46,41 @@ export class AccountService {
     this.loginListener = listener;
   }
 
+  /**
+   * The CLI to run for a provider, in order: the one on the PC (if recent enough),
+   * the one Beseem downloaded, the SDK's dev copy, else download it now.
+   */
   executable(provider: ProviderKind): Promise<ResolvedExecutable | null> {
     if (this.options.fake) return Promise.resolve(null);
     let pending = this.executables.get(provider);
     if (!pending) {
-      pending = resolveExecutable(provider);
+      pending = this.resolveExecutable(provider).catch((error: unknown) => {
+        this.executables.delete(provider); // retry next time
+        console.error(`[accounts] ${provider} CLI unavailable:`, error);
+        return null;
+      });
       this.executables.set(provider, pending);
     }
     return pending;
+  }
+
+  /** Forget the resolved CLIs (after an update). */
+  invalidateExecutables(): void {
+    this.executables.clear();
+  }
+
+  private async resolveExecutable(provider: ProviderKind): Promise<ResolvedExecutable | null> {
+    const { runtimes } = this.options;
+    const system = await findSystemExecutable(provider, runtimes.spec(provider).minCliVersion);
+    if (system) return system;
+    const managed = runtimes.active(provider);
+    if (managed) return { path: managed.path, version: managed.cliVersion, source: "managed" };
+    if (this.options.allowDevExecutables) {
+      const dev = await findDevExecutable(provider);
+      if (dev) return dev;
+    }
+    const installed = await runtimes.ensure(provider);
+    return { path: installed.path, version: installed.cliVersion, source: "managed" };
   }
 
   list(): Account[] {

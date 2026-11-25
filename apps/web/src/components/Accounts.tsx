@@ -1,4 +1,4 @@
-import type { Account, LoginState, ProviderKind, Workspace } from "@beseem/contracts";
+import type { Account, LoginState, ProviderKind, RuntimeProgress, Workspace } from "@beseem/contracts";
 import { useState } from "react";
 import { newId, run, store, useStore } from "../state/store.ts";
 import { ModelPicker } from "./ModelPicker.tsx";
@@ -176,6 +176,32 @@ export function LoginFlow({ account, onDone }: { account: Account; onDone: () =>
   );
 }
 
+const PHASE_LABEL: Record<RuntimeProgress["phase"], string> = {
+  metadata: "recherche de la dernière version",
+  downloading: "téléchargement",
+  unpacking: "installation",
+  done: "prêt",
+  failed: "échec du téléchargement",
+};
+
+/** Shows provider tools being downloaded or updated by Beseem. */
+function RuntimeBanner() {
+  const runtimes = useStore((s) => s.runtimes);
+  const active = Object.values(runtimes).filter((r) => r && r.phase !== "done");
+  if (active.length === 0) return null;
+  return (
+    <div className="runtime-banner">
+      {active.map((r) => (
+        <div key={r!.provider} className="row small">
+          {r!.phase === "failed" ? null : <Spinner />}
+          Préparation de {PROVIDER_NAME[r!.provider]} : {PHASE_LABEL[r!.phase]}
+          {r!.percent !== null && r!.phase === "downloading" ? ` ${r!.percent} %` : "…"}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /** The list of AI accounts with one-button detection and adding isolated accounts. */
 export function AccountsPanel() {
   const accounts = useStore((s) => s.accounts);
@@ -236,6 +262,7 @@ export function AccountsPanel() {
         Beseem utilise vos abonnements Claude et ChatGPT. Chaque compte ajouté ici est isolé : ses identifiants restent
         séparés de ceux des autres comptes.
       </p>
+      <RuntimeBanner />
       <ErrorNote error={error} />
       {list.length === 0 ? (
         <p className="empty">Aucun compte pour l'instant.</p>

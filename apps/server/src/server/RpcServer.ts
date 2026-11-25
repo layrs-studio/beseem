@@ -81,6 +81,7 @@ export class RpcServer {
     });
     app.sink.subscribe((envelope) => this.broadcastEvent(envelope));
     app.accounts.onLogin((state) => this.broadcast({ type: "push", kind: "login", state }));
+    app.runtimes.onProgress((progress) => this.broadcast({ type: "push", kind: "runtime", progress }));
   }
 
   get url(): string {

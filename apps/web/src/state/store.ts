@@ -6,6 +6,7 @@ import type {
   Item,
   LoginState,
   Run,
+  RuntimeProgress,
   View,
   ViewVersionInfo,
   Workspace,
@@ -30,6 +31,8 @@ export interface State {
   runs: Record<string, Run>;
   viewData: Record<string, ViewData>;
   logins: Record<string, LoginState>;
+  /** Provider CLIs being downloaded or updated. */
+  runtimes: Partial<Record<RuntimeProgress["provider"], RuntimeProgress>>;
 }
 
 const initial: State = {
@@ -41,6 +44,7 @@ const initial: State = {
   runs: {},
   viewData: {},
   logins: {},
+  runtimes: {},
 };
 
 const byId = <T extends { id: string }>(list: T[]) => Object.fromEntries(list.map((x) => [x.id, x]));
@@ -60,7 +64,8 @@ class AppStore {
     this.rpc.onStatus((connected) => this.set({ connected }));
     this.rpc.onPush((push) => {
       if (push.kind === "event") this.apply(push.envelope.event);
-      else this.set({ logins: { ...this.state.logins, [push.state.loginId]: push.state } });
+      else if (push.kind === "login") this.set({ logins: { ...this.state.logins, [push.state.loginId]: push.state } });
+      else this.set({ runtimes: { ...this.state.runtimes, [push.progress.provider]: push.progress } });
     });
     this.rpc.connect();
   }
