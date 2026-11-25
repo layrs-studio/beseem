@@ -60,7 +60,8 @@ export class ClaudeAdapter implements ProviderAdapter {
         ...(input.executablePath ? { pathToClaudeCodeExecutable: input.executablePath } : {}),
         ...(input.model ? { model: input.model } : {}),
         ...(input.resumeSessionId ? { resume: input.resumeSessionId } : {}),
-        systemPrompt: input.systemPrompt,
+        // As T3 Code does: keep Claude Code's own system prompt and append ours.
+        systemPrompt: { type: "preset", preset: "claude_code", append: input.systemPrompt },
         mcpServers: { [BESEEM_MCP_SERVER]: server },
         tools: [],
         allowedTools: input.tools.map((t) => `mcp__${BESEEM_MCP_SERVER}__${t.name}`),
