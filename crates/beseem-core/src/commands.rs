@@ -1,0 +1,261 @@
+//! Commands sent by clients. Every command carries a client-chosen `commandId`:
+//! dispatching the same id twice replays the first result. Ids of entities created
+//! by a command are chosen by the client too, so a retry never creates a duplicate.
+
+use crate::entities::ModelSelection;
+use crate::Rejection;
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct WorkspaceCreate {
+    pub command_id: String,
+    pub workspace_id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct WorkspaceRename {
+    pub command_id: String,
+    pub workspace_id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct WorkspaceArchive {
+    pub command_id: String,
+    pub workspace_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct WorkspaceSetAccounts {
+    pub command_id: String,
+    pub workspace_id: String,
+    pub account_ids: Vec<String>,
+    pub default_model: Option<ModelSelection>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ViewCreate {
+    pub command_id: String,
+    pub view_id: String,
+    /// Id of the first run (building the view).
+    pub run_id: String,
+    pub workspace_id: String,
+    pub need: String,
+    /// Defaults to the workspace's default model.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub model_selection: Option<ModelSelection>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ViewRename {
+    pub command_id: String,
+    pub view_id: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ViewArchive {
+    pub command_id: String,
+    pub view_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ViewSetModel {
+    pub command_id: String,
+    pub view_id: String,
+    pub model_selection: ModelSelection,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ViewSendMessage {
+    pub command_id: String,
+    pub view_id: String,
+    pub run_id: String,
+    pub text: String,
+    /// Overrides the view's model for this run and becomes the view's model.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub model_selection: Option<ModelSelection>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ViewRestoreVersion {
+    pub command_id: String,
+    pub view_id: String,
+    pub version: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct RunInterrupt {
+    pub command_id: String,
+    pub run_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "type")]
+#[ts(export)]
+pub enum Command {
+    #[serde(rename = "workspace.create")]
+    WorkspaceCreate(WorkspaceCreate),
+    #[serde(rename = "workspace.rename")]
+    WorkspaceRename(WorkspaceRename),
+    #[serde(rename = "workspace.archive")]
+    WorkspaceArchive(WorkspaceArchive),
+    #[serde(rename = "workspace.setAccounts")]
+    WorkspaceSetAccounts(WorkspaceSetAccounts),
+    #[serde(rename = "view.create")]
+    ViewCreate(ViewCreate),
+    #[serde(rename = "view.rename")]
+    ViewRename(ViewRename),
+    #[serde(rename = "view.archive")]
+    ViewArchive(ViewArchive),
+    #[serde(rename = "view.setModel")]
+    ViewSetModel(ViewSetModel),
+    #[serde(rename = "view.sendMessage")]
+    ViewSendMessage(ViewSendMessage),
+    #[serde(rename = "view.restoreVersion")]
+    ViewRestoreVersion(ViewRestoreVersion),
+    #[serde(rename = "run.interrupt")]
+    RunInterrupt(RunInterrupt),
+}
+
+/// Result of a dispatch, recorded as the command's receipt.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct CommandResult {
+    pub command_id: String,
+    pub ok: bool,
+    /// Machine-readable reason when ok = false.
+    pub code: Option<String>,
+    pub message: Option<String>,
+    /// True when replayed from an earlier dispatch of the same commandId.
+    pub replayed: bool,
+}
+
+impl CommandResult {
+    pub fn ok(command_id: &str) -> Self {
+        Self { command_id: command_id.into(), ok: true, code: None, message: None, replayed: false }
+    }
+
+    pub fn rejected(command_id: &str, rejection: &Rejection) -> Self {
+        Self {
+            command_id: command_id.into(),
+            ok: false,
+            code: Some(rejection.code.clone()),
+            message: Some(rejection.message.clone()),
+            replayed: false,
+        }
+    }
+}
+
+const MAX_ID: usize = 200;
+
+fn id(value: &str, field: &str) -> Result<(), Rejection> {
+    if value.is_empty() || value.len() > MAX_ID {
+        return Err(Rejection::invalid(format!("{field}: identifiant invalide")));
+    }
+    Ok(())
+}
+
+fn text(value: &mut String, field: &str, max_chars: usize) -> Result<(), Rejection> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(Rejection::invalid(format!("{field}: ne peut pas être vide")));
+    }
+    if trimmed.chars().count() > max_chars {
+        return Err(Rejection::invalid(format!("{field}: {max_chars} caractères maximum")));
+    }
+    *value = trimmed.to_string();
+    Ok(())
+}
+
+impl Command {
+    pub fn command_id(&self) -> &str {
+        match self {
+            Command::WorkspaceCreate(c) => &c.command_id,
+            Command::WorkspaceRename(c) => &c.command_id,
+            Command::WorkspaceArchive(c) => &c.command_id,
+            Command::WorkspaceSetAccounts(c) => &c.command_id,
+            Command::ViewCreate(c) => &c.command_id,
+            Command::ViewRename(c) => &c.command_id,
+            Command::ViewArchive(c) => &c.command_id,
+            Command::ViewSetModel(c) => &c.command_id,
+            Command::ViewSendMessage(c) => &c.command_id,
+            Command::ViewRestoreVersion(c) => &c.command_id,
+            Command::RunInterrupt(c) => &c.command_id,
+        }
+    }
+
+    /// Checks field sizes and trims text fields.
+    pub fn normalize(mut self) -> Result<Self, Rejection> {
+        id(self.command_id(), "commandId")?;
+        match &mut self {
+            Command::WorkspaceCreate(c) => {
+                id(&c.workspace_id, "workspaceId")?;
+                text(&mut c.name, "name", 80)?;
+            }
+            Command::WorkspaceRename(c) => {
+                id(&c.workspace_id, "workspaceId")?;
+                text(&mut c.name, "name", 80)?;
+            }
+            Command::WorkspaceArchive(c) => id(&c.workspace_id, "workspaceId")?,
+            Command::WorkspaceSetAccounts(c) => {
+                id(&c.workspace_id, "workspaceId")?;
+                for a in &c.account_ids {
+                    id(a, "accountIds")?;
+                }
+            }
+            Command::ViewCreate(c) => {
+                id(&c.view_id, "viewId")?;
+                id(&c.run_id, "runId")?;
+                id(&c.workspace_id, "workspaceId")?;
+                text(&mut c.need, "need", 4000)?;
+            }
+            Command::ViewRename(c) => {
+                id(&c.view_id, "viewId")?;
+                text(&mut c.title, "title", 120)?;
+            }
+            Command::ViewArchive(c) => id(&c.view_id, "viewId")?,
+            Command::ViewSetModel(c) => id(&c.view_id, "viewId")?,
+            Command::ViewSendMessage(c) => {
+                id(&c.view_id, "viewId")?;
+                id(&c.run_id, "runId")?;
+                text(&mut c.text, "text", 20_000)?;
+            }
+            Command::ViewRestoreVersion(c) => {
+                id(&c.view_id, "viewId")?;
+                if c.version == 0 {
+                    return Err(Rejection::invalid("version: doit être positive".into()));
+                }
+            }
+            Command::RunInterrupt(c) => id(&c.run_id, "runId")?,
+        }
+        Ok(self)
+    }
+}

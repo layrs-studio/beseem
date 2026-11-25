@@ -1,0 +1,349 @@
+//! Entities. JSON shapes are part of the contract with the web app (camelCase fields,
+//! snake_case enum values); TypeScript bindings are generated from these types.
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ProviderKind {
+    Claude,
+    Codex,
+}
+
+impl ProviderKind {
+    pub const ALL: [ProviderKind; 2] = [ProviderKind::Claude, ProviderKind::Codex];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ProviderKind::Claude => "claude",
+            ProviderKind::Codex => "codex",
+        }
+    }
+
+    /// Name shown to users.
+    pub fn display_name(self) -> &'static str {
+        match self {
+            ProviderKind::Claude => "Claude",
+            ProviderKind::Codex => "ChatGPT",
+        }
+    }
+}
+
+/// Where an account's credentials live.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum AccountKind {
+    /// The CLI's default home: the login already on this PC, shared with the terminal.
+    System,
+    /// An isolated home inside Beseem's data folder.
+    Managed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum AccountStatus {
+    Unknown,
+    Checking,
+    Ready,
+    NeedsLogin,
+    MissingCli,
+    Error,
+}
+
+/// An AI account. Belongs to the user and can be attributed to several workspaces.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct Account {
+    pub id: String,
+    pub provider: ProviderKind,
+    pub kind: AccountKind,
+    pub label: String,
+    /// Config home (CLAUDE_CONFIG_DIR / CODEX_HOME). None = the CLI's default home.
+    pub home_path: Option<String>,
+    pub status: AccountStatus,
+    pub status_detail: Option<String>,
+    pub email: Option<String>,
+    pub plan: Option<String>,
+    pub cli_version: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ModelSelection {
+    pub account_id: String,
+    /// Provider model id; empty = the provider's default model.
+    pub model: String,
+}
+
+/// Groups views (and later sources and automations). The unit of isolation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct Workspace {
+    pub id: String,
+    pub name: String,
+    /// Accounts this workspace may use, attributed explicitly.
+    pub account_ids: Vec<String>,
+    pub default_model: Option<ModelSelection>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub archived_at: Option<String>,
+}
+
+/// Where the view wants the prompt box: the view (the AI) picks among fixed anchors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum PromptDock {
+    Bottom,
+    Right,
+    Top,
+    Collapsed,
+}
+
+impl PromptDock {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "bottom" => Some(Self::Bottom),
+            "right" => Some(Self::Right),
+            "top" => Some(Self::Top),
+            "collapsed" => Some(Self::Collapsed),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Bottom => "bottom",
+            Self::Right => "right",
+            Self::Top => "top",
+            Self::Collapsed => "collapsed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ViewLayout {
+    pub prompt_dock: PromptDock,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ViewStatus {
+    Idle,
+    Queued,
+    Running,
+    Error,
+}
+
+/// A custom canvas born from a need, built and kept up to date by the AI.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct View {
+    pub id: String,
+    pub workspace_id: String,
+    pub title: String,
+    /// The need the user typed when creating the view.
+    pub need: String,
+    /// Version shown. 0 = nothing built yet.
+    pub current_version: u32,
+    pub latest_version: u32,
+    pub layout: ViewLayout,
+    pub model_selection: Option<ModelSelection>,
+    pub status: ViewStatus,
+    /// Provider conversation id per account, so a view keeps its conversation across runs.
+    #[ts(type = "Record<string, string>")]
+    pub provider_sessions: std::collections::BTreeMap<String, String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub archived_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum VersionAuthor {
+    Ai,
+    User,
+    System,
+}
+
+impl VersionAuthor {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ai => "ai",
+            Self::User => "user",
+            Self::System => "system",
+        }
+    }
+
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "ai" => Self::Ai,
+            "user" => Self::User,
+            _ => Self::System,
+        }
+    }
+}
+
+/// One immutable version of a view's canvas.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ViewVersion {
+    pub view_id: String,
+    pub version: u32,
+    /// Self-contained HTML document rendered in a sandboxed iframe.
+    pub html: String,
+    pub summary: String,
+    pub author: VersionAuthor,
+    pub run_id: Option<String>,
+    pub created_at: String,
+}
+
+/// Version metadata without the (potentially large) HTML.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ViewVersionInfo {
+    pub view_id: String,
+    pub version: u32,
+    pub summary: String,
+    pub author: VersionAuthor,
+    pub run_id: Option<String>,
+    pub created_at: String,
+}
+
+impl ViewVersion {
+    pub fn info(&self) -> ViewVersionInfo {
+        ViewVersionInfo {
+            view_id: self.view_id.clone(),
+            version: self.version,
+            summary: self.summary.clone(),
+            author: self.author,
+            run_id: self.run_id.clone(),
+            created_at: self.created_at.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum RunKind {
+    User,
+    Automation,
+    System,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum RunStatus {
+    Queued,
+    Running,
+    Completed,
+    Failed,
+    Interrupted,
+    Cancelled,
+}
+
+impl RunStatus {
+    pub fn is_active(self) -> bool {
+        matches!(self, Self::Queued | Self::Running)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Running => "running",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Interrupted => "interrupted",
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
+
+/// One AI turn on a view.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct Run {
+    pub id: String,
+    pub view_id: String,
+    pub workspace_id: String,
+    pub kind: RunKind,
+    /// Reserved for future delegation; always None in v1.
+    pub parent_run_id: Option<String>,
+    pub status: RunStatus,
+    pub prompt: String,
+    pub model_selection: ModelSelection,
+    pub error: Option<String>,
+    pub created_at: String,
+    pub started_at: Option<String>,
+    pub completed_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ItemKind {
+    UserMessage,
+    AssistantMessage,
+    ToolCall,
+    ViewChange,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ToolCallStatus {
+    Running,
+    Completed,
+    Failed,
+}
+
+/// One entry of a view's conversation timeline.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct Item {
+    pub id: String,
+    pub view_id: String,
+    pub run_id: String,
+    pub kind: ItemKind,
+    pub text: String,
+    pub tool_name: Option<String>,
+    pub tool_status: Option<ToolCallStatus>,
+    /// For view_change items: the version created.
+    pub version: Option<u32>,
+    /// Still being streamed.
+    pub streaming: bool,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// A value in a view's own store, read by the canvas through `window.beseem.store`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct StoreEntry {
+    pub key: String,
+    #[ts(type = "unknown")]
+    pub value: serde_json::Value,
+    pub updated_at: String,
+}

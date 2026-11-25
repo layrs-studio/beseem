@@ -1,0 +1,52 @@
+//! Events carry the whole entity (state-carrying upserts), not deltas, as in T3 Code's
+//! orchestrator v2: a client that missed events can always catch up with a snapshot.
+
+use crate::entities::{Account, Item, Run, View, ViewVersionInfo, Workspace};
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "type")]
+#[ts(export)]
+pub enum DomainEvent {
+    #[serde(rename = "workspace.upserted")]
+    WorkspaceUpserted { workspace: Workspace },
+    #[serde(rename = "account.upserted")]
+    AccountUpserted { account: Account },
+    #[serde(rename = "account.removed", rename_all = "camelCase")]
+    AccountRemoved { account_id: String },
+    #[serde(rename = "view.upserted")]
+    ViewUpserted { view: View },
+    #[serde(rename = "view.version.added")]
+    ViewVersionAdded { version: ViewVersionInfo },
+    #[serde(rename = "run.upserted")]
+    RunUpserted { run: Run },
+    #[serde(rename = "item.upserted")]
+    ItemUpserted { item: Item },
+    #[serde(rename = "view.store.changed", rename_all = "camelCase")]
+    ViewStoreChanged { view_id: String, key: String },
+}
+
+impl DomainEvent {
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            DomainEvent::WorkspaceUpserted { .. } => "workspace.upserted",
+            DomainEvent::AccountUpserted { .. } => "account.upserted",
+            DomainEvent::AccountRemoved { .. } => "account.removed",
+            DomainEvent::ViewUpserted { .. } => "view.upserted",
+            DomainEvent::ViewVersionAdded { .. } => "view.version.added",
+            DomainEvent::RunUpserted { .. } => "run.upserted",
+            DomainEvent::ItemUpserted { .. } => "item.upserted",
+            DomainEvent::ViewStoreChanged { .. } => "view.store.changed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct EventEnvelope {
+    #[ts(type = "number")]
+    pub sequence: u64,
+    pub at: String,
+    pub event: DomainEvent,
+}
