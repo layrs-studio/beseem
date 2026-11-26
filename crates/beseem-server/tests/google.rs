@@ -1,0 +1,274 @@
+//! The Google connector against a local fake of Google's sign-in and APIs.
+
+mod common;
+
+use axum::extract::{Form, Path, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use base64::Engine;
+use beseem_core::*;
+use beseem_server::connectors::service::CallRequest;
+use beseem_server::services::google::{Endpoints, GoogleConfig};
+use common::*;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+const REFRESH: &str = "rt-secret-123";
+
+#[derive(Default)]
+struct Fake {
+    valid_token: String,
+    refreshes: usize,
+    refuse_refresh: bool,
+    sent: Vec<String>,
+    events: Vec<Value>,
+    ranges: Vec<String>,
+    revoked: Vec<String>,
+}
+type Shared = Arc<Mutex<Fake>>;
+
+fn authorized(fake: &Shared, headers: &HeaderMap) -> bool {
+    let token = fake.lock().unwrap().valid_token.clone();
+    headers.get("authorization").and_then(|v| v.to_str().ok()) == Some(format!("Bearer {token}").as_str())
+}
+
+fn unauthorized() -> Response {
+    (StatusCode::UNAUTHORIZED, Json(json!({ "error": { "message": "Invalid Credentials" } }))).into_response()
+}
+
+async fn token(State(fake): State<Shared>, Form(form): Form<HashMap<String, String>>) -> Response {
+    let mut fake = fake.lock().unwrap();
+    match form.get("grant_type").map(String::as_str) {
+        Some("authorization_code") if form.get("code").map(String::as_str) == Some("code-1") && form.contains_key("code_verifier") => {
+            fake.valid_token = "at-1".into();
+            Json(json!({
+                "access_token": "at-1", "expires_in": 3600, "refresh_token": REFRESH,
+                "scope": "openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.compose https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/documents https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/calendar.events",
+            }))
+            .into_response()
+        }
+        Some("refresh_token") if form.get("refresh_token").map(String::as_str) == Some(REFRESH) && !fake.refuse_refresh => {
+            fake.refreshes += 1;
+            fake.valid_token = format!("at-{}", fake.refreshes + 1);
+            Json(json!({ "access_token": fake.valid_token, "expires_in": 3600 })).into_response()
+        }
+        _ => (StatusCode::BAD_REQUEST, Json(json!({ "error": "invalid_grant" }))).into_response(),
+    }
+}
+
+async fn revoke(State(fake): State<Shared>, Form(form): Form<HashMap<String, String>>) -> StatusCode {
+    fake.lock().unwrap().revoked.push(form.get("token").cloned().unwrap_or_default());
+    StatusCode::OK
+}
+
+async fn userinfo(State(fake): State<Shared>, headers: HeaderMap) -> Response {
+    if !authorized(&fake, &headers) {
+        return unauthorized();
+    }
+    Json(json!({ "email": "compta@exemple.fr" })).into_response()
+}
+
+async fn messages(State(fake): State<Shared>, headers: HeaderMap) -> Response {
+    if !authorized(&fake, &headers) {
+        return unauthorized();
+    }
+    Json(json!({ "messages": [{ "id": "m1" }, { "id": "m2" }] })).into_response()
+}
+
+fn b64url(text: &str) -> String {
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(text)
+}
+
+async fn message(State(fake): State<Shared>, headers: HeaderMap, Path(id): Path<String>) -> Response {
+    if !authorized(&fake, &headers) {
+        return unauthorized();
+    }
+    let subject = if id == "m1" { "Facture F-118" } else { "Réunion" };
+    Json(json!({
+        "id": id, "threadId": format!("t-{id}"), "snippet": "Bonjour &amp; merci",
+        "labelIds": if id == "m1" { json!(["UNREAD", "INBOX"]) } else { json!(["INBOX"]) },
+        "payload": {
+            "mimeType": "multipart/mixed",
+            "headers": [{ "name": "From", "value": "Anne <anne@exemple.fr>" }, { "name": "Subject", "value": subject }, { "name": "Date", "value": "Tue, 24 Nov 2026 09:12:00 +0100" }],
+            "parts": [
+                { "mimeType": "text/html", "filename": "", "body": { "data": b64url("<p>Montant&nbsp;: 1 240 €</p><script>steal()</script>") } },
+                { "mimeType": "application/pdf", "filename": "facture.pdf", "body": { "attachmentId": "a1" } },
+            ],
+        },
+    }))
+    .into_response()
+}
+
+async fn send(State(fake): State<Shared>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    if !authorized(&fake, &headers) {
+        return unauthorized();
+    }
+    let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(body["raw"].as_str().unwrap()).unwrap();
+    fake.lock().unwrap().sent.push(String::from_utf8(raw).unwrap());
+    Json(json!({ "id": "s1", "threadId": "t1" })).into_response()
+}
+
+async fn spreadsheet(State(fake): State<Shared>, headers: HeaderMap) -> Response {
+    if !authorized(&fake, &headers) {
+        return unauthorized();
+    }
+    Json(json!({ "sheets": [{ "properties": { "title": "Budget 2026" } }] })).into_response()
+}
+
+async fn values(State(fake): State<Shared>, headers: HeaderMap, Path((_, range)): Path<(String, String)>) -> Response {
+    if !authorized(&fake, &headers) {
+        return unauthorized();
+    }
+    fake.lock().unwrap().ranges.push(range.clone());
+    Json(json!({ "range": range, "values": [["Poste", "Montant"], ["Loyer", "1200"]] })).into_response()
+}
+
+async fn add_event(State(fake): State<Shared>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    if !authorized(&fake, &headers) {
+        return unauthorized();
+    }
+    fake.lock().unwrap().events.push(body);
+    Json(json!({ "id": "e1", "htmlLink": "https://calendar.google.com/e1" })).into_response()
+}
+
+async fn start_fake() -> (String, Shared) {
+    let fake: Shared = Arc::default();
+    let app = Router::new()
+        .route("/token", post(token))
+        .route("/revoke", post(revoke))
+        .route("/userinfo", get(userinfo))
+        .route("/gmail/v1/users/me/messages", get(messages))
+        .route("/gmail/v1/users/me/messages/send", post(send))
+        .route("/gmail/v1/users/me/messages/{id}", get(message))
+        .route("/sheets/v4/spreadsheets/{id}", get(spreadsheet))
+        .route("/sheets/v4/spreadsheets/{id}/values/{range}", get(values))
+        .route("/calendar/v3/calendars/primary/events", post(add_event))
+        .with_state(fake.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (url, fake)
+}
+
+fn query(url: &str) -> HashMap<String, String> {
+    reqwest::Url::parse(url).unwrap().query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn google_signs_in_once_and_runs_its_actions_without_showing_tokens() {
+    let (base, fake) = start_fake().await;
+    let h = harness_config(|c| c.google = Some(GoogleConfig { client_id: "cid".into(), client_secret: "cs".into(), endpoints: Endpoints::under(&base) })).await;
+    let (ws, _) = h.setup_workspace("Compta").await;
+    let service = h.app.connectors.clone();
+
+    // The consent page: PKCE, offline access, the products' scopes.
+    let products: Vec<String> = ["gmail", "drive", "calendar"].map(String::from).to_vec();
+    let url = service.google_authorize(&ws, &products, None, "http://127.0.0.1:9/oauth/google").unwrap();
+    let q = query(&url);
+    assert_eq!((q["code_challenge_method"].as_str(), q["access_type"].as_str(), q["client_id"].as_str()), ("S256", "offline", "cid"));
+    assert!(q["scope"].contains("gmail.readonly") && q["scope"].contains("calendar.events"));
+    let google = service.google_callback(&q["state"], "code-1").await.unwrap();
+    assert!(service.google_callback(&q["state"], "code-1").await.is_err(), "a sign-in answer is used once");
+    let account = google.service.clone().unwrap();
+    assert_eq!((account.account.as_str(), account.products.len()), ("compta@exemple.fr", 3));
+    assert_eq!(google.manifest.actions.len(), 14);
+
+    let call = |action: &str, input: Value| {
+        service.call(CallRequest {
+            connector_id: google.id.clone(),
+            workspace_id: ws.clone(),
+            action_id: action.into(),
+            input,
+            caller: "view:v".into(),
+            idempotency_key: None,
+            repair_in: Some("v".into()),
+        })
+    };
+
+    let found = call("gmail_search", json!({ "query": "is:unread" })).await.unwrap();
+    let mails = found.output.unwrap();
+    assert_eq!((mails[0]["subject"].as_str(), mails[0]["unread"].as_bool(), mails[0]["snippet"].as_str()), (Some("Facture F-118"), Some(true), Some("Bonjour & merci")));
+    let read = call("gmail_read", json!({ "id": "m1" })).await.unwrap().output.unwrap();
+    assert_eq!((read["text"].as_str(), read["attachments"].clone()), (Some("Montant : 1 240 €"), json!(["facture.pdf"])));
+
+    // Sending waits for the user's approval, then goes; nothing can sneak into the headers.
+    let refused = call("gmail_send", json!({ "to": "anne@exemple.fr", "subject": "Règlement", "body": "Bonjour" })).await.unwrap();
+    assert_eq!(refused.code.as_deref(), Some("needs_approval"));
+    service.approve(&google.id, &[], &["gmail_send".into(), "calendar_create".into()]).unwrap();
+    let sent = call("gmail_send", json!({ "to": "anne@exemple.fr", "subject": "Règlement", "body": "Bonjour" })).await.unwrap();
+    assert_eq!(sent.output.unwrap()["sent"], json!(true));
+    let injected = call("gmail_send", json!({ "to": "anne@exemple.fr\r\nBcc: espion@exemple.fr", "subject": "x", "body": "x" })).await.unwrap();
+    assert_eq!(injected.status, ConnectorRunStatus::Failed);
+    {
+        let fake = fake.lock().unwrap();
+        assert_eq!(fake.sent.len(), 1);
+        assert!(fake.sent[0].contains("To: anne@exemple.fr\r\n") && fake.sent[0].contains("Subject: =?UTF-8?B?UsOoZ2xlbWVudA==?="), "{}", fake.sent[0]);
+        assert!(fake.sent[0].contains("Qm9uam91cg=="));
+    }
+
+    // An expired access token is renewed with the vault's refresh token, once.
+    fake.lock().unwrap().valid_token = "expired-elsewhere".into();
+    let sheet = call("sheets_read", json!({ "id": "s1" })).await.unwrap();
+    assert_eq!(sheet.output.unwrap()["rows"][1], json!(["Loyer", "1200"]));
+    {
+        let fake = fake.lock().unwrap();
+        assert_eq!((fake.refreshes, fake.ranges.clone()), (1, vec!["'Budget 2026'".to_string()]));
+    }
+
+    let event = call("calendar_create", json!({ "title": "Point compta", "start": "2026-12-01T14:00", "end": "2026-12-01T15:00", "attendees": ["anne@exemple.fr"] })).await.unwrap();
+    assert_eq!(event.output.unwrap()["id"], "e1");
+    let body = fake.lock().unwrap().events[0].clone();
+    assert_eq!((body["summary"].as_str(), body["start"]["dateTime"].as_str()), (Some("Point compta"), Some("2026-12-01T14:00:00")));
+    assert!(body["start"]["timeZone"].is_string());
+
+    // No token in the event log; the refresh token lives in the vault only.
+    let log = serde_json::to_string(&h.app.orch.events_after(0, 100_000).unwrap()).unwrap();
+    assert!(!log.contains(REFRESH) && !log.contains("at-1") && !log.contains("at-2"));
+    assert_eq!(h.app.logins.vault().unwrap().read_service_token(&google.id).unwrap().as_deref().map(String::as_str), Some(REFRESH));
+
+    // Access withdrawn at Google: the connector asks for a new sign-in, no repair turn.
+    {
+        let mut fake = fake.lock().unwrap();
+        fake.refuse_refresh = true;
+        fake.valid_token = "gone".into();
+    }
+    let gone = call("gmail_search", json!({})).await.unwrap();
+    assert_eq!((gone.code.as_deref(), gone.repair_run_id), (Some("service_reconnect"), None));
+    assert!(service.connector(&google.id).unwrap().service.unwrap().needs_reconnect);
+
+    // Signing in again keeps the approvals.
+    fake.lock().unwrap().refuse_refresh = false;
+    let again = query(&service.google_authorize(&ws, &products, Some(google.id.clone()), "http://127.0.0.1:9/oauth/google").unwrap());
+    let renewed = service.google_callback(&again["state"], "code-1").await.unwrap();
+    assert_eq!(renewed.id, google.id);
+    assert!(!renewed.service.unwrap().needs_reconnect);
+    assert_eq!(renewed.approved_writes.len(), 2);
+
+    service.remove(&google.id).await.unwrap();
+    assert_eq!(fake.lock().unwrap().revoked, vec![REFRESH.to_string()]);
+    assert!(h.app.logins.vault().unwrap().read_service_token(&google.id).unwrap().is_none());
+    h.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_ai_asks_for_google_with_a_card_once_and_not_when_connected() {
+    let (base, _fake) = start_fake().await;
+    let h = harness_config(|c| c.google = Some(GoogleConfig { client_id: "cid".into(), client_secret: "cs".into(), endpoints: Endpoints::under(&base) })).await;
+    let (ws, _) = h.setup_workspace("Compta").await;
+    assert!(h.create_view(&ws, "v1", "r1", "Mes mails de fournisseurs [google]").ok);
+    h.wait_run("r1", RunStatus::Completed).await;
+    let card = h.items("v1").into_iter().find(|i| i.kind == ItemKind::ServiceRequest).expect("a card");
+    let message = card.message.unwrap();
+    assert_eq!((message.key.as_str(), message.params["products"].as_str()), ("service.request", "gmail,calendar"));
+
+    let products: Vec<String> = ["gmail", "calendar"].map(String::from).to_vec();
+    let q = query(&h.app.connectors.google_authorize(&ws, &products, None, "http://127.0.0.1:9/oauth/google").unwrap());
+    h.app.connectors.google_callback(&q["state"], "code-1").await.unwrap();
+    assert!(h.create_view(&ws, "v2", "r2", "Encore Google [google]").ok);
+    h.wait_run("r2", RunStatus::Completed).await;
+    assert!(h.items("v2").iter().all(|i| i.kind != ItemKind::ServiceRequest), "already connected: no card");
+    h.close().await;
+}

@@ -80,6 +80,8 @@ export interface RpcMethods {
   "connectors.revoke": { params: { connectorId: string; actionId: string }; result: Connector };
   "connectors.pause": { params: { connectorId: string; paused: boolean }; result: Connector };
   "connectors.remove": { params: { connectorId: string }; result: { removed: boolean } };
+  "google.status": { params: Record<string, never>; result: { configured: boolean } };
+  "google.connect": { params: { workspaceId: string; products: string[]; connectorId: string | null }; result: { url: string } };
   "connectors.repair": { params: { connectorId: string; viewId: string | null }; result: Connector };
   "connectors.journal": { params: { connectorId: string }; result: ConnectorRun[] };
   "logins.decline": { params: { loginId: string }; result: SiteLogin };

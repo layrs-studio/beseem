@@ -88,6 +88,10 @@ pub trait ProviderAdapter: Send + Sync {
     fn fast_model(&self, _account: &Account) -> String {
         String::new()
     }
+    /// Model id of the provider's balanced model ("" = the default model).
+    fn balanced_model(&self, account: &Account) -> String {
+        pick_balanced(&self.models(account))
+    }
     /// Starts the turn; events arrive on the receiver, which closes when the turn ends.
     fn run_turn(&self, input: TurnInput) -> mpsc::Receiver<ProviderEvent>;
 }
@@ -112,6 +116,34 @@ pub fn pick_fast(models: &[ModelOption]) -> String {
         score
     };
     models.iter().filter(|m| !m.id.is_empty()).map(|m| (score(m), m)).filter(|(s, _)| *s > 0).max_by_key(|(s, _)| *s).map(|(_, m)| m.id.clone()).unwrap_or_default()
+}
+
+/// The balanced model among a subscription's models: between the most capable and the
+/// fast one (Sonnet; Sol, else Terra), current generation first ("" = none found).
+pub fn pick_balanced(models: &[ModelOption]) -> String {
+    let score = |m: &ModelOption| {
+        let id = m.id.to_lowercase();
+        let hint = m.hint.as_ref().and_then(|h| h.params.get("text")).map(|t| t.to_lowercase()).unwrap_or_default();
+        let mut score = 0;
+        if id.contains("sonnet") || id.split(['-', '.', '_']).any(|part| part == "sol") {
+            score += 4;
+        } else if id.contains("terra") {
+            score += 2;
+        }
+        if score > 0 && ["legacy", "previous"].iter().any(|k| hint.contains(k)) {
+            score -= 1;
+        }
+        score
+    };
+    // The first listed wins a tie: lists put the newest generation first.
+    let mut best: Option<(i32, &ModelOption)> = None;
+    for model in models.iter().filter(|m| !m.id.is_empty()) {
+        let s = score(model);
+        if s > 0 && best.is_none_or(|(b, _)| s > b) {
+            best = Some((s, model));
+        }
+    }
+    best.map(|(_, m)| m.id.clone()).unwrap_or_default()
 }
 
 /// Reads JSON lines from a child's stdout until `done` returns a value, or the time runs out.
@@ -195,5 +227,29 @@ mod tests {
         assert!(!is_lost_session(&error("429 rate limit reached")));
         assert_eq!(error("401 Unauthorized").key, "provider.not_logged_in");
         assert_eq!(error("usage limit reached").key, "provider.usage_limit");
+    }
+}
+
+#[cfg(test)]
+mod balanced_tests {
+    use super::*;
+
+    fn option(id: &str, hint: &str) -> ModelOption {
+        ModelOption { id: id.into(), label: Message::raw(id), hint: Some(Message::raw(hint)) }
+    }
+
+    #[test]
+    fn the_balanced_model_is_the_current_sol_or_sonnet() {
+        let codex = [
+            option("gpt-6.2-sol", "Fast, go-to model for coding and everyday work."),
+            option("gpt-6.2-astra", "Our most capable model for complex coding and professional work."),
+            option("gpt-6.1-terra", "Efficient model that excels at visual understanding and computer use."),
+            option("gpt-6.1-sol", "Previous generation model for coding and everyday work."),
+            option("gpt-6-luna", "Fast and affordable model for easier tasks."),
+        ];
+        assert_eq!(pick_balanced(&codex), "gpt-6.2-sol");
+        assert_eq!(pick_balanced(&codex[1..3]), "gpt-6.1-terra");
+        assert_eq!(pick_balanced(&[option("opus", ""), option("sonnet", ""), option("haiku", "")]), "sonnet");
+        assert_eq!(pick_balanced(&[option("console-model", "")]), "");
     }
 }

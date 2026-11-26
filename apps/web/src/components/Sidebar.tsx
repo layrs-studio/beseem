@@ -82,6 +82,7 @@ export function Sidebar({
     Object.values(siteLogins).filter((l) => l.workspaceIds.includes(workspace.id) && (l.status === "requested" || l.status === "needs_attention")).length +
     Object.values(connectors).filter((c) => {
       if (c.workspaceId !== workspace.id || c.paused) return false;
+      if (c.service?.needsReconnect) return true;
       const domain = c.loginId ? siteLogins[c.loginId]?.domain : undefined;
       const { hosts, writes } = pendingOf(c, domain);
       return hosts.length + writes.length > 0;

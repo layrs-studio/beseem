@@ -40,6 +40,8 @@ pub struct AppConfig {
     pub registry: Option<String>,
     pub runtime_specs: Option<HashMap<ProviderKind, RuntimeSpec>>,
     pub worker_poll: Duration,
+    /// Beseem's Google OAuth client (None: the Google connector is not offered).
+    pub google: Option<crate::services::google::GoogleConfig>,
 }
 
 impl AppConfig {
@@ -52,6 +54,7 @@ impl AppConfig {
             registry: None,
             runtime_specs: None,
             worker_poll: Duration::from_secs(1),
+            google: crate::services::google::GoogleConfig::from_env(),
         }
     }
 }
@@ -115,7 +118,7 @@ impl App {
         let accounts = Arc::new(AccountService::new(orch.clone(), config.data_dir.clone(), adapters.clone(), runtimes.clone(), fake));
         let vault = if config.in_memory { crate::vault::Vault::in_memory()? } else { crate::vault::Vault::open(&config.data_dir)? };
         let logins = Arc::new(crate::logins::LoginService::new(orch.clone(), vault));
-        let connectors = Arc::new(crate::connectors::service::ConnectorService::new(orch.clone(), logins.clone(), config.data_dir.join("browsers")));
+        let connectors = Arc::new(crate::connectors::service::ConnectorService::new(orch.clone(), logins.clone(), config.data_dir.join("browsers"), config.google.clone()));
         let base_url = Arc::new(Mutex::new("http://127.0.0.1:0".to_string()));
         let executor = Arc::new(RunExecutor::new(
             orch.clone(),
@@ -145,6 +148,10 @@ impl App {
             Signal::SteerRun(run_id) => interrupts.steer(&run_id),
         });
         Ok(Arc::new(Self { _instance_lock: instance_lock, config, orch, gateway, runtimes, accounts, executor, memory, logins, connectors, worker, base_url, tasks: Mutex::new(Vec::new()) }))
+    }
+
+    pub fn base_url(&self) -> String {
+        self.base_url.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
     pub fn set_base_url(&self, url: String) {

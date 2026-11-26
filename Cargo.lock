@@ -335,6 +335,7 @@ dependencies = [
  "flate2",
  "futures",
  "hmac",
+ "iana-time-zone",
  "keyring",
  "mime_guess",
  "opener",

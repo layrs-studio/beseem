@@ -343,6 +343,9 @@ pub enum ItemKind {
     Error,
     /// The AI asks the user to connect to a website (`message` carries the login's id).
     LoginRequest,
+    /// The AI asks the user to connect a service such as Google (`message` carries the
+    /// provider and the products).
+    ServiceRequest,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]

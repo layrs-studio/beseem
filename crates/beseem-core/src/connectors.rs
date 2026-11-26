@@ -105,6 +105,9 @@ pub struct Connector {
     /// failure waits for the user instead of starting another one.
     #[serde(default)]
     pub auto_repair_spent: bool,
+    /// Built-in connectors (Google…): the service account. None for a website script.
+    #[serde(default)]
+    pub service: Option<crate::services::ConnectedService>,
     pub created_at: String,
     pub updated_at: String,
 }

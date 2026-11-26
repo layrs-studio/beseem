@@ -73,6 +73,7 @@ pub async fn serve(app: Arc<App>, options: ServeOptions) -> Result<RunningServer
         .route("/ws", get(ws_upgrade))
         .route("/mcp", post(mcp).get(|| async { StatusCode::METHOD_NOT_ALLOWED }))
         .route("/health", get(|| async { axum::Json(json!({ "ok": true })) }))
+        .route("/oauth/google", get(google_callback))
         .fallback(static_files)
         .with_state(ctx);
     let shutdown = CancellationToken::new();
@@ -84,6 +85,44 @@ pub async fn serve(app: Arc<App>, options: ServeOptions) -> Result<RunningServer
         }
     });
     Ok(RunningServer { url, token, shutdown, handle })
+}
+
+/// Where Google's consent page sends the user back. The `state` (random, single use,
+/// 15 minutes) is what ties the answer to a sign-in Beseem started.
+async fn google_callback(State(ctx): State<Ctx>, headers: HeaderMap, Query(query): Query<HashMap<String, String>>) -> Response {
+    let french = headers.get(header::ACCEPT_LANGUAGE).and_then(|v| v.to_str().ok()).is_some_and(|l| l.trim_start().starts_with("fr"));
+    let outcome = match (query.get("state"), query.get("code"), query.get("error")) {
+        (Some(state), Some(code), None) => ctx.app.connectors.google_callback(state, code).await.map(|c| c.service.map(|s| s.account).unwrap_or_default()),
+        (_, _, Some(error)) if error == "access_denied" => Err(anyhow!("denied")),
+        _ => Err(anyhow!("invalid")),
+    };
+    let (title, text) = match (&outcome, french) {
+        (Ok(account), true) => ("Google est connecté".to_string(), format!("Beseem peut maintenant utiliser {account}. Vous pouvez fermer cet onglet et revenir dans Beseem.")),
+        (Ok(account), false) => ("Google is connected".to_string(), format!("Beseem can now use {account}. You can close this tab and go back to Beseem.")),
+        (Err(e), true) if e.to_string() == "denied" => ("Connexion annulée".into(), "Rien n'a été connecté. Vous pouvez fermer cet onglet.".into()),
+        (Err(e), false) if e.to_string() == "denied" => ("Connection cancelled".into(), "Nothing was connected. You can close this tab.".into()),
+        (Err(e), true) if e.to_string() == "no_product" => ("Aucun accès donné".into(), "Cochez au moins un service sur la page de Google, puis recommencez depuis Beseem.".into()),
+        (Err(e), false) if e.to_string() == "no_product" => ("No access given".into(), "Tick at least one service on Google's page, then start again from Beseem.".into()),
+        (Err(_), true) => ("La connexion n'a pas abouti".into(), "Recommencez depuis la page Connexions de Beseem.".into()),
+        (Err(_), false) => ("The connection did not go through".into(), "Start again from Beseem's Connections page.".into()),
+    };
+    if let Err(error) = &outcome {
+        tracing::warn!("Google sign-in: {error:#}");
+    }
+    let escape = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let page = format!(
+        r#"<!doctype html><html lang="{lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Beseem</title>
+<style>:root{{color-scheme:light dark;--bg:#f6f1e8;--card:#fffdf8;--text:#2b2620;--muted:#6f665b;--accent:#c4643c}}
+@media (prefers-color-scheme:dark){{:root{{--bg:#1d1a17;--card:#272320;--text:#f1ebe2;--muted:#b3a99c;--accent:#e08a5f}}}}
+body{{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}}
+main{{background:var(--card);border-radius:18px;padding:32px 36px;max-width:440px;margin:16px;box-shadow:0 1px 2px rgba(0,0,0,.06),0 8px 30px rgba(0,0,0,.06)}}
+h1{{font:600 24px/1.2 Georgia,serif;margin:0 0 8px}}p{{margin:0;color:var(--muted)}}b{{color:var(--accent)}}</style></head>
+<body><main><h1>{title}</h1><p>{text}</p></main></body></html>"#,
+        lang = if french { "fr" } else { "en" },
+        title = escape(&title),
+        text = escape(&text),
+    );
+    ([(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], page).into_response()
 }
 
 async fn mcp(State(ctx): State<Ctx>, headers: HeaderMap, body: Bytes) -> Response {
@@ -503,8 +542,21 @@ async fn handle(app: &Arc<App>, conn: &Conn, method: &str, params: Value) -> Res
             serde_json::to_value(connector)?
         }
         "connectors.remove" => {
-            app.connectors.remove(id_param(&params, "connectorId")?).map_err(|e| rpc_error("refused", &e.to_string()))?;
+            app.connectors.remove(id_param(&params, "connectorId")?).await.map_err(|e| rpc_error("refused", &e.to_string()))?;
             json!({ "removed": true })
+        }
+        "google.status" => json!({ "configured": app.connectors.google.configured() }),
+        "google.connect" => {
+            // Google sends the user back to this local server once they have answered.
+            let products: Vec<String> =
+                params.get("products").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+            let connector_id = params.get("connectorId").and_then(Value::as_str).map(str::to_string);
+            let redirect = format!("{}/oauth/google", app.base_url());
+            let url = app
+                .connectors
+                .google_authorize(id_param(&params, "workspaceId")?, &products, connector_id, &redirect)
+                .map_err(|e| rpc_error("refused", &e.to_string()))?;
+            json!({ "url": url })
         }
         "connectors.repair" => {
             let view_id = params.get("viewId").and_then(Value::as_str);

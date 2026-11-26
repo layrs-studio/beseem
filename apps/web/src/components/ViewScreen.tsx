@@ -4,6 +4,7 @@ import { dateTimeFormat, isKey, t, tm } from "../i18n/index.ts";
 import { newId, run, store, useStore, type ViewData } from "../state/store.ts";
 import { Canvas } from "./Canvas.tsx";
 import { Avatar, Icon } from "./icons.tsx";
+import { ServiceRequestCard } from "./GoogleConnect.tsx";
 import { LoginRequestCard } from "./LoginsPage.tsx";
 import { ModelPicker } from "./ModelPicker.tsx";
 import { ViewSettings } from "./ViewSettings.tsx";
@@ -219,6 +220,8 @@ function TimelineItem({ item, pending }: { item: Item; pending?: Pending[string]
       return <div className="msg msg-error">{item.message ? tm(item.message) : item.text}</div>;
     case "login_request":
       return <LoginRequestCard loginId={item.message?.params.loginId ?? ""} />;
+    case "service_request":
+      return <ServiceRequestCard item={item} />;
   }
 }
 

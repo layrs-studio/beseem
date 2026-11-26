@@ -146,6 +146,16 @@ impl AccountService {
         self.adapters.get(&account.provider).map(|a| a.fast_model(account)).unwrap_or_default()
     }
 
+    /// The balanced model of an account's subscription (Sonnet, Sol…; "" = its default).
+    pub async fn balanced_model(&self, account: &Account) -> String {
+        let list = self.models(&account.id).await.unwrap_or_default();
+        let balanced = super::pick_balanced(&list);
+        if !balanced.is_empty() {
+            return balanced;
+        }
+        self.adapters.get(&account.provider).map(|a| a.balanced_model(account)).unwrap_or_default()
+    }
+
     fn save(&self, account: Account) -> Result<Account> {
         let saved = account.clone();
         self.orch.commit(|_| Ok(Some(Commit::events(vec![DomainEvent::AccountUpserted { account }]))))?;

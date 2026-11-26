@@ -12,6 +12,7 @@ pub mod memory;
 pub mod memory_graph;
 pub mod message;
 pub mod rpc;
+pub mod services;
 pub mod tasks;
 
 pub use catalog::*;
@@ -23,6 +24,7 @@ pub use events::{DomainEvent, EventEnvelope};
 pub use logins::*;
 pub use message::Message;
 pub use memory_graph::*;
+pub use services::{ConnectedService, ServiceProvider};
 pub use tasks::*;
 
 /// A command refused by the decision step: a machine-readable `code` and a message

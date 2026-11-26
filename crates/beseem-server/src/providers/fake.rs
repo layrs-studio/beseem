@@ -1,6 +1,6 @@
 //! Deterministic provider for tests and for running Beseem without an AI account
 //! (BESEEM_FAKE_PROVIDER=1). Prompt keywords drive it: "[slow]" waits until
-//! interrupted, "[login]" asks for a website login, "[connector]" saves a demo connector, "[listening]" waits until a message sent meanwhile steers it (or until
+//! interrupted, "[login]" asks for a website login, "[connector]" saves a demo connector, "[google]" asks to connect Google, "[listening]" waits until a message sent meanwhile steers it (or until
 //! interrupted), "[fail]" fails; otherwise it writes a small canvas echoing the prompt.
 
 use super::{ProviderAdapter, ProviderEvent, TurnInput};
@@ -91,6 +91,14 @@ impl ProviderAdapter for FakeAdapter {
                     mark_paid: { kind: "write", label: "Marquer une facture payée", description: "Coche « payée » sur la facture indiquée", run(input) { return true; } },
                   } });"#;
                 input.toolkit.call("connector_save", json!({ "script": script })).await;
+            }
+            if message.contains("[google]") {
+                let _ = tx.send(tool("g0", "service_request", ToolCallStatus::Running)).await;
+                input
+                    .toolkit
+                    .call("service_request", json!({ "provider": "google", "products": ["gmail", "calendar"], "reason": "Lire vos e-mails de fournisseurs et caler les rendez-vous." }))
+                    .await;
+                let _ = tx.send(tool("g0", "service_request", ToolCallStatus::Completed)).await;
             }
             if message.contains("[login]") {
                 let _ = tx.send(tool("c0", "login_request", ToolCallStatus::Running)).await;

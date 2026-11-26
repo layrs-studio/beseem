@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import { dateTimeFormat, t } from "../i18n/index.ts";
 import { navigate } from "../router.ts";
 import { store, useStore } from "../state/store.ts";
+import { ConnectGoogleCard, ConnectGoogleDialog, actionHelp, actionLabel, isGoogle, productsLabel } from "./GoogleConnect.tsx";
 import { Icon } from "./icons.tsx";
 import { Button, Dialog, ErrorNote, Spinner, errorMessage } from "./ui.tsx";
 
@@ -31,10 +32,11 @@ function useLoginDomain(connector: Connector) {
   return useStore((s) => (connector.loginId ? s.siteLogins[connector.loginId]?.domain : undefined));
 }
 
-type StatusKey = "paused" | "approval" | "repairing" | "error" | "ready";
+type StatusKey = "paused" | "reconnect" | "approval" | "repairing" | "error" | "ready";
 
 function status(connector: Connector, waiting: boolean, repairing: boolean): { key: StatusKey; className: string } {
   if (connector.paused) return { key: "paused", className: "status-declined" };
+  if (connector.service?.needsReconnect) return { key: "reconnect", className: "status-needs_attention" };
   if (waiting) return { key: "approval", className: "status-requested" };
   if (repairing) return { key: "repairing", className: "status-requested" };
   if (connector.lastError) return { key: "error", className: "status-error" };
@@ -67,8 +69,8 @@ function ApproveDialog({ connector, onClose }: { connector: Connector; onClose: 
               <div key={a.id} className="approve-item">
                 <Icon name="pencil" size={14} />
                 <div className="stack tight">
-                  <strong>{a.label}</strong>
-                  {a.description && <span className="muted small">{a.description}</span>}
+                  <strong>{actionLabel(connector, a)}</strong>
+                  {actionHelp(connector, a) && <span className="muted small">{actionHelp(connector, a)}</span>}
                 </div>
               </div>
             ))}
@@ -109,7 +111,10 @@ function JournalDialog({ connector, onClose }: { connector: Connector; onClose: 
   useEffect(() => {
     store.rpc.call("connectors.journal", { connectorId: connector.id }).then(setRuns, (e) => setError(errorMessage(e)));
   }, [connector.id, connector.lastRunAt]);
-  const label = (id: string) => connector.manifest.actions.find((a) => a.id === id)?.label ?? id;
+  const label = (id: string) => {
+    const action = connector.manifest.actions.find((a) => a.id === id);
+    return action ? actionLabel(connector, action) : id;
+  };
   return (
     <Dialog title={t("connectors.journalTitle", { name: connector.name })} onClose={onClose} wide>
       <ErrorNote error={error} />
@@ -146,7 +151,8 @@ function ConnectorCard({ connector, index }: { connector: Connector; index: numb
   const repairRun = useStore((s) => (connector.repairRunId ? s.runs[connector.repairRunId] : undefined));
   const repairing = !!repairRun && (repairRun.status === "queued" || repairRun.status === "running");
   const state = status(connector, waiting, repairing);
-  const [dialog, setDialog] = useState<"approve" | "journal" | "remove" | null>(null);
+  const [dialog, setDialog] = useState<"approve" | "journal" | "remove" | "google" | null>(null);
+  const google = isGoogle(connector);
   const [error, setError] = useState<string | null>(null);
   const act = (p: Promise<unknown>) => p.catch((e) => setError(errorMessage(e)));
   const repair = () =>
@@ -159,24 +165,28 @@ function ConnectorCard({ connector, index }: { connector: Connector; index: numb
     );
   return (
     <article className="login-card connector-card" style={{ animationDelay: `${index * 50}ms` }}>
-      <span className="login-mark connector-mark">
-        <Icon name="bolt" size={18} />
+      <span className={`login-mark ${google ? "service-mark" : "connector-mark"}`}>
+        <Icon name={google ? "mail" : "bolt"} size={18} />
       </span>
       <div className="stack tight grow">
         <div className="row gap wrap">
           <strong className="login-label">{connector.name}</strong>
           <span className={`status-pill ${state.className}`}>{t(`connectors.status.${state.key}`)}</span>
-          <span className="muted small">{t("connectors.version", { version: connector.version })}</span>
+          {!google && <span className="muted small">{t("connectors.version", { version: connector.version })}</span>}
         </div>
         <span className="muted small">
-          {login ? t("connectors.withLogin", { label: login.label, domain: login.domain }) : connector.manifest.hosts.join(", ")}
+          {connector.service
+            ? `${connector.service.account} · ${productsLabel(connector.service.products)}`
+            : login
+              ? t("connectors.withLogin", { label: login.label, domain: login.domain })
+              : connector.manifest.hosts.join(", ")}
         </span>
         <div className="row gap wrap small">
           {connector.manifest.actions.map((a) => {
             const approved = a.kind === "read" || !pending.writes.some((w) => w.id === a.id);
             return (
-              <span key={a.id} className={`kind-chip kind-${a.kind} ${approved ? "" : "waiting"}`} title={a.description}>
-                {a.label}
+              <span key={a.id} className={`kind-chip kind-${a.kind} ${approved ? "" : "waiting"}`} title={google ? undefined : a.description}>
+                {actionLabel(connector, a)}
               </span>
             );
           })}
@@ -190,7 +200,17 @@ function ConnectorCard({ connector, index }: { connector: Connector; index: numb
             {t("connectors.repairSee")}
           </Button>
         )}
-        {!repairing && !connector.paused && connector.lastError && (
+        {google && (
+          <Button
+            size="sm"
+            variant={connector.service?.needsReconnect ? "primary" : "ghost"}
+            icon="globe"
+            onClick={() => setDialog("google")}
+          >
+            {t(connector.service?.needsReconnect ? "google.reconnect" : "google.access")}
+          </Button>
+        )}
+        {!google && !repairing && !connector.paused && connector.lastError && (
           <Button size="sm" icon="refresh" onClick={() => void repair()}>
             {t("connectors.repair")}
           </Button>
@@ -217,6 +237,14 @@ function ConnectorCard({ connector, index }: { connector: Connector; index: numb
       </div>
       {dialog === "approve" && <ApproveDialog connector={connector} onClose={() => setDialog(null)} />}
       {dialog === "journal" && <JournalDialog connector={connector} onClose={() => setDialog(null)} />}
+      {dialog === "google" && (
+        <ConnectGoogleDialog
+          workspaceId={connector.workspaceId}
+          initial={connector.service?.products ?? []}
+          connectorId={connector.id}
+          onClose={() => setDialog(null)}
+        />
+      )}
       {dialog === "remove" && (
         <Dialog title={t("connectors.deleteTitle", { name: connector.name })} onClose={() => setDialog(null)}>
           <div className="stack">
@@ -236,11 +264,32 @@ function ConnectorCard({ connector, index }: { connector: Connector; index: numb
   );
 }
 
+/** Built-in connectors (Google) of a workspace, on the Connections page. */
+export function ServicesSection({ workspaceId }: { workspaceId: string }) {
+  const connectors = useStore((s) => s.connectors);
+  const list = useMemo(
+    () => Object.values(connectors).filter((c) => c.workspaceId === workspaceId && c.service).sort((a, b) => (a.service?.account ?? "").localeCompare(b.service?.account ?? "")),
+    [connectors, workspaceId],
+  );
+  return (
+    <section className="stack">
+      <div className="section-head">
+        <h2>{t("services.title")}</h2>
+        <span className="muted small">{t("services.intro")}</span>
+      </div>
+      {list.some(isGoogle) ? null : <ConnectGoogleCard workspaceId={workspaceId} />}
+      {list.map((connector, index) => (
+        <ConnectorCard key={connector.id} connector={connector} index={index} />
+      ))}
+    </section>
+  );
+}
+
 /** The website connectors of a workspace, on the Connections page. */
 export function ConnectorsSection({ workspaceId }: { workspaceId: string }) {
   const connectors = useStore((s) => s.connectors);
   const list = useMemo(
-    () => Object.values(connectors).filter((c) => c.workspaceId === workspaceId).sort((a, b) => a.name.localeCompare(b.name)),
+    () => Object.values(connectors).filter((c) => c.workspaceId === workspaceId && !c.service).sort((a, b) => a.name.localeCompare(b.name)),
     [connectors, workspaceId],
   );
   return (

@@ -13,6 +13,10 @@ use ts_rs::TS;
 /// mini model for ChatGPT). Resolved when the run starts.
 pub const FAST_MODEL: &str = "@fast";
 
+/// Model id meaning "the balanced model of this account's provider" (Sonnet for Claude,
+/// the current Sol model for ChatGPT): used for connector work. Resolved when the run starts.
+pub const BALANCED_MODEL: &str = "@balanced";
+
 pub const MAX_TASKS_PER_VIEW: usize = 20;
 pub const MAX_ACTIONS_PER_VIEW: usize = 20;
 pub const MAX_LINKS_PER_VIEW: usize = 50;

@@ -6,6 +6,7 @@ pub mod actions;
 pub mod app;
 pub mod catalog;
 pub mod connectors;
+pub mod services;
 pub mod db;
 pub mod logins;
 pub mod mcp;

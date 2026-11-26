@@ -186,14 +186,26 @@ fn queue_run(view: &View, run_id: &str, prompt: &str, model: ModelSelection, now
 
 /// A turn Beseem starts by itself in a view's conversation (to repair a connector, for
 /// instance). The conversation shows `note` instead of the prompt, which is for the AI.
-pub fn queue_system_run(read: &impl ReadModel, view_id: &str, run_id: &str, prompt: &str, note: Message, now: &str) -> Result<Decision, Rejection> {
+/// `model` replaces the view's model id (same account), e.g. BALANCED_MODEL.
+pub fn queue_system_run(
+    read: &impl ReadModel,
+    view_id: &str,
+    run_id: &str,
+    prompt: &str,
+    note: Message,
+    model: Option<&str>,
+    now: &str,
+) -> Result<Decision, Rejection> {
     let view = live_view(read, view_id)?;
     let ws = live_workspace(read, &view.workspace_id)?;
     if read.run(run_id).is_some() {
         return reject_as("already_exists", "rejection.run_exists");
     }
-    let model = resolve_model(read, &ws, None, view.model_selection.as_ref())?;
-    let (events, effect) = queue_run_as(&view, run_id, RunKind::System, prompt, Some(note), model, now);
+    let mut resolved = resolve_model(read, &ws, None, view.model_selection.as_ref())?;
+    if let Some(id) = model {
+        resolved.model = id.to_string();
+    }
+    let (events, effect) = queue_run_as(&view, run_id, RunKind::System, prompt, Some(note), resolved, now);
     let status = if view.status == ViewStatus::Running { ViewStatus::Running } else { ViewStatus::Queued };
     let mut d = Decision::default();
     d.events.push(DomainEvent::ViewUpserted { view: View { status, updated_at: now.into(), ..view } });

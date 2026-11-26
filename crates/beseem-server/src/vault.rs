@@ -20,6 +20,8 @@ pub enum SecretField {
     Password,
     Totp,
     Session,
+    /// A service's lasting token (Google's refresh token), stored under the connector's id.
+    OAuth,
 }
 
 impl SecretField {
@@ -31,6 +33,7 @@ impl SecretField {
             SecretField::Password => "password",
             SecretField::Totp => "totp",
             SecretField::Session => "session",
+            SecretField::OAuth => "oauth",
         }
     }
 
@@ -39,6 +42,7 @@ impl SecretField {
             SecretField::Username | SecretField::Password => 1_000,
             SecretField::Totp => 300,
             SecretField::Session => 1_000_000,
+            SecretField::OAuth => 16_000,
         }
     }
 }
@@ -150,6 +154,11 @@ impl Vault {
                 .map_err(|_| anyhow!("this secret cannot be read with the vault's key"))?,
         );
         Ok(Some(Zeroizing::new(String::from_utf8(plain.to_vec()).context("damaged secret")?)))
+    }
+
+    /// The token of a built-in connector, for its API calls (never for a page or a script).
+    pub fn read_service_token(&self, connector_id: &str) -> Result<Option<Zeroizing<String>>> {
+        self.read(connector_id, SecretField::OAuth)
     }
 
     /// A secret, for Beseem's own login steps on a page of `host`. Refused for any other

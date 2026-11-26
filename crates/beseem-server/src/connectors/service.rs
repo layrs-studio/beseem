@@ -3,6 +3,8 @@
 //! repeated writes). Runs of one connector happen one at a time (they share a session).
 
 use super::engine::{read_manifest, run_action, RunReport, RunSpec};
+use crate::services::google::{GoogleClient, GoogleConfig, GoogleError};
+use crate::vault::SecretField;
 use crate::logins::LoginService;
 use crate::orchestrator::{Commit, Orchestrator};
 use crate::util::now_iso;
@@ -119,6 +121,7 @@ pub struct ConnectorService {
     locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Profiles of the running browsers (see `browser::sweep_orphans`).
     profiles: std::path::PathBuf,
+    pub google: GoogleClient,
 }
 
 fn capped(value: &Value) -> Value {
@@ -134,8 +137,85 @@ fn day_start() -> String {
 }
 
 impl ConnectorService {
-    pub fn new(orch: Arc<Orchestrator>, logins: Arc<LoginService>, profiles: std::path::PathBuf) -> Self {
-        Self { orch, logins, locks: Mutex::new(HashMap::new()), profiles }
+    pub fn new(orch: Arc<Orchestrator>, logins: Arc<LoginService>, profiles: std::path::PathBuf, google: Option<GoogleConfig>) -> Self {
+        Self { orch, logins, locks: Mutex::new(HashMap::new()), profiles, google: GoogleClient::new(google) }
+    }
+
+    /// The Google consent page for a workspace (or to sign in again for a connector).
+    pub fn google_authorize(&self, workspace_id: &str, products: &[String], connector_id: Option<String>, redirect_uri: &str) -> Result<String> {
+        let live = self.orch.read(|s| s.workspace(workspace_id)).is_some_and(|w| w.archived_at.is_none());
+        if !live {
+            bail!("invalid_workspace");
+        }
+        if let Some(id) = &connector_id {
+            let ok = self.connector(id).is_some_and(|c| c.workspace_id == workspace_id && c.service.as_ref().is_some_and(|s| s.provider == ServiceProvider::Google));
+            if !ok {
+                bail!("not_found");
+            }
+        }
+        self.google.authorize_url(workspace_id, products, connector_id, redirect_uri)
+    }
+
+    /// Google's answer: creates (or renews) the workspace's Google connector for that
+    /// account. The token goes to the vault only.
+    pub async fn google_callback(&self, state: &str, code: &str) -> Result<Connector> {
+        let signed_in = self.google.complete(state, code).await?;
+        let products = beseem_core::services::google_products(&signed_in.scopes);
+        if products.is_empty() {
+            self.google.revoke(&signed_in.refresh_token).await;
+            bail!("no_product");
+        }
+        let workspace_id = signed_in.pending.workspace_id.clone();
+        let existing = match &signed_in.pending.connector_id {
+            Some(id) => self.connector(id),
+            None => self.for_workspace(&workspace_id).into_iter().find(|c| {
+                c.service.as_ref().is_some_and(|s| s.provider == ServiceProvider::Google && s.account.eq_ignore_ascii_case(&signed_in.account))
+            }),
+        };
+        let now = now_iso();
+        let id = existing.as_ref().map(|c| c.id.clone()).unwrap_or_else(|| format!("connector_{}", uuid::Uuid::new_v4().simple()));
+        self.logins.vault()?.set(&id, SecretField::OAuth, &signed_in.refresh_token)?;
+        self.google.remember(&id, &signed_in);
+        let manifest = beseem_core::services::google_manifest(&signed_in.scopes);
+        let connector = Connector {
+            id: id.clone(),
+            workspace_id,
+            name: "Google".into(),
+            login_id: None,
+            version: 1,
+            manifest,
+            approved_hosts: vec![],
+            approved_writes: existing.as_ref().map(|c| c.approved_writes.clone()).unwrap_or_default(),
+            paused: existing.as_ref().is_some_and(|c| c.paused),
+            last_run_at: existing.as_ref().and_then(|c| c.last_run_at.clone()),
+            last_error: None,
+            origin_view_id: None,
+            repair_run_id: None,
+            auto_repair_spent: false,
+            service: Some(ConnectedService { provider: ServiceProvider::Google, account: signed_in.account.clone(), products, needs_reconnect: false }),
+            created_at: existing.as_ref().map(|c| c.created_at.clone()).unwrap_or_else(|| now.clone()),
+            updated_at: now,
+        };
+        self.publish(connector)
+    }
+
+    /// Runs an action of a built-in connector.
+    async fn run_service(&self, connector: &Connector, action: &str, input: &Value) -> RunReport {
+        let token = match self.logins.vault().and_then(|v| v.read_service_token(&connector.id)) {
+            Ok(Some(token)) => token,
+            Ok(None) => return RunReport { error: Some("The connection to Google is missing: sign in again.".into()), login_failed: true, ..Default::default() },
+            Err(error) => return RunReport { error: Some(format!("{error:#}")), ..Default::default() },
+        };
+        match self.google.run(&connector.id, &token, action, input).await {
+            Ok(output) => {
+                if output.to_string().len() > MAX_CONNECTOR_OUTPUT_BYTES {
+                    return RunReport { error: Some("The answer is too big: ask for less (a smaller max or range).".into()), ..Default::default() };
+                }
+                RunReport { output: Some(output), ..Default::default() }
+            }
+            Err(GoogleError::Reconnect(message)) => RunReport { error: Some(message), login_failed: true, ..Default::default() },
+            Err(GoogleError::Failed(message)) => RunReport { error: Some(message), ..Default::default() },
+        }
     }
 
     /// Closes the browsers a crash left running. Call it before any run starts.
@@ -193,6 +273,9 @@ impl ConnectorService {
             if existing.workspace_id != request.workspace_id {
                 bail!("This connector belongs to another workspace.");
             }
+            if existing.service.is_some() {
+                bail!("This is a built-in connector: its actions cannot be changed, only called with connector_run.");
+            }
         }
         let now = now_iso();
         let id = request.connector_id.clone().unwrap_or_else(|| format!("connector_{}", uuid::Uuid::new_v4().simple()));
@@ -215,6 +298,7 @@ impl ConnectorService {
             origin_view_id: existing.as_ref().and_then(|c| c.origin_view_id.clone()).or(request.view_id.clone()),
             repair_run_id: existing.as_ref().and_then(|c| c.repair_run_id.clone()),
             auto_repair_spent: existing.as_ref().is_some_and(|c| c.auto_repair_spent),
+            service: None,
             created_at: existing.as_ref().map(|c| c.created_at.clone()).unwrap_or_else(|| now.clone()),
             updated_at: now.clone(),
         };
@@ -255,8 +339,16 @@ impl ConnectorService {
         self.publish(Connector { paused, updated_at: now_iso(), ..connector })
     }
 
-    pub fn remove(&self, id: &str) -> Result<()> {
-        self.connector(id).ok_or_else(|| anyhow!("not_found"))?;
+    pub async fn remove(&self, id: &str) -> Result<()> {
+        let connector = self.connector(id).ok_or_else(|| anyhow!("not_found"))?;
+        if connector.service.is_some() {
+            let vault = self.logins.vault()?;
+            if let Ok(Some(token)) = vault.read_service_token(id) {
+                self.google.revoke(&token).await;
+            }
+            vault.remove_login(id)?;
+            self.google.forget(id);
+        }
         self.orch.commit(|_| Ok(Some(Commit::events(vec![DomainEvent::ConnectorRemoved { connector_id: id.into() }]))))
     }
 
@@ -335,26 +427,39 @@ impl ConnectorService {
         if self.orch.read(|s| s.connector_runs_since(&connector.id, &action.id, &day_start())) >= limit {
             return refuse("daily_limit", format!("{} ran {limit} times today: that is the daily limit.", action.id));
         }
+        let report = if connector.service.is_some() {
+            self.run_service(&connector, &action.id, &request.input).await
+        } else {
+            match self.run_script(&connector, &action, &request.input).await? {
+                Ok(report) => report,
+                Err((code, error)) => return refuse(code, error),
+            }
+        };
+        self.finish_call(request, connector, action, base, report).await
+    }
+
+    /// A website connector's run: its login, then the script in the invisible browser.
+    async fn run_script(&self, connector: &Connector, action: &ConnectorAction, input: &Value) -> Result<std::result::Result<RunReport, (&'static str, String)>> {
         let login = match &connector.login_id {
             Some(id) => match self.workspace_login(&connector.workspace_id, id) {
                 Ok(login) if login.status == SiteLoginStatus::Ready => Some(login),
-                Ok(_) => return refuse("login_not_ready", "The login is not ready: the user must fill it in or check it (Connections page).".into()),
-                Err(error) => return refuse("login_not_ready", error.to_string()),
+                Ok(_) => return Ok(Err(("login_not_ready", "The login is not ready: the user must fill it in or check it (Connections page).".into()))),
+                Err(error) => return Ok(Err(("login_not_ready", error.to_string()))),
             },
             None => None,
         };
-        let Some(script) = self.script(&connector) else { bail!("The connector's script is missing.") };
+        let Some(script) = self.script(connector) else { bail!("The connector's script is missing.") };
 
         // One run at a time per connector: they share the site's session.
         let lock = self.locks.lock().unwrap_or_else(|p| p.into_inner()).entry(connector.id.clone()).or_default().clone();
         let _guard = lock.lock().await;
-        let hosts = self.sites(&connector, login.as_ref());
+        let hosts = self.sites(connector, login.as_ref());
         let report = run_action(
             self.logins.clone(),
             RunSpec {
                 script,
                 action: action.id.clone(),
-                input: request.input.clone(),
+                input: input.clone(),
                 hosts,
                 login: login.clone(),
                 timeout: RUN_TIMEOUT,
@@ -367,6 +472,13 @@ impl ConnectorService {
                 self.logins.mark_attention(&login.id)?;
             }
         }
+        Ok(Ok(report))
+    }
+
+    /// Journal, connector state, and a repair if the script broke.
+    async fn finish_call(&self, request: CallRequest, connector: Connector, action: ConnectorAction, base: ConnectorRun, report: RunReport) -> Result<CallOutcome> {
+        let run_id = base.id.clone();
+        let keep_input = action.kind == ConnectorActionKind::Write;
         let finished_at = now_iso();
         let status = if report.error.is_none() { ConnectorRunStatus::Completed } else { ConnectorRunStatus::Failed };
         let run = ConnectorRun {
@@ -378,10 +490,12 @@ impl ConnectorService {
         };
         let latest = self.connector(&connector.id).unwrap_or(connector);
         let worked = report.error.is_none();
+        let service = latest.service.clone().map(|s| ConnectedService { needs_reconnect: report.login_failed, ..s });
         let updated = Connector {
             last_run_at: Some(finished_at.clone()),
             last_error: report.error.clone(),
             auto_repair_spent: latest.auto_repair_spent && !worked,
+            service,
             updated_at: finished_at,
             ..latest
         };
@@ -389,7 +503,7 @@ impl ConnectorService {
 
         // The site changed (or the script has a bug): one automatic repair, then the user decides.
         let mut repair_run_id = None;
-        let repairable = report.error.as_deref().is_some_and(|e| !report.login_failed && !is_site_unreachable(e));
+        let repairable = updated.service.is_none() && report.error.as_deref().is_some_and(|e| !report.login_failed && !is_site_unreachable(e));
         if let (Some(view_id), Some(error), true) = (&request.repair_in, &report.error, repairable) {
             if !updated.auto_repair_spent && !updated.paused && !self.repairing(&updated) {
                 let by = if request.caller.starts_with("ai:") { "a task of this view" } else { "this view" };
@@ -400,7 +514,7 @@ impl ConnectorService {
                 }
             }
         }
-        Ok(CallOutcome { repair_run_id, ..outcome(run_id, report) })
+        Ok(CallOutcome { repair_run_id, ..outcome(run_id, report, updated.service.is_some()) })
     }
 
     /// Whether an AI turn is repairing it right now.
@@ -439,7 +553,7 @@ impl ConnectorService {
         let mut repaired = None;
         self.orch.commit(|store| {
             let latest = store.connector(&connector.id).ok_or_else(|| anyhow!("not_found"))?;
-            let decision = beseem_core::decide::queue_system_run(store, view_id, &run_id, &prompt, note, &now)
+            let decision = beseem_core::decide::queue_system_run(store, view_id, &run_id, &prompt, note, Some(BALANCED_MODEL), &now)
                 .map_err(|rejection| anyhow!("{}", rejection.code))?;
             let updated = Connector {
                 repair_run_id: Some(run_id.clone()),
@@ -464,6 +578,9 @@ impl ConnectorService {
             bail!("Only reading actions can be tried; a writing action runs once saved and approved by the user.");
         }
         let saved = connector_id.and_then(|id| self.connector(id)).filter(|c| c.workspace_id == workspace_id);
+        if saved.as_ref().is_some_and(|c| c.service.is_some()) {
+            bail!("This is a built-in connector: call its actions with connector_run.");
+        }
         let login = match login_id.map(str::to_string).or_else(|| saved.as_ref().and_then(|c| c.login_id.clone())) {
             Some(id) => {
                 let login = self.workspace_login(workspace_id, &id)?;
@@ -489,6 +606,7 @@ impl ConnectorService {
             origin_view_id: None,
             repair_run_id: None,
             auto_repair_spent: false,
+            service: None,
             created_at: String::new(),
             updated_at: String::new(),
         };
@@ -497,17 +615,18 @@ impl ConnectorService {
             bail!("The script can reach no site: give it a login, or have the user approve its sites first.");
         }
         let report = run_action(self.logins.clone(), RunSpec { script, action: action.into(), input, hosts, login, timeout: RUN_TIMEOUT, profiles: Some(self.profiles.clone()) }).await;
-        Ok(outcome(String::new(), report))
+        Ok(outcome(String::new(), report, false))
     }
 }
 
-fn outcome(run_id: String, report: RunReport) -> CallOutcome {
+fn outcome(run_id: String, report: RunReport, service: bool) -> CallOutcome {
     let failed = report.error.is_some();
+    let login_code = if service { "service_reconnect" } else { "login_failed" };
     CallOutcome {
         run_id,
         status: if failed { ConnectorRunStatus::Failed } else { ConnectorRunStatus::Completed },
         output: report.output,
-        code: failed.then(|| if report.login_failed { "login_failed".to_string() } else { "failed".to_string() }),
+        code: failed.then(|| if report.login_failed { login_code.to_string() } else { "failed".to_string() }),
         error: report.error,
         logs: report.logs,
         blocked: report.blocked,

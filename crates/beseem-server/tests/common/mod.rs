@@ -18,12 +18,17 @@ pub async fn harness() -> Harness {
 }
 
 pub async fn harness_with(adapters: Option<Adapters>) -> Harness {
+    harness_config(|config| config.adapters = adapters).await
+}
+
+pub async fn harness_config(change: impl FnOnce(&mut AppConfig)) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let mut config = AppConfig::new(dir.path().to_path_buf());
     config.in_memory = true;
     config.fake_providers = true;
-    config.adapters = adapters;
+    config.google = None;
     config.worker_poll = Duration::from_millis(20);
+    change(&mut config);
     let app = App::new(config).unwrap();
     app.start().await.unwrap();
     Harness { app, dir }
