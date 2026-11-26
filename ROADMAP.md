@@ -50,15 +50,23 @@ Product rules that hold everywhere: code and identifiers in English; every user-
 ## Next
 
 1. **Test Google for real.** Create a Google Cloud project; enable the Gmail, Drive, Docs, Sheets and Calendar APIs; OAuth consent screen in "Testing" mode with your address as a test user; an OAuth client of type *Desktop app*. Run Beseem with `BESEEM_GOOGLE_CLIENT_ID` / `BESEEM_GOOGLE_CLIENT_SECRET`, then a real-AI smoke test (a view that reads e-mails and adds an event).
-2. **"Confirm every time" for sensitive actions.** A per-action switch the user turns on (first candidate: `gmail_send`): each call shows a confirmation outside the canvas before it runs.
-3. **Scheduled syncs into a shared sources layer.** Connectors refresh data on a schedule into workspace sources that views and tasks read, instead of each view calling the site; fingerprints (size, mtime, eTag…) to skip unchanged data; verify + extract + output validation per source.
-4. **Check the repair message language with a real AI**: the repair prompt now asks for the conversation's language (an earlier run answered in English once).
-5. **Release questions**:
+2. **Connector events (hooks).** Besides reading and writing, a connector tells Beseem when something happens: a new e-mail, a changed event, a new invoice on a supplier's site.
+   - *How it is detected:* no push from Google. A push needs Google's servers to call a public HTTPS address (a verified domain for Calendar); a server on `localhost` cannot be reached from the internet (it is the machine itself, behind the router's NAT). Tunnels (ngrok, Cloudflare Tunnel) are fragile and expose the local server; Gmail's Pub/Sub "pull" would need a topic in Beseem's shared Google Cloud project with per-user access to manage. Instead, Beseem asks Google "what changed since last time", every minute or two, with no AI: Gmail `history.list` from the last `historyId`, Calendar sync tokens, Drive `changes.list`. An empty answer costs next to nothing, and the same marker catches up after the machine was off.
+   - *Website connectors:* a script declares events (e.g. `new_invoice`) with a reading check; Beseem runs it on a schedule, compares with the last result by a key, and emits only what is new.
+   - *Subscriptions, two levels:* (1) **tasks** subscribe: an event becomes a task trigger, like a schedule today, with a filter checked without AI (e.g. "new e-mail matching `from:@fournisseur.fr has:attachment`"); the task gets the event as input and runs in the background, even when its view is closed. A view can have several tasks, each subscribed to one or more events. (2) **The canvas** subscribes while the view is open, without any AI: `beseem.connectors.on("gmail.new_mail", …)` to update live.
+   - *Safeguards:* a task started by an outside event has reduced rights by default (an e-mail can carry instructions: it reads, prepares and proposes; writes go through a confirmation, see the next item); limits per trigger and per day; duplicates ignored; a burst of events grouped into one batch.
+   - The AI sets subscriptions up when the user says "tell me when…" or "for each new e-mail from…"; they show in the view settings like tasks, and the user can change them.
+   - Runs only while Beseem is open (see "Later" for an always-on relay).
+3. **"Confirm every time" for sensitive actions.** A per-action switch the user turns on (first candidate: `gmail_send`): each call shows a confirmation outside the canvas before it runs.
+4. **Scheduled syncs into a shared sources layer.** Connectors refresh data on a schedule into workspace sources that views and tasks read, instead of each view calling the site; fingerprints (size, mtime, eTag…) to skip unchanged data; verify + extract + output validation per source.
+5. **Check the repair message language with a real AI**: the repair prompt now asks for the conversation's language (an earlier run answered in English once).
+6. **Release questions**:
    - Google verification for the Gmail scopes (restricted scopes require a paid security assessment), and a Beseem-owned OAuth client baked in at build time.
    - Anthropic's approval for offering a claude.ai login in a third-party product, or an API-key fallback.
 
 ## Later
 
+- Real push for connector events through a small cloud relay (Gmail watch with Pub/Sub, Calendar and Drive webhooks), so events arrive in seconds and while the machine is off; the subscriptions stay the same.
 - More built-in connectors: Microsoft 365 (Outlook, OneDrive, Excel, Teams), then MCP servers as connectors.
 - Sign-ins that need a person (captcha, push approval on a phone): a visible window only for the login step, then back to invisible runs. (Recording a whole path in a visible window is not wanted: the AI explores sites headless.)
 - Memory: batching several items per ingestion call, embeddings, a background consolidation pass.
