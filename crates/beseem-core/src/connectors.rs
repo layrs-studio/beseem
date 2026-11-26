@@ -42,6 +42,22 @@ pub struct ConnectorManifest {
     pub actions: Vec<ConnectorAction>,
 }
 
+/// Browser errors that mean the site could not be reached (down, no internet): changing
+/// the script cannot help.
+const UNREACHABLE: &[&str] = &[
+    "net::ERR_NAME_NOT_RESOLVED",
+    "net::ERR_CONNECTION_",
+    "net::ERR_TIMED_OUT",
+    "net::ERR_INTERNET_DISCONNECTED",
+    "net::ERR_ADDRESS_UNREACHABLE",
+    "net::ERR_NETWORK_CHANGED",
+    "net::ERR_PROXY_CONNECTION_FAILED",
+];
+
+pub fn is_site_unreachable(error: &str) -> bool {
+    UNREACHABLE.iter().any(|pattern| error.contains(pattern))
+}
+
 pub const MAX_CONNECTOR_SCRIPT_BYTES: usize = 200_000;
 pub const MAX_CONNECTOR_OUTPUT_BYTES: usize = 1_000_000;
 
@@ -79,6 +95,16 @@ pub struct Connector {
     pub last_run_at: Option<String>,
     /// Why the last run failed, if it did.
     pub last_error: Option<String>,
+    /// The view whose AI first wrote it: where a repair asked from the Connections page runs.
+    #[serde(default)]
+    pub origin_view_id: Option<String>,
+    /// The AI turn repairing it (or that last did).
+    #[serde(default)]
+    pub repair_run_id: Option<String>,
+    /// An automatic repair was already tried since the last run that worked: the next
+    /// failure waits for the user instead of starting another one.
+    #[serde(default)]
+    pub auto_repair_spent: bool,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -139,4 +165,16 @@ pub struct ConnectorRun {
     pub error: Option<String>,
     pub started_at: String,
     pub finished_at: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_site_unreachable;
+
+    #[test]
+    fn a_site_that_does_not_answer_is_not_a_script_bug() {
+        assert!(is_site_unreachable("cannot open https://portail.exemple.fr/: net::ERR_CONNECTION_TIMED_OUT"));
+        assert!(is_site_unreachable("cannot open https://x.fr/: net::ERR_NAME_NOT_RESOLVED"));
+        assert!(!is_site_unreachable("waitFor timed out: table.factures"));
+    }
 }

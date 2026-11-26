@@ -145,7 +145,7 @@ async fn a_connector_logs_in_reads_and_acts_only_where_allowed() {
     let run = |action: &str, input: Value, login: &SiteLogin| {
         run_action(
             h.app.logins.clone(),
-            RunSpec { script: script(port), action: action.into(), input, hosts: vec!["localhost".into()], login: Some(login.clone()), timeout: Duration::from_secs(60) },
+            RunSpec { script: script(port), action: action.into(), input, hosts: vec!["localhost".into()], login: Some(login.clone()), timeout: Duration::from_secs(60), profiles: None },
         )
     };
     let secret_free = |r: &RunReport| {
@@ -217,7 +217,7 @@ async fn connector_calls_respect_approval_pause_and_repeats() {
         .unwrap();
     let service = h.app.connectors.clone();
     let saved = service
-        .save(SaveRequest { connector_id: None, workspace_id: ws.clone(), login_id: Some(login.id.clone()), script: script(port), author: "ai".into() })
+        .save(SaveRequest { connector_id: None, workspace_id: ws.clone(), login_id: Some(login.id.clone()), script: script(port), author: "ai".into(), view_id: None })
         .unwrap();
     assert_eq!(saved.version, 1);
     assert_eq!(saved.pending_writes().iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), vec!["pay"]);
@@ -229,6 +229,7 @@ async fn connector_calls_respect_approval_pause_and_repeats() {
             input,
             caller: "view:test".into(),
             idempotency_key: key.map(str::to_string),
+            repair_in: None,
         })
     };
 
@@ -246,11 +247,11 @@ async fn connector_calls_respect_approval_pause_and_repeats() {
     // A new version that only changes a reading action keeps the approval; changing the
     // writing action's code withdraws it.
     let v2 = service
-        .save(SaveRequest { connector_id: Some(saved.id.clone()), workspace_id: ws.clone(), login_id: None, script: script(port).replace("Factures", "Les factures"), author: "ai".into() })
+        .save(SaveRequest { connector_id: Some(saved.id.clone()), workspace_id: ws.clone(), login_id: None, script: script(port).replace("Factures", "Les factures"), author: "ai".into(), view_id: None })
         .unwrap();
     assert_eq!((v2.version, v2.pending_writes().len()), (2, 0));
     let v3 = service
-        .save(SaveRequest { connector_id: Some(saved.id.clone()), workspace_id: ws.clone(), login_id: None, script: script(port).replace("/paid", "/paid?again=1"), author: "ai".into() })
+        .save(SaveRequest { connector_id: Some(saved.id.clone()), workspace_id: ws.clone(), login_id: None, script: script(port).replace("/paid", "/paid?again=1"), author: "ai".into(), view_id: None })
         .unwrap();
     assert_eq!(v3.pending_writes().len(), 1);
 
@@ -266,8 +267,98 @@ async fn connector_calls_respect_approval_pause_and_repeats() {
     // Another workspace cannot use it.
     let (other, _) = h.setup_workspace("Perso").await;
     assert!(service
-        .call(CallRequest { connector_id: saved.id.clone(), workspace_id: other, action_id: "invoices".into(), input: json!({}), caller: "x".into(), idempotency_key: None })
+        .call(CallRequest { connector_id: saved.id.clone(), workspace_id: other, action_id: "invoices".into(), input: json!({}), caller: "x".into(), idempotency_key: None, repair_in: None })
         .await
         .is_err());
     h.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failing_connector_is_repaired_once_then_waits_for_the_user() {
+    use beseem_server::connectors::service::{CallRequest, SaveRequest};
+    if find_browser().is_none() {
+        eprintln!("no Edge or Chrome on this machine: skipped");
+        return;
+    }
+    let h = harness().await;
+    let (ws, _) = h.setup_workspace("Travail").await;
+    assert!(h.create_view(&ws, "v1", "r1", "Mes factures").ok);
+    h.wait_run("r1", RunStatus::Completed).await;
+    let (port, _site) = start_site().await;
+    let script = r##"
+    connector({
+      name: "Site public",
+      start: "http://localhost:PORT/",
+      hosts: ["localhost"],
+      actions: {
+        home: { kind: "read", label: "Accueil", run() { return page.exists("form"); } },
+        table: { kind: "read", label: "Tableau", run() { log("looking for the table"); page.waitFor("table.moved", 300); return 1; } },
+      },
+    });
+    "##
+    .replace("PORT", &port.to_string());
+    let service = h.app.connectors.clone();
+    let saved = service
+        .save(SaveRequest { connector_id: None, view_id: Some("v1".into()), workspace_id: ws.clone(), login_id: None, script, author: "ai".into() })
+        .unwrap();
+    service.approve(&saved.id, &["localhost".into()], &[]).unwrap();
+    assert_eq!(saved.origin_view_id.as_deref(), Some("v1"));
+    let call = |action: &str| {
+        service.call(CallRequest {
+            connector_id: saved.id.clone(),
+            workspace_id: ws.clone(),
+            action_id: action.into(),
+            input: json!({}),
+            caller: "view:v1".into(),
+            idempotency_key: None,
+            repair_in: Some("v1".into()),
+        })
+    };
+
+    // First failure: Beseem starts a repair turn in the view, shown as a short note.
+    let failed = call("table").await.unwrap();
+    assert_eq!(failed.status, ConnectorRunStatus::Failed);
+    let repair = failed.repair_run_id.clone().expect("a repair turn");
+    let run = h.run(&repair);
+    assert_eq!((run.kind, run.view_id.as_str()), (RunKind::System, "v1"));
+    assert!(run.prompt.contains("table.moved") && run.prompt.contains("looking for the table"), "{}", run.prompt);
+    let note = h.items("v1").into_iter().find(|i| i.run_id == repair).unwrap();
+    assert_eq!(note.message.as_ref().map(|m| m.key.as_str()), Some("connector.repairing"));
+    assert!(note.text.is_empty(), "the AI's instructions stay out of the conversation");
+    h.wait_run(&repair, RunStatus::Completed).await;
+
+    // Still failing after that repair: no second automatic one, the user decides.
+    let again = call("table").await.unwrap();
+    assert_eq!((again.status, again.repair_run_id), (ConnectorRunStatus::Failed, None));
+    assert!(service.connector(&saved.id).unwrap().auto_repair_spent);
+    let manual = service.repair(&saved.id, None).unwrap();
+    let manual_run = manual.repair_run_id.clone().unwrap();
+    assert_ne!(manual_run, repair);
+    assert_eq!(service.repair(&saved.id, None).unwrap_err().to_string(), "already_repairing");
+    h.wait_run(&manual_run, RunStatus::Completed).await;
+
+    // A run that works makes the next failure repairable again.
+    assert!(call("home").await.unwrap().error.is_none());
+    assert!(!service.connector(&saved.id).unwrap().auto_repair_spent);
+    assert!(call("table").await.unwrap().repair_run_id.is_some());
+    h.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn browsers_left_by_a_crash_are_closed_at_the_next_start() {
+    use beseem_server::connectors::browser::{sweep_orphans, Browser, NetworkPolicy};
+    if find_browser().is_none() {
+        eprintln!("no Edge or Chrome on this machine: skipped");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let browser = Browser::launch(NetworkPolicy { hosts: vec![], read_only: true }, Some(dir.path())).await.unwrap();
+    // A crash: nothing closes the browser nor removes its profile.
+    std::mem::forget(browser);
+    let profile = std::fs::read_dir(dir.path()).unwrap().next().unwrap().unwrap().path();
+    let port = std::fs::read_to_string(profile.join("DevToolsActivePort")).unwrap().lines().next().unwrap().to_string();
+    assert_eq!(sweep_orphans(dir.path()).await, 1);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "the profile is removed");
+    assert!(tokio::net::TcpStream::connect(format!("127.0.0.1:{port}")).await.is_err(), "the browser quit");
+    assert_eq!(sweep_orphans(dir.path()).await, 0);
 }

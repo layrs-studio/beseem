@@ -1,6 +1,7 @@
 //! Real-provider check: Claude builds a view that needs a website without API. A small
 //! local site (login with two-step code, invoices) stands in for a supplier portal.
-//! Uses your subscription (one builder turn).
+//! Then the site is redesigned: the view's next call fails and Claude repairs the
+//! connector by itself. Uses your subscription (one builder turn, one repair turn).
 //!
 //!   cargo run -p beseem-server --example smoke_connector
 
@@ -19,6 +20,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const KEY: &str = "JBSWY3DPEHPK3PXP";
+/// The site's new look (no more table): the connector must be repaired.
+static REDESIGNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn logged(h: &HeaderMap) -> bool {
     h.get(header::COOKIE).and_then(|c| c.to_str().ok()).is_some_and(|c| c.contains("sid=ok"))
@@ -48,6 +51,14 @@ async fn login(State(n): State<Arc<Mutex<usize>>>, Form(f): Form<HashMap<String,
 async fn invoices(h: HeaderMap) -> Response {
     if !logged(&h) {
         return (StatusCode::SEE_OTHER, [(header::LOCATION, "/")]).into_response();
+    }
+    if REDESIGNED.load(std::sync::atomic::Ordering::SeqCst) {
+        return Html(r#"<html><body><h1>Vos factures</h1><section class="liste">
+          <article class="facture"><h3>F-2026-118</h3><p class="date">02/11/2026</p><p class="montant">1 240,00 €</p><span class="etat">Payée</span></article>
+          <article class="facture"><h3>F-2026-131</h3><p class="date">14/11/2026</p><p class="montant">860,50 €</p><span class="etat">En attente</span></article>
+          <article class="facture"><h3>F-2026-140</h3><p class="date">21/11/2026</p><p class="montant">3 100,00 €</p><span class="etat">En retard</span></article>
+          </section></body></html>"#)
+        .into_response();
     }
     Html(r#"<html><body><h1>Factures</h1><table id="factures"><thead><tr><th>N°</th><th>Date</th><th>Montant</th><th>Statut</th></tr></thead><tbody>
       <tr><td>F-2026-118</td><td>02/11/2026</td><td>1 240,00 €</td><td>Payée</td></tr>
@@ -102,7 +113,7 @@ async fn main() -> anyhow::Result<()> {
             println!("  run {} {:?} {:?}", r.action_id, r.status, r.error);
         }
         let out = app.connectors.call(beseem_server::connectors::service::CallRequest { connector_id: c.id.clone(), workspace_id: "ws".into(),
-            action_id: c.manifest.actions[0].id.clone(), input: json!({}), caller: "smoke".into(), idempotency_key: None }).await?;
+            action_id: c.manifest.actions[0].id.clone(), input: json!({}), caller: "smoke".into(), idempotency_key: None, repair_in: None }).await?;
         println!("  call now: {:?} -> {}", out.status, serde_json::to_string(&out.output).unwrap_or_default().chars().take(400).collect::<String>());
     }
     let view = app.orch.view("v").unwrap();
@@ -112,6 +123,34 @@ async fn main() -> anyhow::Result<()> {
     println!("reply: {}", reply.last().copied().unwrap_or_default().chars().take(600).collect::<String>());
     let all = serde_json::to_string(&items)?;
     println!("secret in conversation: {}", all.contains("Portail-2026!") || all.contains(KEY));
+
+    // The site changes: the view's next call fails and Beseem starts one repair turn.
+    REDESIGNED.store(true, std::sync::atomic::Ordering::SeqCst);
+    let Some(connector) = app.connectors.for_workspace("ws").into_iter().next() else { anyhow::bail!("no connector") };
+    let action = connector.manifest.actions.iter().find(|a| a.kind == ConnectorActionKind::Read).unwrap().id.clone();
+    let call = |caller: &str| beseem_server::connectors::service::CallRequest {
+        connector_id: connector.id.clone(), workspace_id: "ws".into(), action_id: action.clone(), input: json!({}),
+        caller: caller.into(), idempotency_key: None, repair_in: Some("v".into()),
+    };
+    let failed = app.connectors.call(call("view:v")).await?;
+    println!("after redesign: {:?} {:?} repair={:?}", failed.status, failed.error, failed.repair_run_id);
+    let Some(repair) = failed.repair_run_id else { anyhow::bail!("no repair started") };
+    let started = Instant::now();
+    while app.orch.run(&repair).is_some_and(|r| r.status.is_active()) && started.elapsed() < Duration::from_secs(900) {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    let run = app.orch.run(&repair).unwrap();
+    println!("repair {:?} {:?} in {}s", run.status, run.error, started.elapsed().as_secs());
+    let items = app.orch.read(|s| s.items("v", 300));
+    let tools: Vec<String> = items.iter().filter(|i| i.run_id == repair && i.kind == ItemKind::ToolCall)
+        .map(|i| format!("{}:{:?}", i.tool_name.clone().unwrap_or_default(), i.tool_status.unwrap())).collect();
+    println!("repair tools: {}", tools.join(", "));
+    let reply: Vec<&str> = items.iter().filter(|i| i.run_id == repair && i.kind == ItemKind::AssistantMessage).map(|i| i.text.as_str()).collect();
+    println!("repair reply: {}", reply.join(" / ").chars().take(600).collect::<String>());
+    let repaired = app.connectors.connector(&connector.id).unwrap();
+    let again = app.connectors.call(call("view:v")).await?;
+    println!("connector v{} -> v{}; call now: {:?} {}", connector.version, repaired.version, again.status,
+        serde_json::to_string(&again.output).unwrap_or_default().chars().take(400).collect::<String>());
     server.shutdown.cancel();
     app.stop().await;
     Ok(())

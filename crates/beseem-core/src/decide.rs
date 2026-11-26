@@ -181,11 +181,41 @@ fn resolve_model(
 }
 
 fn queue_run(view: &View, run_id: &str, prompt: &str, model: ModelSelection, now: &str) -> (Vec<DomainEvent>, EffectRequest) {
+    queue_run_as(view, run_id, RunKind::User, prompt, None, model, now)
+}
+
+/// A turn Beseem starts by itself in a view's conversation (to repair a connector, for
+/// instance). The conversation shows `note` instead of the prompt, which is for the AI.
+pub fn queue_system_run(read: &impl ReadModel, view_id: &str, run_id: &str, prompt: &str, note: Message, now: &str) -> Result<Decision, Rejection> {
+    let view = live_view(read, view_id)?;
+    let ws = live_workspace(read, &view.workspace_id)?;
+    if read.run(run_id).is_some() {
+        return reject_as("already_exists", "rejection.run_exists");
+    }
+    let model = resolve_model(read, &ws, None, view.model_selection.as_ref())?;
+    let (events, effect) = queue_run_as(&view, run_id, RunKind::System, prompt, Some(note), model, now);
+    let status = if view.status == ViewStatus::Running { ViewStatus::Running } else { ViewStatus::Queued };
+    let mut d = Decision::default();
+    d.events.push(DomainEvent::ViewUpserted { view: View { status, updated_at: now.into(), ..view } });
+    d.events.extend(events);
+    d.effects.push(effect);
+    Ok(d)
+}
+
+fn queue_run_as(
+    view: &View,
+    run_id: &str,
+    kind: RunKind,
+    prompt: &str,
+    note: Option<Message>,
+    model: ModelSelection,
+    now: &str,
+) -> (Vec<DomainEvent>, EffectRequest) {
     let run = Run {
         id: run_id.into(),
         view_id: view.id.clone(),
         workspace_id: view.workspace_id.clone(),
-        kind: RunKind::User,
+        kind,
         parent_run_id: None,
         status: RunStatus::Queued,
         prompt: prompt.into(),
@@ -202,8 +232,8 @@ fn queue_run(view: &View, run_id: &str, prompt: &str, model: ModelSelection, now
         view_id: view.id.clone(),
         run_id: run_id.into(),
         kind: ItemKind::UserMessage,
-        text: prompt.into(),
-        message: None,
+        text: if note.is_some() { String::new() } else { prompt.into() },
+        message: note,
         tool_name: None,
         tool_status: None,
         version: None,

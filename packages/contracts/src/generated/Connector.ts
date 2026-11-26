@@ -25,4 +25,17 @@ paused: boolean, lastRunAt: string | null,
 /**
  * Why the last run failed, if it did.
  */
-lastError: string | null, createdAt: string, updatedAt: string, };
+lastError: string | null, 
+/**
+ * The view whose AI first wrote it: where a repair asked from the Connections page runs.
+ */
+originViewId: string | null, 
+/**
+ * The AI turn repairing it (or that last did).
+ */
+repairRunId: string | null, 
+/**
+ * An automatic repair was already tried since the last run that worked: the next
+ * failure waits for the user instead of starting another one.
+ */
+autoRepairSpent: boolean, createdAt: string, updatedAt: string, };

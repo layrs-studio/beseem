@@ -170,6 +170,16 @@ type Pending = Record<string, "steer" | "queue">;
 function TimelineItem({ item, pending }: { item: Item; pending?: Pending[string] }) {
   switch (item.kind) {
     case "user_message":
+      // A turn Beseem started by itself (repairing a connector): a note, not a bubble.
+      if (item.message)
+        return (
+          <div className="activity activity-repair">
+            <span className="activity-icon">
+              <Icon name="refresh" size={11} />
+            </span>
+            {tm(item.message)}
+          </div>
+        );
       return (
         <div className={`msg msg-user ${pending ? "pending" : ""}`}>
           {item.text}

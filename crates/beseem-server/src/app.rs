@@ -115,7 +115,7 @@ impl App {
         let accounts = Arc::new(AccountService::new(orch.clone(), config.data_dir.clone(), adapters.clone(), runtimes.clone(), fake));
         let vault = if config.in_memory { crate::vault::Vault::in_memory()? } else { crate::vault::Vault::open(&config.data_dir)? };
         let logins = Arc::new(crate::logins::LoginService::new(orch.clone(), vault));
-        let connectors = Arc::new(crate::connectors::service::ConnectorService::new(orch.clone(), logins.clone()));
+        let connectors = Arc::new(crate::connectors::service::ConnectorService::new(orch.clone(), logins.clone(), config.data_dir.join("browsers")));
         let base_url = Arc::new(Mutex::new("http://127.0.0.1:0".to_string()));
         let executor = Arc::new(RunExecutor::new(
             orch.clone(),
@@ -152,6 +152,10 @@ impl App {
     }
 
     pub async fn start(self: &Arc<Self>) -> Result<()> {
+        let closed = self.connectors.sweep_orphans().await;
+        if closed > 0 {
+            tracing::info!("closed {closed} invisible browser(s) left running by a previous crash");
+        }
         self.worker.recover().await?;
         let worker = self.worker.clone();
         self.executor.reconcile(|key| worker.status_of(key));

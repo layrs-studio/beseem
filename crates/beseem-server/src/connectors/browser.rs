@@ -8,7 +8,7 @@ use beseem_core::domain_matches;
 use futures::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -16,6 +16,55 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+const PROFILE_PREFIX: &str = "beseem-browser-";
+
+/// The DevTools address a running browser wrote in its profile.
+fn devtools_endpoint(profile: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(profile.join("DevToolsActivePort")).ok()?;
+    let mut lines = text.lines();
+    let (port, path) = (lines.next()?.trim(), lines.next()?.trim());
+    (!port.is_empty() && path.starts_with('/')).then(|| format!("ws://127.0.0.1:{port}{path}"))
+}
+
+/// Closes the browsers a crash of Beseem left running (their profiles are still in
+/// `dir`), then removes the profiles. Returns how many browsers it closed.
+pub async fn sweep_orphans(dir: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    let profiles: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(PROFILE_PREFIX) && e.path().is_dir())
+        .map(|e| e.path())
+        .collect();
+    let mut closed = 0;
+    for profile in profiles {
+        if let Some(endpoint) = devtools_endpoint(&profile) {
+            if close_at(&endpoint).await {
+                closed += 1;
+            }
+        }
+        // The browser releases its files once it has quit.
+        for _ in 0..50 {
+            if std::fs::remove_dir_all(&profile).is_ok() || !profile.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+    closed
+}
+
+/// Asks the browser listening there to quit (nothing happens if none is).
+async fn close_at(endpoint: &str) -> bool {
+    let connect = tokio::time::timeout(Duration::from_secs(2), tokio_tungstenite::connect_async(endpoint)).await;
+    let Ok(Ok((mut socket, _))) = connect else { return false };
+    let request = json!({ "id": 1, "method": "Browser.close" }).to_string();
+    if socket.send(WsMessage::Text(request.into())).await.is_err() {
+        return false;
+    }
+    // The answer, or the connection closing as the browser quits.
+    let _ = tokio::time::timeout(Duration::from_secs(3), socket.next()).await;
+    true
+}
 
 /// Where Edge or Chrome is installed (BESEEM_BROWSER overrides).
 pub fn find_browser() -> Option<PathBuf> {
@@ -134,9 +183,22 @@ impl Drop for Browser {
 }
 
 impl Browser {
-    pub async fn launch(policy: NetworkPolicy) -> Result<Browser> {
+    /// Starts a browser with a fresh profile in `profiles` (kept there so that a browser
+    /// left running by a crash can be found and closed), or in the system's temp folder.
+    pub async fn launch(policy: NetworkPolicy, profiles: Option<&Path>) -> Result<Browser> {
         let path = find_browser().ok_or_else(|| anyhow!("no_browser"))?;
-        let profile = tempfile::Builder::new().prefix("beseem-browser-").tempdir()?;
+        let builder = {
+            let mut builder = tempfile::Builder::new();
+            builder.prefix(PROFILE_PREFIX);
+            builder
+        };
+        let profile = match profiles {
+            Some(dir) => {
+                std::fs::create_dir_all(dir)?;
+                builder.tempdir_in(dir)?
+            }
+            None => builder.tempdir()?,
+        };
         let args: Vec<String> = [
             "--headless=new",
             "--remote-debugging-port=0",
@@ -161,14 +223,10 @@ impl Browser {
         let child = command.spawn().context("starting the browser")?;
         // The browser writes its DevTools address in the profile once it listens (the
         // launcher may hand over to another process and exit, so its output is not used).
-        let port_file = profile.path().join("DevToolsActivePort");
         let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
         let endpoint = loop {
-            if let Ok(text) = tokio::fs::read_to_string(&port_file).await {
-                let mut lines = text.lines();
-                if let (Some(port), Some(path)) = (lines.next(), lines.next()) {
-                    break format!("ws://127.0.0.1:{}{}", port.trim(), path.trim());
-                }
+            if let Some(endpoint) = devtools_endpoint(profile.path()) {
+                break endpoint;
             }
             if tokio::time::Instant::now() > deadline {
                 bail!("the browser did not start");

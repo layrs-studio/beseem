@@ -468,6 +468,7 @@ async fn handle(app: &Arc<App>, conn: &Conn, method: &str, params: Value) -> Res
                     input: params.get("input").cloned().unwrap_or_else(|| json!({})),
                     caller: format!("view:{view_id}"),
                     idempotency_key: params.get("idempotencyKey").and_then(Value::as_str).map(|k| k.chars().take(200).collect()),
+                    repair_in: Some(view_id.to_string()),
                 })
                 .await
                 .map_err(|e| rpc_error("refused", &e.to_string()))?;
@@ -504,6 +505,11 @@ async fn handle(app: &Arc<App>, conn: &Conn, method: &str, params: Value) -> Res
         "connectors.remove" => {
             app.connectors.remove(id_param(&params, "connectorId")?).map_err(|e| rpc_error("refused", &e.to_string()))?;
             json!({ "removed": true })
+        }
+        "connectors.repair" => {
+            let view_id = params.get("viewId").and_then(Value::as_str);
+            let connector = app.connectors.repair(id_param(&params, "connectorId")?, view_id).map_err(|e| rpc_error("refused", &e.to_string()))?;
+            serde_json::to_value(connector)?
         }
         "connectors.journal" => serde_json::to_value(app.connectors.journal(id_param(&params, "connectorId")?, 50))?,
         "logins.save" => {

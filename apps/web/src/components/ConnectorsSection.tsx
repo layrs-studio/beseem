@@ -1,6 +1,7 @@
 import type { Connector, ConnectorRun } from "@beseem/contracts";
 import { useEffect, useMemo, useState } from "react";
 import { dateTimeFormat, t } from "../i18n/index.ts";
+import { navigate } from "../router.ts";
 import { store, useStore } from "../state/store.ts";
 import { Icon } from "./icons.tsx";
 import { Button, Dialog, ErrorNote, Spinner, errorMessage } from "./ui.tsx";
@@ -15,13 +16,27 @@ export function pendingOf(connector: Connector, loginDomain: string | undefined)
   return { hosts, writes };
 }
 
+/** The site could not be reached: say it plainly (the detail stays in the tooltip). */
+const UNREACHABLE = /net::ERR_(NAME_NOT_RESOLVED|CONNECTION_|TIMED_OUT|INTERNET_DISCONNECTED|ADDRESS_UNREACHABLE|NETWORK_CHANGED|PROXY_CONNECTION_FAILED)/;
+
+function ErrorLine({ error }: { error: string }) {
+  return (
+    <span className="journal-error" title={error}>
+      {UNREACHABLE.test(error) ? t("connectors.siteDown") : error}
+    </span>
+  );
+}
+
 function useLoginDomain(connector: Connector) {
   return useStore((s) => (connector.loginId ? s.siteLogins[connector.loginId]?.domain : undefined));
 }
 
-function status(connector: Connector, waiting: boolean): { key: "paused" | "approval" | "error" | "ready"; className: string } {
+type StatusKey = "paused" | "approval" | "repairing" | "error" | "ready";
+
+function status(connector: Connector, waiting: boolean, repairing: boolean): { key: StatusKey; className: string } {
   if (connector.paused) return { key: "paused", className: "status-declined" };
   if (waiting) return { key: "approval", className: "status-requested" };
+  if (repairing) return { key: "repairing", className: "status-requested" };
   if (connector.lastError) return { key: "error", className: "status-error" };
   return { key: "ready", className: "status-ready" };
 }
@@ -110,7 +125,7 @@ function JournalDialog({ connector, onClose }: { connector: Connector; onClose: 
               <span className={`kind-chip kind-${run.kind}`}>{t(`connectors.kind.${run.kind}`)}</span>
               <span className="grow">
                 {label(run.actionId)}
-                {run.error && <span className="journal-error">{run.error}</span>}
+                {run.error && <ErrorLine error={run.error} />}
               </span>
               <span className={`status-pill ${run.status === "completed" ? "status-ready" : run.status === "failed" ? "status-error" : "status-declined"}`}>
                 {t(`connectors.run.${run.status}`)}
@@ -128,10 +143,20 @@ function ConnectorCard({ connector, index }: { connector: Connector; index: numb
   const login = useStore((s) => (connector.loginId ? s.siteLogins[connector.loginId] : undefined));
   const pending = pendingOf(connector, domain);
   const waiting = pending.hosts.length + pending.writes.length > 0;
-  const state = status(connector, waiting);
+  const repairRun = useStore((s) => (connector.repairRunId ? s.runs[connector.repairRunId] : undefined));
+  const repairing = !!repairRun && (repairRun.status === "queued" || repairRun.status === "running");
+  const state = status(connector, waiting, repairing);
   const [dialog, setDialog] = useState<"approve" | "journal" | "remove" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const act = (p: Promise<unknown>) => p.catch((e) => setError(errorMessage(e)));
+  const repair = () =>
+    store.rpc.call("connectors.repair", { connectorId: connector.id, viewId: null }).then(
+      () => setError(null),
+      (e) => {
+        const code = e instanceof Error ? e.message : "";
+        setError(code === "no_view" ? t("connectors.repairNoView") : code === "already_repairing" ? null : errorMessage(e));
+      },
+    );
   return (
     <article className="login-card connector-card" style={{ animationDelay: `${index * 50}ms` }}>
       <span className="login-mark connector-mark">
@@ -156,10 +181,20 @@ function ConnectorCard({ connector, index }: { connector: Connector; index: numb
             );
           })}
         </div>
-        {connector.lastError && !connector.paused && <span className="journal-error">{connector.lastError}</span>}
+        {connector.lastError && !connector.paused && <ErrorLine error={connector.lastError} />}
         <ErrorNote error={error} />
       </div>
       <div className="row gap">
+        {repairing && repairRun && (
+          <Button size="sm" icon="chat" onClick={() => navigate({ name: "view", viewId: repairRun.viewId })}>
+            {t("connectors.repairSee")}
+          </Button>
+        )}
+        {!repairing && !connector.paused && connector.lastError && (
+          <Button size="sm" icon="refresh" onClick={() => void repair()}>
+            {t("connectors.repair")}
+          </Button>
+        )}
         {waiting && (
           <Button size="sm" variant="primary" icon="check" onClick={() => setDialog("approve")}>
             {t("connectors.review")}

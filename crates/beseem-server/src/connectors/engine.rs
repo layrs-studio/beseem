@@ -187,6 +187,8 @@ pub struct RunSpec {
     pub hosts: Vec<String>,
     pub login: Option<SiteLogin>,
     pub timeout: Duration,
+    /// Where the browser's profile goes (None: the system's temp folder).
+    pub profiles: Option<std::path::PathBuf>,
 }
 
 /// Runs an action in a fresh invisible browser. Never fails: errors are in the report.
@@ -198,7 +200,7 @@ pub async fn run_action(logins: Arc<LoginService>, spec: RunSpec) -> RunReport {
     let Some(action) = manifest.actions.iter().find(|a| a.id == spec.action).cloned() else {
         return RunReport { error: Some(format!("no action `{}` in the script", spec.action)), ..Default::default() };
     };
-    let browser = match Browser::launch(NetworkPolicy { hosts: spec.hosts.clone(), read_only: true }).await {
+    let browser = match Browser::launch(NetworkPolicy { hosts: spec.hosts.clone(), read_only: true }, spec.profiles.as_deref()).await {
         Ok(b) => Arc::new(b),
         Err(e) => return RunReport { error: Some(format!("{e:#}")), ..Default::default() },
     };

@@ -756,6 +756,7 @@ impl ViewToolkit {
             "connector_save" => {
                 let saved = service.save(SaveRequest {
                     connector_id: text("id"),
+                    view_id: self.view_id().ok(),
                     workspace_id: workspace,
                     login_id: text("login_id"),
                     script: required("script")?,
@@ -787,6 +788,9 @@ impl ViewToolkit {
                         input,
                         caller: format!("ai:{}", self.run_id),
                         idempotency_key: text("idempotency_key"),
+                        // A task runs unattended: its view repairs the connector. A builder
+                        // turn sees the error and fixes the script itself.
+                        repair_in: if self.kind == ToolkitKind::Task { self.view_id().ok() } else { None },
                     })
                     .await?;
                 show(outcome)
