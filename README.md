@@ -22,6 +22,8 @@ Design rules (identity, motion, and the ban on any "AI look" in the app, the vie
 - **Google** — a built-in connector for Gmail, Drive (Docs, Sheets) and Calendar: the user signs in on Google's own page (OAuth for installed apps, loopback redirect to Beseem's local server, PKCE); the refresh token stays in the vault, and every action is a fixed API call (search/read e-mails, draft/send, search/read files, create/append documents, read/append/update/create spreadsheets, read/add events). Same rules as website connectors: reads run right away, each kind of write once approved, journal, daily limits, pause. The AI asks for it with a card in the conversation (`service_request`) and never sees a token. Needs `BESEEM_GOOGLE_CLIENT_ID` (and `BESEEM_GOOGLE_CLIENT_SECRET`) at run or build time: a Google Cloud OAuth client of type *Desktop app*.
 - **Accounts** — your Claude / ChatGPT logins. The login already on your PC is reused; each account you add gets its own isolated config home, so two Claude accounts never mix.
 
+Status, next steps and ideas for later: [ROADMAP.md](ROADMAP.md).
+
 ## Getting started
 
 Requirements: Rust (stable, MSVC toolchain on Windows), Node.js 24+ and pnpm 10 (web app only).

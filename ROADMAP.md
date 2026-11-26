@@ -1,0 +1,67 @@
+# Beseem — status and roadmap
+
+Where the project stands, what comes next, and the ideas kept for later. Work happens on the
+`rust-rewrite` branch (`main` still holds the first TypeScript version).
+
+## Resuming on another machine
+
+1. Install Rust (stable; MSVC toolchain on Windows), Node.js 24+ and pnpm 10. Edge or Chrome must be installed for website connectors.
+2. `pnpm install`, then `pnpm dev` (Rust server on :4317 and the web app; open the printed link). Without any AI account: `BESEEM_FAKE_PROVIDER=1 pnpm dev`.
+3. Sign in to the AI CLIs you want to use (`claude` and/or `codex`); Beseem reuses the logins found on the machine, or adds accounts from the app.
+4. Google connector: set `BESEEM_GOOGLE_CLIENT_ID` and `BESEEM_GOOGLE_CLIENT_SECRET` (see "Next" below to create them).
+5. Checks: `cargo test --workspace`, `cargo clippy --workspace --all-targets`, `pnpm typecheck` (i18n keys and TypeScript).
+6. Real-AI smoke tests (use your subscription): `cargo run -p beseem-server --example smoke_connector` (builds a connector, then repairs it after a site redesign), `smoke_steer`, `smoke_cache`.
+
+Product rules that hold everywhere: code and identifiers in English; every user-facing text through the i18n catalogs (en + fr); no "AI look" (see `DESIGN.md`); secrets never reach the AI, prompts, events or tool results.
+
+## Done
+
+### Foundations
+- Rust core (`crates/beseem-core`): entities, commands, events, pure `decide` step; TypeScript types generated with ts-rs (`pnpm gen:types`).
+- Rust server (`crates/beseem-server`): SQLite event store and projections, outbox with worker lanes, WebSocket RPC, MCP endpoint (one bearer token per AI turn), single instance per data folder, per-launch session secret.
+- Desktop app (Tauri 2, server in-process) and web app (React + Vite).
+- Interface in English and French; the "Bureau" design and its rules (`DESIGN.md`).
+
+### AI providers
+- Claude Code driven through its CLI (`stream-json`), keeping Claude Code's system prompt and appending Beseem's; Codex through `codex app-server` (JSON-RPC).
+- Provider CLIs downloaded and updated in the app; accounts with isolated config homes; model pickers list each subscription's models.
+- Steering: a message sent while the AI works joins the running turn (Claude: stdin kept open with replayed messages; Codex: `turn/steer`). A message sent with another model waits for the end of the turn.
+- Cache-friendly prompts: the system prompt is stable; each turn's context (view state, memory packet) goes in a `<beseem-turn>` block of the user message. Measured 91–98 % cache reads (Claude) and 92–97 % (Codex).
+- Model tiers resolved per account: `@fast` (Haiku, Luna/mini) for tasks, `@balanced` (Sonnet; the current Sol, else Terra) for connector repairs.
+
+### Views
+- Workspaces, views built by the AI (canvas in a sandboxed iframe), versions and restore, conversation floating over the view.
+- View tasks (background AI jobs, scheduled or called by the canvas) and actions shared between views (private by default, links approved by the user).
+- Catalog: export/import (`.beseem.json`, format `beseem.view` v1) and six presets (`presets/`).
+
+### Memory
+- Per-workspace memory: profile facts, lexicon/entities, topics and links (SQLite FTS5); explicit ingestion (`memory_ingest`, one fast-model call), deterministic pre-links, suggested/rejected links, a pointer packet in prompts, Memory page.
+
+### Connections and connectors
+- Vault: XChaCha20-Poly1305, key in the OS keychain (Windows Credential Manager, macOS Keychain) with a file fallback.
+- Website logins ("Connexions"): username, password, two-step key (TOTP), kept session. The AI asks with a card in the conversation (`login_request`); no duplicate requests, and a refusal is respected.
+- Website connectors: a script written by the AI (`connector({ … })`), run without any AI in the machine's own Edge/Chrome, headless, in a QuickJS sandbox. Secrets typed by Beseem (`page.fillSecret`) on the login's site only; every request filtered (connector's sites only; reading actions cannot send data); downloads refused.
+- Writing actions run once the user approved their exact code (an approval holds until that code changes); daily limits (500 reads, 50 writes per action); idempotency keys; journal; pause; versions, so features can be added later ("built for X and Y, now Z").
+- Automatic repair: a failing call from a view or a task starts one repair turn in that view's conversation (balanced model). A failure after that waits for the user's "Repair" button; an unreachable site or a refused login never starts one.
+- Browsers left running by a crash are closed at the next start.
+- Google connector (built in): Gmail, Drive (Docs, Sheets) and Calendar. Google's own consent page (OAuth for installed apps, loopback redirect, PKCE), refresh token in the vault, 14 fixed actions filtered by what the user granted, same approvals/journal/limits. The AI asks with `service_request`. Tested against a local fake of Google only.
+- Verified with real AIs: Sonnet built a supplier-portal connector and its view in 30 s, then repaired it in 12 s after the site was redesigned, with no secret in the conversation.
+
+## Next
+
+1. **Test Google for real.** Create a Google Cloud project; enable the Gmail, Drive, Docs, Sheets and Calendar APIs; OAuth consent screen in "Testing" mode with your address as a test user; an OAuth client of type *Desktop app*. Run Beseem with `BESEEM_GOOGLE_CLIENT_ID` / `BESEEM_GOOGLE_CLIENT_SECRET`, then a real-AI smoke test (a view that reads e-mails and adds an event).
+2. **"Confirm every time" for sensitive actions.** A per-action switch the user turns on (first candidate: `gmail_send`): each call shows a confirmation outside the canvas before it runs.
+3. **Scheduled syncs into a shared sources layer.** Connectors refresh data on a schedule into workspace sources that views and tasks read, instead of each view calling the site; fingerprints (size, mtime, eTag…) to skip unchanged data; verify + extract + output validation per source.
+4. **Check the repair message language with a real AI**: the repair prompt now asks for the conversation's language (an earlier run answered in English once).
+5. **Release questions**:
+   - Google verification for the Gmail scopes (restricted scopes require a paid security assessment), and a Beseem-owned OAuth client baked in at build time.
+   - Anthropic's approval for offering a claude.ai login in a third-party product, or an API-key fallback.
+
+## Later
+
+- More built-in connectors: Microsoft 365 (Outlook, OneDrive, Excel, Teams), then MCP servers as connectors.
+- Sign-ins that need a person (captcha, push approval on a phone): a visible window only for the login step, then back to invisible runs. (Recording a whole path in a visible window is not wanted: the AI explores sites headless.)
+- Memory: batching several items per ingestion call, embeddings, a background consolidation pass.
+- Delegation between AI runs (`parentRunId` is already in the model).
+- Files as sources (local folders, Drive) with the same fingerprint/verify/extract pipeline.
+- Distribution: signed desktop builds, auto-update, the `layrs-studio` organization as home, the `beseem` org reserved.
