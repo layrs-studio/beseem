@@ -521,6 +521,7 @@ export const fr = {
   "google.reconnect": "Se reconnecter",
   "google.access": "Accès",
   "connectors.status.reconnect": "À reconnecter",
+  "service.request": "L'IA demande de connecter Google : {products}",
   "service.request.title": "L'IA a besoin de Google : {products}",
   "service.request.how": "Vous vous connectez sur la page de Google. L'IA ne voit jamais votre accès.",
   "service.request.done": "Google est connecté ({account}).",

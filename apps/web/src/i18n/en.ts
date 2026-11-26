@@ -524,6 +524,7 @@ export const en = {
   "google.reconnect": "Sign in again",
   "google.access": "Access",
   "connectors.status.reconnect": "Sign in again",
+  "service.request": "The AI asks to connect Google: {products}",
   "service.request.title": "The AI needs Google: {products}",
   "service.request.how": "You sign in on Google's page. The AI never sees your access.",
   "service.request.done": "Google is connected ({account}).",
