@@ -59,17 +59,26 @@ fn dirs_home() -> Option<PathBuf> {
 
 /// Command line of the app server: Beseem's MCP server and the settings of every turn.
 pub fn app_server_args(input: &TurnInput) -> Vec<String> {
+    args_for(&input.mcp_url)
+}
+
+fn args_for(mcp_url: &str) -> Vec<String> {
     let server = format!("mcp_servers.{MCP_SERVER_NAME}");
     let mut args: Vec<String> = vec!["app-server".into()];
     let mut config = |key: String, value: String| {
         args.push("--config".into());
         args.push(format!("{key}={value}"));
     };
-    config(format!("{server}.url"), toml_string(&input.mcp_url));
+    config(format!("{server}.url"), toml_string(mcp_url));
     config(format!("{server}.bearer_token_env_var"), toml_string(TOKEN_ENV));
     config(format!("{server}.tool_timeout_sec"), "120".into());
     config(format!("{server}.default_tools_approval_mode"), toml_string("approve"));
     config("web_search".into(), toml_string("disabled"));
+    // The ChatGPT apps and plugins of the user's account (Gmail, Drive, GitHub…) would
+    // give the AI a second way into their services, around Beseem's approvals, journal
+    // and daily limits (approvals are off): only Beseem's own tools.
+    config("features.apps".into(), "false".into());
+    config("features.plugins".into(), "false".into());
     args
 }
 
@@ -473,6 +482,13 @@ mod tests {
         state.steering("r2");
         assert_eq!(state.notification("item/started", &item("r2")), vec![ProviderEvent::Steered("r2".into())]);
         assert!(state.notification("item/completed", &item("r2")).is_empty(), "confirmed once");
+    }
+
+    #[test]
+    fn the_accounts_chatgpt_apps_and_plugins_are_off() {
+        let args = args_for("http://127.0.0.1:9/mcp");
+        let configs: Vec<&str> = args.windows(2).filter(|w| w[0] == "--config").map(|w| w[1].as_str()).collect();
+        assert!(configs.contains(&"features.apps=false") && configs.contains(&"features.plugins=false"), "{configs:?}");
     }
 
     #[test]
