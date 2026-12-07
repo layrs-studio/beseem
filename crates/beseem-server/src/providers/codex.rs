@@ -76,7 +76,8 @@ fn args_for(mcp_url: &str) -> Vec<String> {
     config("web_search".into(), toml_string("disabled"));
     // The ChatGPT apps and plugins of the user's account (Gmail, Drive, GitHub…) would
     // give the AI a second way into their services, around Beseem's approvals, journal
-    // and daily limits (approvals are off): only Beseem's own tools.
+    // and daily limits (approvals are off). MCP servers the user added to their own Codex
+    // config are not covered by these two switches (see the ROADMAP).
     config("features.apps".into(), "false".into());
     config("features.plugins".into(), "false".into());
     args
