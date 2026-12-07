@@ -62,7 +62,8 @@ Product rules that hold everywhere: code and identifiers in English; every user-
 3. **"Confirm every time" for sensitive actions.** A per-action switch the user turns on (first candidate: `mail_send`): each call shows a confirmation outside the canvas before it runs.
 4. **Scheduled syncs into a shared sources layer.** Connectors refresh data on a schedule into workspace sources that views and tasks read, instead of each view calling the site; fingerprints (size, mtime, eTag…) to skip unchanged data; verify + extract + output validation per source.
 5. **Check the repair message language with a real AI**: the repair prompt now asks for the conversation's language (an earlier run answered in English once).
-6. **Release questions**:
+6. **Codex: only Beseem's MCP server.** Apps and plugins are off, but an account reused from the PC keeps the MCP servers the user added to `~/.codex/config.toml`; turn them off for Beseem's turns (or always use Beseem's isolated config home).
+7. **Release questions**:
    - Google's (free) verification for the non-restricted scopes, and a Beseem-owned OAuth client baked in at build time. Later, once revenue pays for it, Google's security assessment (CASA) to offer Gmail and all of Drive through Google's own page (`BESEEM_GOOGLE_RESTRICTED=1`).
    - Anthropic's approval for offering a claude.ai login in a third-party product, or an API-key fallback.
 
