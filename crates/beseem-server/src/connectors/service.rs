@@ -121,10 +121,31 @@ pub struct ConnectorService {
     orch: Arc<Orchestrator>,
     logins: Arc<LoginService>,
     locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Calls in flight per idempotency key: a repeated call waits for the first one, then
+    /// finds its result in the journal instead of acting a second time.
+    keyed: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Profiles of the running browsers (see `browser::sweep_orphans`).
     profiles: std::path::PathBuf,
     pub google: GoogleClient,
     pub mail: MailClient,
+}
+
+/// Holds a key's turn; on drop, forgets the key once nobody else waits for it.
+struct KeyGuard<'a> {
+    map: &'a Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    slot: String,
+    lock: Arc<tokio::sync::Mutex<()>>,
+    _held: tokio::sync::OwnedMutexGuard<()>,
+}
+
+impl Drop for KeyGuard<'_> {
+    fn drop(&mut self) {
+        let mut map = self.map.lock().unwrap_or_else(|p| p.into_inner());
+        // Three owners (the map, `lock`, the held guard): no other call waits for this key.
+        if Arc::strong_count(&self.lock) <= 3 && map.get(&self.slot).is_some_and(|l| Arc::ptr_eq(l, &self.lock)) {
+            map.remove(&self.slot);
+        }
+    }
 }
 
 fn capped(value: &Value) -> Value {
@@ -141,7 +162,7 @@ fn day_start() -> String {
 
 impl ConnectorService {
     pub fn new(orch: Arc<Orchestrator>, logins: Arc<LoginService>, profiles: std::path::PathBuf, google: Option<GoogleConfig>) -> Self {
-        Self { orch, logins, locks: Mutex::new(HashMap::new()), profiles, google: GoogleClient::new(google), mail: MailClient }
+        Self { orch, logins, locks: Mutex::new(HashMap::new()), keyed: Mutex::new(HashMap::new()), profiles, google: GoogleClient::new(google), mail: MailClient }
     }
 
     /// The Google consent page for a workspace (or to sign in again for a connector).
@@ -501,6 +522,16 @@ impl ConnectorService {
                 blocked: vec![],
                 repair_run_id: None,
             })
+        };
+
+        // Calls with the same key go one at a time, so the second one sees the first one's result.
+        let _turn = match &request.idempotency_key {
+            Some(key) => {
+                let slot = format!("{}\u{1f}{}\u{1f}{key}", connector.id, action.id);
+                let lock = self.keyed.lock().unwrap_or_else(|p| p.into_inner()).entry(slot.clone()).or_default().clone();
+                Some(KeyGuard { map: &self.keyed, slot, _held: lock.clone().lock_owned().await, lock })
+            }
+            None => None,
         };
 
         // A repeated writing call (same key) gets the first result back, without acting twice.

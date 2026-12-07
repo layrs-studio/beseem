@@ -210,6 +210,24 @@ async fn google_signs_in_once_and_runs_its_actions_without_showing_tokens() {
         assert!(fake.sent[0].contains("Qm9uam91cg=="));
     }
 
+    // Two calls at once with the same key: one mail goes, both get its result.
+    let keyed = || {
+        service.call(CallRequest {
+            connector_id: google.id.clone(),
+            workspace_id: ws.clone(),
+            action_id: "gmail_send".into(),
+            input: json!({ "to": "anne@exemple.fr", "subject": "Relance", "body": "Bonjour" }),
+            caller: "view:v".into(),
+            idempotency_key: Some("relance-1".into()),
+            repair_in: None,
+        })
+    };
+    let (first, second) = tokio::join!(keyed(), keyed());
+    let (first, second) = (first.unwrap(), second.unwrap());
+    assert_eq!(first.run_id, second.run_id);
+    assert_eq!(second.output.unwrap()["sent"], json!(true));
+    assert_eq!(fake.lock().unwrap().sent.len(), 2, "the keyed mail went once");
+
     // An expired access token is renewed with the vault's refresh token, once.
     fake.lock().unwrap().valid_token = "expired-elsewhere".into();
     let sheet = call("sheets_read", json!({ "id": "s1" })).await.unwrap();
