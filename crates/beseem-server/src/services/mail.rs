@@ -131,11 +131,16 @@ pub fn settings_for(input: &MailInput) -> Result<MailSettings> {
     }
     let domain = address.rsplit('@').next().unwrap_or_default();
     let server = |host: &Option<String>, port: Option<u16>, default_port: u16| -> Result<Option<Server>> {
-        let Some(host) = host.as_deref().map(|h| h.trim().to_lowercase()).filter(|h| !h.is_empty()) else { return Ok(None) };
+        let Some(typed) = host.as_deref().map(|h| h.trim().to_lowercase()).filter(|h| !h.is_empty()) else { return Ok(None) };
+        // "smtp.exemple.fr:587": the port can come with the host.
+        let (host, typed_port) = match typed.rsplit_once(':') {
+            Some((host, port)) => (host.to_string(), Some(port.parse::<u16>().ok().filter(|p| *p > 0).ok_or_else(|| anyhow!("mail_invalid_host"))?)),
+            None => (typed, None),
+        };
         if !valid_host(&host) {
             bail!("mail_invalid_host");
         }
-        let port = port.unwrap_or(default_port);
+        let port = port.or(typed_port).unwrap_or(default_port);
         let security = if is_loopback(&host) && port != 993 && port != 465 {
             Security::Plain
         } else if port == 587 || port == 143 || port == 25 {
@@ -186,14 +191,16 @@ fn unreachable(server: &Server, error: impl std::fmt::Display) -> ServiceError {
     ServiceError::Failed(format!("The mail server {} could not be reached: {error}", server.host))
 }
 
+/// Connects (and does the TLS handshake) within CONNECT_TIMEOUT.
 async fn open(server: &Server) -> GResult<Box<dyn Stream>> {
+    tokio::time::timeout(CONNECT_TIMEOUT, open_now(server)).await.map_err(|_| unreachable(server, "no answer"))?
+}
+
+async fn open_now(server: &Server) -> GResult<Box<dyn Stream>> {
     if server.security == Security::Plain && !is_loopback(&server.host) {
         return Err(ServiceError::Failed("an unencrypted connection is only allowed to this machine".into()));
     }
-    let tcp = tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::TcpStream::connect((server.host.as_str(), server.port)))
-        .await
-        .map_err(|_| unreachable(server, "no answer"))?
-        .map_err(|e| unreachable(server, e))?;
+    let tcp = tokio::net::TcpStream::connect((server.host.as_str(), server.port)).await.map_err(|e| unreachable(server, e))?;
     match server.security {
         Security::Plain => Ok(Box::new(tcp)),
         Security::Tls => {
@@ -210,6 +217,10 @@ fn refused() -> ServiceError {
     ServiceError::Reconnect(
         "The mail server refused the address or the app password (it may have been withdrawn): connect the mailbox again.".into(),
     )
+}
+
+fn is_temporary(refusal: &str) -> bool {
+    ["UNAVAILABLE", "SERVERBUG", "INUSE", "LIMIT"].iter().any(|code| refusal.contains(code))
 }
 
 fn imap_error(error: async_imap::error::Error) -> ServiceError {
@@ -230,7 +241,8 @@ async fn sign_in(settings: &MailSettings) -> GResult<Session> {
     match tokio::time::timeout(COMMAND_TIMEOUT, client.login(&settings.address, &settings.password)).await {
         Err(_) => Err(unreachable(&settings.imap, "no answer to the sign-in")),
         Ok(Ok(session)) => Ok(session),
-        Ok(Err((async_imap::error::Error::No(_), _))) | Ok(Err((async_imap::error::Error::Bad(_), _))) => Err(refused()),
+        // A refusal means the password, unless the server says it is only unavailable now (RFC 5530).
+        Ok(Err((async_imap::error::Error::No(text), _))) if !is_temporary(&text) => Err(refused()),
         Ok(Err((error, _))) => Err(imap_error(error)),
     }
 }
@@ -263,9 +275,50 @@ async fn close(mut session: Session) {
 
 // ---- searching -----------------------------------------------------------------------
 
-/// An IMAP quoted string (CR and LF cannot be quoted: they become spaces).
+/// One argument of an IMAP SEARCH: an atom as is, or a string (quoted when ASCII, sent
+/// as a literal otherwise: IMAP4rev1 quoted strings are 7-bit).
+#[derive(Debug, Clone, PartialEq)]
+enum Arg {
+    Atom(String),
+    Str(String),
+}
+
+fn atom(text: impl Into<String>) -> Arg {
+    Arg::Atom(text.into())
+}
+
+/// CR and LF cannot be in a quoted string nor in a search: they become spaces.
+fn string(text: &str) -> Arg {
+    Arg::Str(text.replace(['\r', '\n'], " "))
+}
+
 fn quoted(text: &str) -> String {
-    format!("\"{}\"", text.replace(['\r', '\n'], " ").replace('\\', "\\\\").replace('"', "\\\""))
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// The command in pieces: each piece but the last ends with a literal's `{size}`, and the
+/// next piece starts with that literal's bytes (sent once the server said "go on").
+fn search_command(args: &[Arg]) -> Vec<String> {
+    let utf8 = args.iter().any(|a| matches!(a, Arg::Str(t) if !t.is_ascii()));
+    let mut pieces = vec![if utf8 { "UID SEARCH CHARSET UTF-8".to_string() } else { "UID SEARCH".to_string() }];
+    for arg in args {
+        let current = pieces.last_mut().expect("one piece at least");
+        match arg {
+            Arg::Atom(atom) => {
+                current.push(' ');
+                current.push_str(atom);
+            }
+            Arg::Str(text) if text.is_ascii() => {
+                current.push(' ');
+                current.push_str(&quoted(text));
+            }
+            Arg::Str(text) => {
+                current.push_str(&format!(" {{{}}}", text.len()));
+                pieces.push(text.clone());
+            }
+        }
+    }
+    pieces
 }
 
 fn imap_date(date: chrono::NaiveDate) -> String {
@@ -294,21 +347,22 @@ fn terms(query: &str) -> Vec<String> {
     out
 }
 
-/// A day count such as `7d`, `2w`, `3m`, `1y`.
+/// A day count such as `7d`, `2w`, `3m`, `1y` (up to about 100 years).
 fn days(text: &str) -> Option<i64> {
-    let (number, unit) = text.split_at(text.len().checked_sub(1)?);
-    let n: i64 = number.parse().ok()?;
+    let unit = text.chars().last()?;
+    let number = text.strip_suffix(unit)?;
+    let n: i64 = number.parse().ok().filter(|n| (0..=36_500).contains(n))?;
     Some(match unit {
-        "d" => n,
-        "w" => n * 7,
-        "m" => n * 30,
-        "y" => n * 365,
+        'd' => n,
+        'w' => n * 7,
+        'm' => n * 30,
+        'y' => n * 365,
         _ => return None,
     })
 }
 
 /// The IMAP SEARCH criteria for a Gmail-style query on a mailbox that is not Gmail.
-fn imap_criteria(query: &str, today: chrono::NaiveDate) -> String {
+fn imap_criteria(query: &str, today: chrono::NaiveDate) -> Vec<Arg> {
     let mut criteria = Vec::new();
     for term in terms(query) {
         let (key, value) = match term.split_once(':') {
@@ -316,68 +370,116 @@ fn imap_criteria(query: &str, today: chrono::NaiveDate) -> String {
             _ => (String::new(), term.clone()),
         };
         let date = |text: &str| chrono::NaiveDate::parse_from_str(&text.replace('-', "/"), "%Y/%m/%d").ok();
+        let ago = |n: i64| today.checked_sub_signed(chrono::Duration::days(n)).map(imap_date);
         let criterion = match (key.as_str(), value.to_lowercase().as_str()) {
-            ("from", _) => format!("FROM {}", quoted(&value)),
-            ("to", _) => format!("TO {}", quoted(&value)),
-            ("cc", _) => format!("CC {}", quoted(&value)),
-            ("subject", _) => format!("SUBJECT {}", quoted(&value)),
-            ("is", "unread") => "UNSEEN".into(),
-            ("is", "read") => "SEEN".into(),
-            ("is", "starred") | ("is", "flagged") => "FLAGGED".into(),
-            ("newer_than", v) => match days(v) {
-                Some(n) => format!("SINCE {}", imap_date(today - chrono::Duration::days(n))),
+            ("from", _) => vec![atom("FROM"), string(&value)],
+            ("to", _) => vec![atom("TO"), string(&value)],
+            ("cc", _) => vec![atom("CC"), string(&value)],
+            ("subject", _) => vec![atom("SUBJECT"), string(&value)],
+            ("is", "unread") => vec![atom("UNSEEN")],
+            ("is", "read") => vec![atom("SEEN")],
+            ("is", "starred") | ("is", "flagged") => vec![atom("FLAGGED")],
+            ("newer_than", v) => match days(v).and_then(ago) {
+                Some(d) => vec![atom("SINCE"), atom(d)],
                 None => continue,
             },
-            ("older_than", v) => match days(v) {
-                Some(n) => format!("BEFORE {}", imap_date(today - chrono::Duration::days(n))),
+            ("older_than", v) => match days(v).and_then(ago) {
+                Some(d) => vec![atom("BEFORE"), atom(d)],
                 None => continue,
             },
             ("after", v) | ("since", v) => match date(v) {
-                Some(d) => format!("SINCE {}", imap_date(d)),
+                Some(d) => vec![atom("SINCE"), atom(imap_date(d))],
                 None => continue,
             },
             ("before", v) => match date(v) {
-                Some(d) => format!("BEFORE {}", imap_date(d)),
+                Some(d) => vec![atom("BEFORE"), atom(imap_date(d))],
                 None => continue,
             },
             // Gmail's other operators (has:, in:, label:…) have no IMAP equivalent.
             ("has", _) | ("in", _) | ("label", _) | ("category", _) => continue,
-            _ => format!("TEXT {}", quoted(&term)),
+            _ => vec![atom("TEXT"), string(&term)],
         };
-        criteria.push(criterion);
+        criteria.extend(criterion);
     }
-    let all = if criteria.is_empty() { "ALL".to_string() } else { criteria.join(" ") };
-    if all.is_ascii() {
-        all
+    if criteria.is_empty() {
+        vec![atom("ALL")]
     } else {
-        format!("CHARSET UTF-8 {all}")
+        criteria
     }
 }
 
-fn search_criteria(query: Option<&str>, gmail: bool) -> String {
+fn search_criteria(query: Option<&str>, gmail: bool) -> Vec<Arg> {
     match query {
-        None => "ALL".into(),
-        Some(query) if gmail => {
-            let raw = format!("X-GM-RAW {}", quoted(query));
-            if raw.is_ascii() {
-                raw
-            } else {
-                format!("CHARSET UTF-8 {raw}")
-            }
-        }
+        None => vec![atom("ALL")],
+        Some(query) if gmail => vec![atom("X-GM-RAW"), string(query)],
         Some(query) => imap_criteria(query, chrono::Local::now().date_naive()),
     }
 }
 
-/// An e-mail's id for the AI: the folder's UIDVALIDITY and the e-mail's UID.
-fn mail_id(validity: u32, uid: u32) -> String {
-    format!("{validity}.{uid}")
+/// UID SEARCH, with literals for non-ASCII words, and the server's refusal reported
+/// (async-imap's own `uid_search` reads a refusal as "nothing found").
+async fn uid_search(session: &mut Session, args: &[Arg]) -> GResult<Vec<u32>> {
+    use async_imap::error::Error;
+    use async_imap::imap_proto::{MailboxDatum, Response, Status};
+    let pieces = search_command(args);
+    timed(async {
+        let tag = session.run_command(&pieces[0]).await?;
+        for piece in &pieces[1..] {
+            loop {
+                let response = session.read_response().await?.ok_or(Error::ConnectionLost)?;
+                match response.parsed() {
+                    Response::Continue { .. } => break,
+                    Response::Done { tag: done, outcome, .. } if *done == tag => {
+                        return Err(Error::No(format!("the search was refused: {outcome:?}")));
+                    }
+                    _ => {}
+                }
+            }
+            session.run_command_untagged(piece).await?;
+        }
+        let mut uids = Vec::new();
+        loop {
+            let response = session.read_response().await?.ok_or(Error::ConnectionLost)?;
+            match response.parsed() {
+                Response::MailboxData(MailboxDatum::Search(found)) => uids.extend(found.iter().copied()),
+                Response::Done { tag: done, status, outcome, .. } if *done == tag => {
+                    return match status {
+                        Status::Ok => Ok(uids),
+                        _ => Err(Error::No(format!("the search was refused: {outcome:?}"))),
+                    };
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
 }
 
-fn parse_id(id: &str) -> GResult<(u32, u32)> {
+/// Where an e-mail is: its folder, the folder's UIDVALIDITY and the e-mail's UID.
+#[derive(Debug, Clone, PartialEq)]
+struct MailRef {
+    folder: String,
+    validity: u32,
+    uid: u32,
+}
+
+/// An e-mail's id for the AI (the folder in base64url: it never contains a dot).
+fn mail_id(folder: &str, validity: u32, uid: u32) -> String {
+    format!("{}.{validity}.{uid}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(folder))
+}
+
+fn parse_id(id: &str) -> GResult<MailRef> {
     let bad = || ServiceError::Failed(format!("not an e-mail id from mail_search: {id}"));
-    let (validity, uid) = id.trim().split_once('.').ok_or_else(bad)?;
-    Ok((validity.parse().map_err(|_| bad())?, uid.parse().map_err(|_| bad())?))
+    let mut parts = id.trim().rsplitn(3, '.');
+    let uid = parts.next().and_then(|u| u.parse().ok()).ok_or_else(bad)?;
+    let validity = parts.next().and_then(|v| v.parse().ok()).filter(|v| *v != 0).ok_or_else(bad)?;
+    let folder = parts
+        .next()
+        .and_then(|f| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(f).ok())
+        .and_then(|f| String::from_utf8(f).ok())
+        .filter(|f| !f.is_empty() && !f.contains(['\r', '\n']))
+        .ok_or_else(bad)?;
+    Ok(MailRef { folder, validity, uid })
 }
 
 fn address_list(list: Option<mail_parser::AddressList>) -> Option<String> {
@@ -416,13 +518,13 @@ fn snippet(text: &str) -> String {
     out
 }
 
-fn summary(fetch: &Fetch, validity: u32) -> Option<Value> {
+fn summary(fetch: &Fetch, folder: &str, validity: u32) -> Option<Value> {
     let uid = fetch.uid?;
     let raw = fetch.body()?;
     let message = mail_parser::MessageParser::default().parse(raw)?;
     let unread = !fetch.flags().any(|f| f == Flag::Seen);
     Some(json!({
-        "id": mail_id(validity, uid),
+        "id": mail_id(folder, validity, uid),
         "messageId": message.message_id(),
         "from": address_list(message.from()),
         "to": address_list(message.to()),
@@ -440,12 +542,20 @@ fn summary(fetch: &Fetch, validity: u32) -> Option<Value> {
 pub struct MailClient;
 
 impl MailClient {
-    /// Signs in once to check the address and the app password (when connecting).
+    /// Signs in once to IMAP and to SMTP, to check the servers and the app password
+    /// (when connecting): a mailbox that can read but not send is not connected.
     pub async fn check(&self, settings: &MailSettings) -> GResult<()> {
         let mut session = sign_in(settings).await?;
         let found = folders(&mut session).await;
         close(session).await;
-        found.map(|_| ())
+        found?;
+        let transport = smtp_transport(settings)?;
+        match tokio::time::timeout(CONNECT_TIMEOUT + COMMAND_TIMEOUT, transport.test_connection()).await {
+            Err(_) => Err(unreachable(&settings.smtp, "no answer")),
+            Ok(Ok(true)) => Ok(()),
+            Ok(Ok(false)) => Err(unreachable(&settings.smtp, "the connection closed")),
+            Ok(Err(e)) => Err(smtp_error(&settings.smtp, e)),
+        }
     }
 
     pub async fn run(&self, settings: &MailSettings, action: &str, input: &Value) -> GResult<Value> {
@@ -466,15 +576,15 @@ impl MailClient {
     }
 
     async fn read(&self, settings: &MailSettings, input: &Value) -> GResult<Value> {
-        let (validity, uid) = parse_id(required(input, "id")?)?;
+        let mail = parse_id(required(input, "id")?)?;
         let mut session = sign_in(settings).await?;
-        let result = fetch_one(&mut session, validity, uid, &format!("(UID FLAGS BODY.PEEK[]<0.{READ_BYTES}>)")).await;
+        let result = fetch_one(&mut session, &mail, &format!("(UID FLAGS BODY.PEEK[]<0.{READ_BYTES}>)")).await;
         close(session).await;
         let raw = result?;
         let message = mail_parser::MessageParser::default().parse(&raw).ok_or_else(|| ServiceError::Failed("this e-mail could not be read".into()))?;
         let attachments: Vec<String> = message.attachments().filter_map(|a| a.attachment_name().map(str::to_string)).collect();
         Ok(json!({
-            "id": mail_id(validity, uid),
+            "id": mail_id(&mail.folder, mail.validity, mail.uid),
             "messageId": message.message_id(),
             "from": address_list(message.from()),
             "to": address_list(message.to()),
@@ -495,8 +605,7 @@ impl MailClient {
         let result = async {
             let mut reply_headers = String::new();
             if let Some(original) = str_input(input, "replyTo") {
-                let (validity, uid) = parse_id(original)?;
-                let raw = fetch_one(&mut session, validity, uid, "(UID BODY.PEEK[HEADER])").await?;
+                let raw = fetch_one(&mut session, &parse_id(original)?, "(UID BODY.PEEK[HEADER])").await?;
                 let message = mail_parser::MessageParser::default().parse_headers(&raw).ok_or_else(|| ServiceError::Failed("the e-mail answered could not be read".into()))?;
                 if let Some(id) = message.message_id().filter(|id| !id.contains(['\r', '\n', '<', '>'])) {
                     let id = format!("<{id}>");
@@ -538,10 +647,10 @@ impl MailClient {
 
 async fn search_in(session: &mut Session, input: &Value) -> GResult<Value> {
     let gmail = is_gmail(session).await?;
-    let found = folders(session).await?;
-    let mailbox = timed(session.examine(&found.search)).await?;
-    let validity = mailbox.uid_validity.unwrap_or(0);
-    let mut uids: Vec<u32> = timed(session.uid_search(search_criteria(str_input(input, "query"), gmail))).await?.into_iter().collect();
+    let folder = folders(session).await?.search;
+    let mailbox = timed(session.examine(&folder)).await?;
+    let validity = mailbox.uid_validity.filter(|v| *v != 0).ok_or_else(|| ServiceError::Failed("this mailbox gives its e-mails no lasting ids (no UIDVALIDITY)".into()))?;
+    let mut uids = uid_search(session, &search_criteria(str_input(input, "query"), gmail)).await?;
     uids.sort_unstable_by_key(|uid| std::cmp::Reverse(*uid));
     uids.truncate(max_input(input, 20, 50) as usize);
     if uids.is_empty() {
@@ -550,18 +659,18 @@ async fn search_in(session: &mut Session, input: &Value) -> GResult<Value> {
     let set = uids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
     let query = format!("(UID FLAGS BODY.PEEK[]<0.{SEARCH_BYTES}>)");
     let fetches: Vec<Fetch> = timed(async { session.uid_fetch(&set, &query).await?.try_collect::<Vec<_>>().await }).await?;
-    let mut found: Vec<(u32, Value)> = fetches.iter().filter_map(|f| Some((f.uid?, summary(f, validity)?))).collect();
+    let mut found: Vec<(u32, Value)> = fetches.iter().filter_map(|f| Some((f.uid?, summary(f, &folder, validity)?))).collect();
     found.sort_by_key(|(uid, _)| std::cmp::Reverse(*uid));
     Ok(Value::Array(found.into_iter().map(|(_, v)| v).collect()))
 }
 
-/// One e-mail of the search folder, by its id (refused if the folder was rebuilt since).
-async fn fetch_one(session: &mut Session, validity: u32, uid: u32, query: &str) -> GResult<Vec<u8>> {
-    let found = folders(session).await?;
-    let mailbox = timed(session.examine(&found.search)).await?;
-    if mailbox.uid_validity.unwrap_or(0) != validity {
+/// One e-mail, by its id (refused if its folder was rebuilt since: UIDs changed).
+async fn fetch_one(session: &mut Session, mail: &MailRef, query: &str) -> GResult<Vec<u8>> {
+    let mailbox = timed(session.examine(&mail.folder)).await.map_err(|_| ServiceError::Failed("this e-mail id is no longer valid: search again".into()))?;
+    if mailbox.uid_validity != Some(mail.validity) {
         return Err(ServiceError::Failed("this e-mail id is no longer valid: search again".into()));
     }
+    let uid = mail.uid;
     let fetches: Vec<Fetch> = timed(async { session.uid_fetch(uid.to_string(), query).await?.try_collect::<Vec<_>>().await }).await?;
     let fetch = fetches.into_iter().find(|f| f.uid == Some(uid)).ok_or_else(|| ServiceError::Failed("no such e-mail (deleted or moved?)".into()))?;
     fetch.body().or(fetch.header()).map(<[u8]>::to_vec).ok_or_else(|| ServiceError::Failed("the server sent no content".into()))
@@ -585,10 +694,18 @@ fn rfc822(from: &str, to: &str, cc: Option<&str>, subject: &str, reply_headers: 
     raw
 }
 
-async fn smtp_send(settings: &MailSettings, to: &str, cc: Option<&str>, raw: &str) -> GResult<()> {
+type Smtp = lettre::AsyncSmtpTransport<lettre::Tokio1Executor>;
+
+fn smtp_error(server: &Server, error: lettre::transport::smtp::Error) -> ServiceError {
+    match error.status().map(|code| code.to_string()) {
+        Some(code) if code == "535" || code == "534" => refused(),
+        _ => ServiceError::Failed(format!("The mail server {} refused: {error}", server.host)),
+    }
+}
+
+fn smtp_transport(settings: &MailSettings) -> GResult<Smtp> {
     use lettre::transport::smtp::authentication::Credentials;
     use lettre::transport::smtp::client::{Tls, TlsParameters};
-    use lettre::{AsyncSmtpTransport, AsyncTransport, Tokio1Executor};
     let server = &settings.smtp;
     if server.security == Security::Plain && !is_loopback(&server.host) {
         return Err(ServiceError::Failed("an unencrypted connection is only allowed to this machine".into()));
@@ -599,7 +716,7 @@ async fn smtp_send(settings: &MailSettings, to: &str, cc: Option<&str>, raw: &st
         Security::Starttls => Tls::Required(parameters()?),
         Security::Plain => Tls::None,
     };
-    let mut builder = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(server.host.as_str())
+    let mut builder = Smtp::builder_dangerous(server.host.as_str())
         .port(server.port)
         .tls(tls)
         .timeout(Some(COMMAND_TIMEOUT))
@@ -608,14 +725,22 @@ async fn smtp_send(settings: &MailSettings, to: &str, cc: Option<&str>, raw: &st
         // lettre only offers a password over TLS unless told which mechanism to use.
         builder = builder.authentication(vec![lettre::transport::smtp::authentication::Mechanism::Plain]);
     }
-    let transport = builder.build();
+    Ok(builder.build())
+}
+
+async fn smtp_send(settings: &MailSettings, to: &str, cc: Option<&str>, raw: &str) -> GResult<()> {
+    use lettre::AsyncTransport;
+    let transport = smtp_transport(settings)?;
     let parse = |a: &str| a.trim().parse::<lettre::Address>().map_err(|_| ServiceError::Failed(format!("not an e-mail address: {a}")));
     let recipients = to.split(", ").chain(cc.into_iter().flat_map(|c| c.split(", "))).map(parse).collect::<GResult<Vec<_>>>()?;
     let envelope = lettre::address::Envelope::new(Some(parse(&settings.address)?), recipients).map_err(|e| ServiceError::Failed(e.to_string()))?;
-    match transport.send_raw(&envelope, raw.as_bytes()).await {
-        Ok(_) => Ok(()),
-        Err(e) if e.status().is_some_and(|code| code.to_string() == "535" || code.to_string() == "534") => Err(refused()),
-        Err(e) => Err(ServiceError::Failed(format!("The mail server did not send it: {e}"))),
+    // lettre's own timeout covers the connection only: one deadline for the whole sending.
+    match tokio::time::timeout(CONNECT_TIMEOUT + COMMAND_TIMEOUT, transport.send_raw(&envelope, raw.as_bytes())).await {
+        Ok(Ok(_)) => Ok(()),
+        Ok(Err(e)) => Err(smtp_error(&settings.smtp, e)),
+        Err(_) => Err(ServiceError::Failed(
+            "The mail server stopped answering while sending: the e-mail may or may not have left. Check the sent folder before sending it again.".into(),
+        )),
     }
 }
 
@@ -652,24 +777,39 @@ mod tests {
         assert_eq!((local.imap.security, local.smtp.security), (Security::Plain, Security::Plain));
         let remote = settings_for(&MailInput { address: "a@b.fr".into(), password: "x".into(), imap_host: Some("imap.b.fr".into()), imap_port: Some(1143), smtp_host: Some("smtp.b.fr".into()), smtp_port: Some(1025) }).unwrap();
         assert_eq!((remote.imap.security, remote.smtp.security), (Security::Tls, Security::Tls));
+        // The port typed with the host (STARTTLS on 587).
+        let typed = settings_for(&MailInput { address: "a@b.fr".into(), password: "x".into(), imap_host: Some("imap.b.fr".into()), smtp_host: Some("smtp.b.fr:587".into()), ..Default::default() }).unwrap();
+        assert_eq!((typed.smtp.host.as_str(), typed.smtp.port, typed.smtp.security), ("smtp.b.fr", 587, Security::Starttls));
+        let bad_port = MailInput { address: "a@b.fr".into(), password: "x".into(), imap_host: Some("imap.b.fr:abc".into()), smtp_host: Some("smtp.b.fr".into()), ..Default::default() };
+        assert_eq!(code(bad_port), "mail_invalid_host");
+        assert!(is_temporary("code: Some(Unavailable), info: Some(\"[UNAVAILABLE] try later\")") && !is_temporary("code: Some(AuthenticationFailed), info: None"));
     }
 
     #[test]
     fn gmail_queries_become_imap_criteria() {
         let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 7).unwrap();
-        assert_eq!(imap_criteria("", today), "ALL");
-        assert_eq!(imap_criteria("from:anne is:unread newer_than:7d", today), "FROM \"anne\" UNSEEN SINCE 30-Nov-2026");
-        assert_eq!(imap_criteria("subject:\"Facture F-118\" has:attachment after:2026/11/01", today), "SUBJECT \"Facture F-118\" SINCE 1-Nov-2026");
-        assert_eq!(imap_criteria("réunion \"say \\\"hi\\\"\"", today), "CHARSET UTF-8 TEXT \"réunion\" TEXT \"say \\\\hi\\\\\"");
-        assert_eq!(search_criteria(Some("from:anne has:attachment"), true), "X-GM-RAW \"from:anne has:attachment\"");
-        assert_eq!(search_criteria(Some("a\r\nb\" X"), true), "X-GM-RAW \"a  b\\\" X\"");
-        assert_eq!(search_criteria(None, true), "ALL");
+        let command = |query: &str| search_command(&imap_criteria(query, today));
+        assert_eq!(command(""), ["UID SEARCH ALL"]);
+        assert_eq!(command("from:anne is:unread newer_than:7d"), ["UID SEARCH FROM \"anne\" UNSEEN SINCE 30-Nov-2026"]);
+        assert_eq!(command("subject:\"Facture F-118\" has:attachment after:2026/11/01"), ["UID SEARCH SUBJECT \"Facture F-118\" SINCE 1-Nov-2026"]);
+        // Accents go as literals (byte size, then the bytes once the server says go on).
+        assert_eq!(command("subject:réunion paul"), ["UID SEARCH CHARSET UTF-8 SUBJECT {8}", "réunion TEXT \"paul\""]);
+        // Durations a person (or an AI) might mistype never panic.
+        assert_eq!(command("newer_than:7é older_than:99999999999d newer_than:d"), ["UID SEARCH ALL"]);
+        let gmail = |query: Option<&str>| search_command(&search_criteria(query, true));
+        assert_eq!(gmail(Some("from:anne has:attachment")), ["UID SEARCH X-GM-RAW \"from:anne has:attachment\""]);
+        assert_eq!(gmail(Some("a\r\nb\" \\X")), ["UID SEARCH X-GM-RAW \"a  b\\\" \\\\X\""]);
+        assert_eq!(gmail(Some("réunion")), ["UID SEARCH CHARSET UTF-8 X-GM-RAW {8}", "réunion"]);
+        assert_eq!(gmail(None), ["UID SEARCH ALL"]);
     }
 
     #[test]
     fn ids_and_the_message_written() {
-        assert_eq!(parse_id(&mail_id(7, 42)).unwrap(), (7, 42));
-        assert!(parse_id("42").is_err() && parse_id("a.b").is_err());
+        let id = mail_id("[Gmail]/Tous les messages", 7, 42);
+        assert_eq!(parse_id(&id).unwrap(), MailRef { folder: "[Gmail]/Tous les messages".into(), validity: 7, uid: 42 });
+        assert!(parse_id("42").is_err() && parse_id("a.b").is_err() && parse_id("7.42").is_err());
+        assert!(parse_id(&mail_id("INBOX", 0, 42)).is_err(), "no UIDVALIDITY, no lasting id");
+        assert!(parse_id(&mail_id("a\r\nb", 7, 42)).is_err());
         let raw = rfc822("moi@b.fr", "anne@x.fr", Some("c@y.fr"), "Réglé", "In-Reply-To: <m1@x>\r\nReferences: <m1@x>\r\n", "Bonjour\nMerci");
         assert!(raw.starts_with("From: moi@b.fr\r\nTo: anne@x.fr\r\nCc: c@y.fr\r\nSubject: =?UTF-8?B?UsOpZ2zDqQ==?=\r\n"), "{raw}");
         assert!(raw.contains("In-Reply-To: <m1@x>\r\n") && raw.contains("@b.fr>\r\n"));

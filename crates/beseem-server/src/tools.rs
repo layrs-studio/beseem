@@ -830,11 +830,14 @@ impl ViewToolkit {
             Some("mail") => ServiceProvider::Mail,
             _ => bail!("Unknown provider: google (Drive, Docs, Sheets, Calendar) or mail (e-mails, Gmail included)."),
         };
+        let connected: Vec<Connector> = service.for_workspace(workspace).into_iter().filter(|c| c.service.as_ref().is_some_and(|s| s.provider == provider)).collect();
         let mut products: Vec<String> = Vec::new();
         if provider == ServiceProvider::Google {
             let offered = service.google.products();
+            // A Google connector signed in earlier with Gmail keeps it.
+            let granted = |product: &str| connected.iter().any(|c| c.service.as_ref().is_some_and(|s| !s.needs_reconnect && s.products.iter().any(|p| p == product)));
             for product in args.get("products").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
-                if product == "gmail" && !offered.contains(&"gmail") {
+                if product == "gmail" && !offered.contains(&"gmail") && !granted("gmail") {
                     bail!("E-mails, Gmail included, go through the mailbox connector: call service_request with provider \"mail\" for them, and with provider \"google\" only for drive or calendar.");
                 }
                 if !beseem_core::services::GOOGLE_PRODUCTS.contains(&product) {
@@ -851,7 +854,6 @@ impl ViewToolkit {
             products.push(beseem_core::services::MAIL_PRODUCT.into());
         }
         let reason: String = args.get("reason").and_then(Value::as_str).unwrap_or_default().trim().chars().take(300).collect();
-        let connected: Vec<Connector> = service.for_workspace(workspace).into_iter().filter(|c| c.service.as_ref().is_some_and(|s| s.provider == provider)).collect();
         let covering = connected.iter().find(|c| c.service.as_ref().is_some_and(|s| !s.needs_reconnect && products.iter().all(|p| s.products.contains(p))));
         let name = if provider == ServiceProvider::Google { "Google" } else { "A mailbox" };
         if let Some(c) = covering {

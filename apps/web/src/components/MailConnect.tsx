@@ -124,6 +124,7 @@ export function ConnectMailDialog({
                 <input className="input" autoComplete="off" value={smtpHost} onChange={(e) => setSmtpHost(e.target.value)} placeholder="smtp.exemple.fr" />
               </label>
             </div>
+            <span className="muted small">{t("mail.serversHint")}</span>
             <button type="button" className="link-btn small align-start" onClick={useGoogle}>
               <Icon name="mail" size={13} /> {t("mail.useGoogle")}
             </button>

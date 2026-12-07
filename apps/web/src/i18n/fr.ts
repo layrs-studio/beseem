@@ -470,6 +470,7 @@ export const fr = {
   "rpc.mail_invalid_host": "Un des serveurs indiqu\u00e9s n'est pas valide (le serveur IMAP doit accepter une connexion chiffr\u00e9e, port 993).",
   "rpc.mail_refused": "La bo\u00eete mail a refus\u00e9 l'adresse ou le mot de passe. V\u00e9rifiez que c'est bien un mot de passe d'application, pas votre mot de passe habituel.",
   "rpc.mail_unreachable": "Le serveur mail n'a pas r\u00e9pondu. V\u00e9rifiez la connexion internet, ou les serveurs indiqu\u00e9s.",
+  "rpc.mail_other_address": "Cette connexion est pour une autre adresse : pour une nouvelle bo\u00eete, connectez-la depuis la page Connexions.",
 
   // ---- connectors
   "connectors.title": "Connecteurs de sites",
@@ -543,6 +544,7 @@ export const fr = {
   "mail.useGoogle": "Adresse Google Workspace : utiliser les serveurs de Google",
   "mail.imapHost": "Serveur IMAP (r\u00e9ception)",
   "mail.smtpHost": "Serveur SMTP (envoi)",
+  "mail.serversHint": "Le port peut suivre le nom, par exemple smtp.exemple.fr:587.",
   "mail.privacy": "L'adresse et le mot de passe restent dans le coffre de Beseem, sur ce PC ; l'IA ne les voit jamais. Envoyer un e-mail ou pr\u00e9parer un brouillon attend votre accord, une fois pour chaque type.",
   "mail.checking": "V\u00e9rification aupr\u00e8s de votre bo\u00eete mail\u2026",
   "service.request.mail.title": "L'IA a besoin de votre bo\u00eete mail",

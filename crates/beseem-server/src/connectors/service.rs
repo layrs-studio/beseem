@@ -211,14 +211,15 @@ impl ConnectorService {
             bail!("invalid_workspace");
         }
         let is_mail = |c: &Connector| c.workspace_id == workspace_id && c.service.as_ref().is_some_and(|s| s.provider == ServiceProvider::Mail);
-        let existing = match &connector_id {
-            Some(id) => Some(self.connector(id).filter(|c| is_mail(c)).ok_or_else(|| anyhow!("not_found"))?),
-            None => None,
-        };
         let settings = crate::services::mail::settings_for(input)?;
-        let existing = existing.or_else(|| {
-            self.for_workspace(workspace_id).into_iter().find(|c| is_mail(c) && c.service.as_ref().is_some_and(|s| s.account == settings.address))
-        });
+        let same_account = |c: &Connector| c.service.as_ref().is_some_and(|s| s.account == settings.address);
+        // Connecting again: the same mailbox only (its approvals were given for it).
+        if let Some(id) = &connector_id {
+            let connector = self.connector(id).filter(|c| is_mail(c)).ok_or_else(|| anyhow!("not_found"))?;
+            if !same_account(&connector) {
+                bail!("mail_other_address");
+            }
+        }
         match self.mail.check(&settings).await {
             Ok(()) => {}
             Err(ServiceError::Reconnect(_)) => bail!("mail_refused"),
@@ -227,34 +228,62 @@ impl ConnectorService {
                 bail!("mail_unreachable");
             }
         }
-        let now = now_iso();
-        let id = existing.as_ref().map(|c| c.id.clone()).unwrap_or_else(|| format!("connector_{}", uuid::Uuid::new_v4().simple()));
-        self.logins.vault()?.set(&id, SecretField::OAuth, &settings.to_secret())?;
-        let connector = Connector {
-            id,
-            workspace_id: workspace_id.into(),
-            name: "E-mail".into(),
-            login_id: None,
-            version: 1,
-            manifest: beseem_core::services::mail_manifest(),
-            approved_hosts: vec![],
-            approved_writes: existing.as_ref().map(|c| c.approved_writes.clone()).unwrap_or_default(),
-            paused: existing.as_ref().is_some_and(|c| c.paused),
-            last_run_at: existing.as_ref().and_then(|c| c.last_run_at.clone()),
-            last_error: None,
-            origin_view_id: None,
-            repair_run_id: None,
-            auto_repair_spent: false,
-            service: Some(ConnectedService {
-                provider: ServiceProvider::Mail,
-                account: settings.address.clone(),
-                products: vec![beseem_core::services::MAIL_PRODUCT.into()],
-                needs_reconnect: false,
-            }),
-            created_at: existing.as_ref().map(|c| c.created_at.clone()).unwrap_or_else(|| now.clone()),
-            updated_at: now,
+        let id = match &connector_id {
+            Some(id) => id.clone(),
+            None => self
+                .for_workspace(workspace_id)
+                .into_iter()
+                .find(|c| is_mail(c) && same_account(c))
+                .map(|c| c.id)
+                .unwrap_or_else(|| format!("connector_{}", uuid::Uuid::new_v4().simple())),
         };
-        self.publish(connector)
+        let vault = self.logins.vault()?;
+        vault.set(&id, SecretField::OAuth, &settings.to_secret())?;
+        // The connector as it is now (approvals withdrawn or a pause while signing in stay).
+        let mut published = None;
+        let committed = self.orch.commit(|store| {
+            let latest = store.connector(&id);
+            match &latest {
+                Some(c) if !is_mail(c) || !same_account(c) => bail!("not_found"),
+                None if connector_id.is_some() => bail!("not_found"),
+                _ => {}
+            }
+            let now = now_iso();
+            let connector = Connector {
+                id: id.clone(),
+                workspace_id: workspace_id.into(),
+                name: "E-mail".into(),
+                login_id: None,
+                version: 1,
+                manifest: beseem_core::services::mail_manifest(),
+                approved_hosts: vec![],
+                approved_writes: latest.as_ref().map(|c| c.approved_writes.clone()).unwrap_or_default(),
+                paused: latest.as_ref().is_some_and(|c| c.paused),
+                last_run_at: latest.as_ref().and_then(|c| c.last_run_at.clone()),
+                last_error: None,
+                origin_view_id: None,
+                repair_run_id: None,
+                auto_repair_spent: false,
+                service: Some(ConnectedService {
+                    provider: ServiceProvider::Mail,
+                    account: settings.address.clone(),
+                    products: vec![beseem_core::services::MAIL_PRODUCT.into()],
+                    needs_reconnect: false,
+                }),
+                created_at: latest.as_ref().map(|c| c.created_at.clone()).unwrap_or_else(|| now.clone()),
+                updated_at: now,
+            };
+            published = Some(connector.clone());
+            Ok(Some(Commit::events(vec![DomainEvent::ConnectorUpserted { connector }])))
+        });
+        if let Err(error) = committed {
+            // Removed meanwhile: keep no password for it.
+            if self.connector(&id).is_none() {
+                let _ = vault.remove_login(&id);
+            }
+            return Err(error);
+        }
+        published.ok_or_else(|| anyhow!("not_found"))
     }
 
     /// Runs an action of a built-in connector.

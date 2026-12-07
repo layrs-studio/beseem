@@ -76,8 +76,17 @@ async fn imap_server(fake: Shared) -> u16 {
                     } else if upper.starts_with("EXAMINE") {
                         out.push_str(&format!("* 2 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\n{tag} OK [READ-ONLY] done\r\n"));
                     } else if upper.starts_with("UID SEARCH") {
-                        fake.lock().unwrap().searches.push(command["UID SEARCH ".len()..].to_string());
-                        out.push_str(&format!("* SEARCH 41 42\r\n{tag} OK done\r\n"));
+                        let mut search = command["UID SEARCH ".len()..].to_string();
+                        // A literal: "go on", then its bytes and the rest of the command.
+                        while search.ends_with('}') {
+                            write.write_all(b"+ go on\r\n").await.unwrap();
+                            let mut rest = String::new();
+                            read.read_line(&mut rest).await.unwrap();
+                            search = format!("{search}|{}", rest.trim_end());
+                        }
+                        let refuse = search.contains("REFUSE");
+                        fake.lock().unwrap().searches.push(search);
+                        out.push_str(&if refuse { format!("{tag} NO [CANNOT] search refused\r\n") } else { format!("* SEARCH 41 42\r\n{tag} OK done\r\n") });
                     } else if upper.starts_with("UID FETCH") {
                         let rest = &command["UID FETCH ".len()..];
                         let (set, query) = rest.split_once(' ').unwrap();
@@ -218,7 +227,9 @@ async fn a_mailbox_connects_with_an_app_password_and_runs_its_actions_without_sh
     let found = call("mail_search", json!({ "query": "from:anne is:unread" })).await.unwrap();
     let mails = found.output.expect("found");
     assert_eq!(fake.lock().unwrap().searches, vec!["FROM \"anne\" UNSEEN".to_string()]);
-    assert_eq!((mails[0]["id"].as_str(), mails[0]["subject"].as_str(), mails[0]["unread"].as_bool()), (Some("7.42"), Some("Facture F-118"), Some(true)));
+    let id = mails[0]["id"].as_str().unwrap().to_string();
+    assert!(id.ends_with(".7.42"), "{id}");
+    assert_eq!((mails[0]["subject"].as_str(), mails[0]["unread"].as_bool()), (Some("Facture F-118"), Some(true)));
     assert_eq!((mails[0]["from"].as_str(), mails[0]["snippet"].as_str()), (Some("Anne Martin <anne@fournisseur.fr>"), Some("Montant : 1 240 €")));
     assert_eq!((mails[1]["subject"].as_str(), mails[1]["unread"].as_bool()), (Some("Réunion"), Some(false)));
 
@@ -228,16 +239,22 @@ async fn a_mailbox_connects_with_an_app_password_and_runs_its_actions_without_sh
     assert_eq!(fake.lock().unwrap().searches[1], "X-GM-RAW \"has:attachment newer_than:7d\"");
     fake.lock().unwrap().gmail = false;
 
-    let read = call("mail_read", json!({ "id": "7.42" })).await.unwrap().output.unwrap();
+    // Accents go as a literal; a refused search is an error, not "nothing found".
+    call("mail_search", json!({ "query": "subject:réunion" })).await.unwrap();
+    assert_eq!(fake.lock().unwrap().searches[2], "CHARSET UTF-8 SUBJECT {8}|réunion");
+    let refused_search = call("mail_search", json!({ "query": "REFUSE" })).await.unwrap();
+    assert!(refused_search.error.unwrap_or_default().contains("refused"));
+
+    let read = call("mail_read", json!({ "id": id })).await.unwrap().output.unwrap();
     assert_eq!((read["text"].as_str(), read["attachments"].clone()), (Some("Montant : 1 240 €"), json!(["facture.pdf"])));
-    let stale = call("mail_read", json!({ "id": "6.42" })).await.unwrap();
+    let stale = call("mail_read", json!({ "id": id.replace(".7.42", ".6.42") })).await.unwrap();
     assert!(stale.error.unwrap().contains("no longer valid"));
 
     // Writing waits for the user's approval; a draft answers the e-mail in its thread.
-    let waiting = call("mail_draft", json!({ "to": "anne@fournisseur.fr", "body": "Bien reçu.", "replyTo": "7.42" })).await.unwrap();
+    let waiting = call("mail_draft", json!({ "to": "anne@fournisseur.fr", "body": "Bien reçu.", "replyTo": id })).await.unwrap();
     assert_eq!(waiting.code.as_deref(), Some("needs_approval"));
     service.approve(&connector.id, &[], &["mail_draft".into(), "mail_send".into()]).unwrap();
-    let draft = call("mail_draft", json!({ "to": "anne@fournisseur.fr", "body": "Bien reçu.", "replyTo": "7.42" })).await.unwrap();
+    let draft = call("mail_draft", json!({ "to": "anne@fournisseur.fr", "body": "Bien reçu.", "replyTo": id })).await.unwrap();
     assert_eq!(draft.output.unwrap()["draft"], json!(true));
     {
         let fake = fake.lock().unwrap();
@@ -271,6 +288,10 @@ async fn a_mailbox_connects_with_an_app_password_and_runs_its_actions_without_sh
     let gone = call("mail_search", json!({})).await.unwrap();
     assert_eq!((gone.code.as_deref(), gone.repair_run_id), (Some("service_reconnect"), None));
     assert!(service.connector(&connector.id).unwrap().service.unwrap().needs_reconnect);
+
+    // Connecting again is for the same mailbox only.
+    let other = MailInput { address: "autre@exemple.fr".into(), ..mailbox("newpasswordabcde", imap, smtp) };
+    assert_eq!(service.mail_connect(&ws, &other, Some(connector.id.clone())).await.unwrap_err().to_string(), "mail_other_address");
 
     // Connecting again keeps the connector and its approvals.
     let again = service.mail_connect(&ws, &mailbox("newpasswordabcde", imap, smtp), Some(connector.id.clone())).await.unwrap();

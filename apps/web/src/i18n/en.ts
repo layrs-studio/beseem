@@ -473,6 +473,7 @@ export const en = {
   "rpc.mail_invalid_host": "One of the servers is not valid (the IMAP server must accept an encrypted connection, port 993).",
   "rpc.mail_refused": "The mailbox refused the address or the password. Check that it is an app password, not your usual password.",
   "rpc.mail_unreachable": "The mail server did not answer. Check the internet connection, or the servers entered.",
+  "rpc.mail_other_address": "This connection is for another address: to add a new mailbox, connect it from the Connections page.",
 
   // ---- connectors
   "connectors.title": "Website connectors",
@@ -546,6 +547,7 @@ export const en = {
   "mail.useGoogle": "Google Workspace address: use Google's servers",
   "mail.imapHost": "IMAP server (incoming)",
   "mail.smtpHost": "SMTP server (outgoing)",
+  "mail.serversHint": "The port can follow the name, for example smtp.exemple.fr:587.",
   "mail.privacy": "The address and the password stay in Beseem's vault, on this PC; the AI never sees them. Sending an e-mail or preparing a draft waits for your approval, once for each kind.",
   "mail.checking": "Checking with your mailbox\u2026",
   "service.request.mail.title": "The AI needs your mailbox",
