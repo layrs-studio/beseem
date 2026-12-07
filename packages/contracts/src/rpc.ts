@@ -80,7 +80,16 @@ export interface RpcMethods {
   "connectors.revoke": { params: { connectorId: string; actionId: string }; result: Connector };
   "connectors.pause": { params: { connectorId: string; paused: boolean }; result: Connector };
   "connectors.remove": { params: { connectorId: string }; result: { removed: boolean } };
-  "google.status": { params: Record<string, never>; result: { configured: boolean } };
+  "google.status": { params: Record<string, never>; result: { configured: boolean; products: string[] } };
+  /** Connects a mailbox (IMAP and SMTP with an app password); errors are `mail_*` codes. */
+  "mail.connect": {
+    params: {
+      workspaceId: string;
+      connectorId: string | null;
+      mailbox: { address: string; password: string; imapHost: string | null; smtpHost: string | null };
+    };
+    result: Connector;
+  };
   "google.connect": { params: { workspaceId: string; products: string[]; connectorId: string | null }; result: { url: string } };
   "connectors.repair": { params: { connectorId: string; viewId: string | null }; result: Connector };
   "connectors.journal": { params: { connectorId: string }; result: ConnectorRun[] };

@@ -20,7 +20,8 @@ pub enum SecretField {
     Password,
     Totp,
     Session,
-    /// A service's lasting token (Google's refresh token), stored under the connector's id.
+    /// A service's lasting secret, stored under the connector's id: Google's refresh token,
+    /// or a mailbox's settings with its app password.
     OAuth,
 }
 
@@ -156,7 +157,7 @@ impl Vault {
         Ok(Some(Zeroizing::new(String::from_utf8(plain.to_vec()).context("damaged secret")?)))
     }
 
-    /// The token of a built-in connector, for its API calls (never for a page or a script).
+    /// The secret of a built-in connector, for its calls (never for a page or a script).
     pub fn read_service_token(&self, connector_id: &str) -> Result<Option<Zeroizing<String>>> {
         self.read(connector_id, SecretField::OAuth)
     }

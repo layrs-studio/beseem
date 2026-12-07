@@ -96,7 +96,11 @@ impl ProviderAdapter for FakeAdapter {
                 let _ = tx.send(tool("g0", "service_request", ToolCallStatus::Running)).await;
                 input
                     .toolkit
-                    .call("service_request", json!({ "provider": "google", "products": ["gmail", "calendar"], "reason": "Lire vos e-mails de fournisseurs et caler les rendez-vous." }))
+                    .call("service_request", json!({ "provider": "mail", "reason": "Lire vos e-mails de fournisseurs." }))
+                    .await;
+                input
+                    .toolkit
+                    .call("service_request", json!({ "provider": "google", "products": ["calendar"], "reason": "Caler les rendez-vous." }))
                     .await;
                 let _ = tx.send(tool("g0", "service_request", ToolCallStatus::Completed)).await;
             }

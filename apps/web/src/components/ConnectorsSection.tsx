@@ -3,7 +3,8 @@ import { useEffect, useMemo, useState } from "react";
 import { dateTimeFormat, t } from "../i18n/index.ts";
 import { navigate } from "../router.ts";
 import { store, useStore } from "../state/store.ts";
-import { ConnectGoogleCard, ConnectGoogleDialog, actionHelp, actionLabel, isGoogle, productsLabel } from "./GoogleConnect.tsx";
+import { ConnectGoogleCard, ConnectGoogleDialog, actionHelp, actionLabel, isGoogle, isMail, productsLabel } from "./GoogleConnect.tsx";
+import { ConnectMailCard, ConnectMailDialog } from "./MailConnect.tsx";
 import { Icon } from "./icons.tsx";
 import { Button, Dialog, ErrorNote, Spinner, errorMessage } from "./ui.tsx";
 
@@ -151,8 +152,9 @@ function ConnectorCard({ connector, index }: { connector: Connector; index: numb
   const repairRun = useStore((s) => (connector.repairRunId ? s.runs[connector.repairRunId] : undefined));
   const repairing = !!repairRun && (repairRun.status === "queued" || repairRun.status === "running");
   const state = status(connector, waiting, repairing);
-  const [dialog, setDialog] = useState<"approve" | "journal" | "remove" | "google" | null>(null);
-  const google = isGoogle(connector);
+  const [dialog, setDialog] = useState<"approve" | "journal" | "remove" | "access" | null>(null);
+  // A built-in connector (Google, a mailbox): fixed actions, nothing to repair.
+  const google = !!connector.service;
   const [error, setError] = useState<string | null>(null);
   const act = (p: Promise<unknown>) => p.catch((e) => setError(errorMessage(e)));
   const repair = () =>
@@ -166,7 +168,7 @@ function ConnectorCard({ connector, index }: { connector: Connector; index: numb
   return (
     <article className="login-card connector-card" style={{ animationDelay: `${index * 50}ms` }}>
       <span className={`login-mark ${google ? "service-mark" : "connector-mark"}`}>
-        <Icon name={google ? "mail" : "bolt"} size={18} />
+        <Icon name={isMail(connector) ? "inbox" : google ? "mail" : "bolt"} size={18} />
       </span>
       <div className="stack tight grow">
         <div className="row gap wrap">
@@ -205,9 +207,9 @@ function ConnectorCard({ connector, index }: { connector: Connector; index: numb
             size="sm"
             variant={connector.service?.needsReconnect ? "primary" : "ghost"}
             icon="globe"
-            onClick={() => setDialog("google")}
+            onClick={() => setDialog("access")}
           >
-            {t(connector.service?.needsReconnect ? "google.reconnect" : "google.access")}
+            {t(connector.service?.needsReconnect ? "google.reconnect" : isMail(connector) ? "mail.password" : "google.access")}
           </Button>
         )}
         {!google && !repairing && !connector.paused && connector.lastError && (
@@ -237,7 +239,15 @@ function ConnectorCard({ connector, index }: { connector: Connector; index: numb
       </div>
       {dialog === "approve" && <ApproveDialog connector={connector} onClose={() => setDialog(null)} />}
       {dialog === "journal" && <JournalDialog connector={connector} onClose={() => setDialog(null)} />}
-      {dialog === "google" && (
+      {dialog === "access" && isMail(connector) && (
+        <ConnectMailDialog
+          workspaceId={connector.workspaceId}
+          connectorId={connector.id}
+          initialAddress={connector.service?.account ?? ""}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog === "access" && isGoogle(connector) && (
         <ConnectGoogleDialog
           workspaceId={connector.workspaceId}
           initial={connector.service?.products ?? []}
@@ -264,7 +274,7 @@ function ConnectorCard({ connector, index }: { connector: Connector; index: numb
   );
 }
 
-/** Built-in connectors (Google) of a workspace, on the Connections page. */
+/** Built-in connectors (Google, mailboxes) of a workspace, on the Connections page. */
 export function ServicesSection({ workspaceId }: { workspaceId: string }) {
   const connectors = useStore((s) => s.connectors);
   const list = useMemo(
@@ -277,6 +287,7 @@ export function ServicesSection({ workspaceId }: { workspaceId: string }) {
         <h2>{t("services.title")}</h2>
         <span className="muted small">{t("services.intro")}</span>
       </div>
+      {list.some(isMail) ? null : <ConnectMailCard workspaceId={workspaceId} />}
       {list.some(isGoogle) ? null : <ConnectGoogleCard workspaceId={workspaceId} />}
       {list.map((connector, index) => (
         <ConnectorCard key={connector.id} connector={connector} index={index} />

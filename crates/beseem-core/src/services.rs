@@ -1,7 +1,15 @@
-//! Built-in connectors to services with an API (Google first): the user signs in once
-//! with the service's own consent page, Beseem keeps the token in its vault, and every
-//! action is a fixed API call. Same rules as website connectors: reading actions run
-//! right away, writing actions once the user approved them, everything in the journal.
+//! Built-in connectors to services with an API: Google (Drive, Docs, Sheets, Calendar)
+//! through its own consent page, and any mailbox (Gmail included) through IMAP and SMTP
+//! with an app password. Beseem keeps the token or the password in its vault, and every
+//! action is a fixed call. Same rules as website connectors: reading actions run right
+//! away, writing actions once the user approved them, everything in the journal.
+//!
+//! Why Gmail goes through IMAP: reading Gmail through Google's API needs "restricted"
+//! scopes, and an OAuth client asking for them must pass Google's paid yearly security
+//! assessment (CASA). Without them, Beseem's Google client only needs Google's free
+//! verification, and its consent page shows no "unverified app" warning. A client that
+//! passed the assessment (or a user's own client) turns them back on with
+//! BESEEM_GOOGLE_RESTRICTED=1.
 
 use crate::connectors::{ConnectorAction, ConnectorActionKind, ConnectorManifest};
 use serde::{Deserialize, Serialize};
@@ -12,6 +20,8 @@ use ts_rs::TS;
 #[ts(export)]
 pub enum ServiceProvider {
     Google,
+    /// A mailbox reached with IMAP and SMTP (Gmail, iCloud, Yahoo, Fastmail, OVH…).
+    Mail,
 }
 
 /// The service account a built-in connector uses.
@@ -22,13 +32,19 @@ pub struct ConnectedService {
     pub provider: ServiceProvider,
     /// The account's e-mail address.
     pub account: String,
-    /// What the user allowed on the consent page (`gmail`, `drive`, `calendar`).
+    /// What the user allowed on the consent page (`gmail`, `drive`, `calendar`), or
+    /// `mail` for a mailbox.
     pub products: Vec<String>,
     /// The token was refused (revoked, password changed): the user must sign in again.
     pub needs_reconnect: bool,
 }
 
 pub const GOOGLE_PRODUCTS: [&str; 3] = ["gmail", "drive", "calendar"];
+
+/// The Google products a client may offer: Gmail only with restricted scopes.
+pub fn google_products_offered(restricted: bool) -> Vec<&'static str> {
+    GOOGLE_PRODUCTS.iter().copied().filter(|p| restricted || *p != "gmail").collect()
+}
 
 const SCOPE: &str = "https://www.googleapis.com/auth/";
 pub const GMAIL_READ: &str = "https://www.googleapis.com/auth/gmail.readonly";
@@ -39,12 +55,15 @@ pub const DOCS: &str = "https://www.googleapis.com/auth/documents";
 pub const SHEETS: &str = "https://www.googleapis.com/auth/spreadsheets";
 pub const CALENDAR: &str = "https://www.googleapis.com/auth/calendar.events";
 
-/// The scopes asked for a product.
-pub fn google_scopes(product: &str) -> &'static [&'static str] {
-    match product {
-        "gmail" => &[GMAIL_READ, GMAIL_COMPOSE],
-        "drive" => &[DRIVE_READ, DRIVE_FILE, DOCS, SHEETS],
-        "calendar" => &[CALENDAR],
+/// The scopes asked for a product. `restricted`: the client may ask for Google's
+/// restricted scopes (Gmail, all of Drive), which need the paid security assessment.
+/// Without them, Drive covers the files Beseem created and any Doc or Sheet by its link.
+pub fn google_scopes(product: &str, restricted: bool) -> &'static [&'static str] {
+    match (product, restricted) {
+        ("gmail", true) => &[GMAIL_READ, GMAIL_COMPOSE],
+        ("drive", true) => &[DRIVE_READ, DRIVE_FILE, DOCS, SHEETS],
+        ("drive", false) => &[DRIVE_FILE, DOCS, SHEETS],
+        ("calendar", _) => &[CALENDAR],
         _ => &[],
     }
 }
@@ -100,17 +119,25 @@ pub const GOOGLE_ACTIONS: &[BuiltinAction] = &[
         id: "drive_search",
         kind: Read,
         product: "drive",
-        scope: DRIVE_READ,
+        scope: DRIVE_FILE,
         label: "Search Drive files",
-        description: "Input {query?: words in the name or content, type?: \"document\" | \"spreadsheet\" | \"presentation\" | \"pdf\" | \"folder\", max?: up to 50, default 20}. Returns id, name, type, modified, link, owner (latest first).",
+        description: "Input {query?: words in the name or content, type?: \"document\" | \"spreadsheet\" | \"presentation\" | \"pdf\" | \"folder\", max?: up to 50, default 20}. Returns id, name, type, modified, link, owner (latest first). Unless the user gave Beseem access to all of Drive, it only finds the files Beseem created: for another Doc or Sheet, ask the user for its link and use docs_read or sheets_read.",
     },
     BuiltinAction {
         id: "drive_read",
         kind: Read,
         product: "drive",
-        scope: DRIVE_READ,
+        scope: DRIVE_FILE,
         label: "Read a file",
-        description: "Input {id}. Google Docs and Slides as text, Google Sheets as rows per tab, text files as text.",
+        description: "Input {id: the file's id or link}. Google Docs and Slides as text, Google Sheets as rows per tab, text files as text. Same reach as drive_search.",
+    },
+    BuiltinAction {
+        id: "docs_read",
+        kind: Read,
+        product: "drive",
+        scope: DOCS,
+        label: "Read a document",
+        description: "Input {id: the Google Doc's id or link}. Any Google Doc the user can open, as text.",
     },
     BuiltinAction {
         id: "docs_create",
@@ -126,15 +153,15 @@ pub const GOOGLE_ACTIONS: &[BuiltinAction] = &[
         product: "drive",
         scope: DOCS,
         label: "Add text to a document",
-        description: "Input {id, text}. Adds the text at the end of a Google Doc.",
+        description: "Input {id: id or link, text}. Adds the text at the end of a Google Doc.",
     },
     BuiltinAction {
         id: "sheets_read",
         kind: Read,
         product: "drive",
-        scope: DRIVE_READ,
+        scope: SHEETS,
         label: "Read a spreadsheet",
-        description: "Input {id, range?: A1 range such as \"Budget!A1:D50\" (default: the whole first tab)}. Returns the rows.",
+        description: "Input {id: the Google Sheet's id or link (any Sheet the user can open), range?: A1 range such as \"Budget!A1:D50\" (default: the whole first tab)}. Returns the rows.",
     },
     BuiltinAction {
         id: "sheets_append",
@@ -142,7 +169,7 @@ pub const GOOGLE_ACTIONS: &[BuiltinAction] = &[
         product: "drive",
         scope: SHEETS,
         label: "Add rows to a spreadsheet",
-        description: "Input {id, rows: [[cell, …], …], tab?: tab name (default: the first)}. Adds the rows after the last filled one.",
+        description: "Input {id: id or link, rows: [[cell, …], …], tab?: tab name (default: the first)}. Adds the rows after the last filled one.",
     },
     BuiltinAction {
         id: "sheets_update",
@@ -150,7 +177,7 @@ pub const GOOGLE_ACTIONS: &[BuiltinAction] = &[
         product: "drive",
         scope: SHEETS,
         label: "Write cells",
-        description: "Input {id, range: A1 range such as \"Budget!B2\", rows: [[cell, …], …]}. Replaces those cells.",
+        description: "Input {id: id or link, range: A1 range such as \"Budget!B2\", rows: [[cell, …], …]}. Replaces those cells.",
     },
     BuiltinAction {
         id: "sheets_create",
@@ -178,11 +205,70 @@ pub const GOOGLE_ACTIONS: &[BuiltinAction] = &[
     },
 ];
 
+pub const MAIL_PRODUCT: &str = "mail";
+
+/// The mailbox connector's actions (`scope` unused: the password allows them all).
+pub const MAIL_ACTIONS: &[BuiltinAction] = &[
+    BuiltinAction {
+        id: "mail_search",
+        kind: Read,
+        product: MAIL_PRODUCT,
+        scope: "",
+        label: "Search e-mails",
+        description: "Input {query: e.g. \"from:anne newer_than:7d\", \"is:unread\", \"subject:facture\" or words (empty: latest; Gmail mailboxes accept all of Gmail's search), max?: up to 50, default 20}. Returns id, messageId, from, to, subject, date, snippet, unread (latest first).",
+    },
+    BuiltinAction {
+        id: "mail_read",
+        kind: Read,
+        product: MAIL_PRODUCT,
+        scope: "",
+        label: "Read an e-mail",
+        description: "Input {id: from mail_search}. Returns from, to, cc, subject, date, text (plain text), attachments (file names).",
+    },
+    BuiltinAction {
+        id: "mail_draft",
+        kind: Write,
+        product: MAIL_PRODUCT,
+        scope: "",
+        label: "Prepare a draft",
+        description: "Input {to, subject, body (plain text), cc?, replyTo?: id of the e-mail answered}. Puts a draft in the mailbox's drafts; the user reviews and sends it.",
+    },
+    BuiltinAction {
+        id: "mail_send",
+        kind: Write,
+        product: MAIL_PRODUCT,
+        scope: "",
+        label: "Send an e-mail",
+        description: "Input {to, subject, body (plain text), cc?, replyTo?: id of the e-mail answered}. Sends it right away.",
+    },
+];
+
+/// The mailbox connector's declaration.
+pub fn mail_manifest() -> ConnectorManifest {
+    ConnectorManifest {
+        name: "E-mail".into(),
+        start: String::new(),
+        hosts: vec![],
+        has_login: false,
+        actions: MAIL_ACTIONS
+            .iter()
+            .map(|a| ConnectorAction {
+                id: a.id.into(),
+                kind: a.kind,
+                label: a.label.into(),
+                description: a.description.into(),
+                source_hash: builtin_hash(ServiceProvider::Mail, a.id),
+            })
+            .collect(),
+    }
+}
+
 /// Fingerprint of a built-in action: fixed code, so an approval holds until Beseem
 /// changes what the action does.
 pub fn builtin_hash(provider: ServiceProvider, action: &str) -> String {
     let provider = match provider {
         ServiceProvider::Google => "google",
+        ServiceProvider::Mail => "mail",
     };
     format!("builtin:{provider}:{action}:1")
 }
@@ -219,7 +305,7 @@ pub fn google_manifest(scopes: &[String]) -> ConnectorManifest {
 
 /// Every scope Beseem may ask Google for (a consent answer is filtered with it).
 pub fn is_google_scope(scope: &str) -> bool {
-    scope.starts_with(SCOPE) && GOOGLE_PRODUCTS.iter().any(|p| google_scopes(p).contains(&scope))
+    scope.starts_with(SCOPE) && GOOGLE_PRODUCTS.iter().any(|p| google_scopes(p, true).contains(&scope))
 }
 
 #[cfg(test)]
@@ -234,5 +320,21 @@ mod tests {
         assert_eq!(ids, ["gmail_search", "gmail_read", "calendar_events", "calendar_create"]);
         assert_eq!(google_products(&scopes), ["gmail", "calendar"]);
         assert!(manifest.actions.iter().all(|a| a.source_hash.starts_with("builtin:google:")));
+    }
+
+    #[test]
+    fn without_restricted_scopes_gmail_and_all_of_drive_are_not_asked() {
+        assert_eq!(google_products_offered(false), ["drive", "calendar"]);
+        assert!(google_scopes("gmail", false).is_empty());
+        let asked: Vec<&str> = ["drive", "calendar"].iter().flat_map(|p| google_scopes(p, false).iter().copied()).collect();
+        assert!(!asked.contains(&DRIVE_READ) && !asked.contains(&GMAIL_READ) && !asked.contains(&GMAIL_COMPOSE));
+        // What Drive still does with drive.file, Docs and Sheets.
+        let scopes: Vec<String> = asked.iter().map(|s| s.to_string()).collect();
+        let ids: Vec<String> = google_manifest(&scopes).actions.into_iter().map(|a| a.id).collect();
+        for id in ["drive_search", "drive_read", "docs_read", "docs_create", "sheets_read", "sheets_append", "calendar_events"] {
+            assert!(ids.iter().any(|i| i == id), "{id}");
+        }
+        assert_eq!(google_products(&scopes), ["drive", "calendar"]);
+        assert!(mail_manifest().actions.iter().all(|a| a.source_hash.starts_with("builtin:mail:")));
     }
 }

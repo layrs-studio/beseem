@@ -3,21 +3,25 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { isKey, t } from "../i18n/index.ts";
 import { store, useStore } from "../state/store.ts";
 import { Icon } from "./icons.tsx";
+import { ConnectMailDialog } from "./MailConnect.tsx";
 import { Button, Dialog, ErrorNote, Spinner, errorMessage } from "./ui.tsx";
 
-export const GOOGLE_PRODUCTS = ["gmail", "drive", "calendar"] as const;
+const GOOGLE_PRODUCTS = ["gmail", "drive", "calendar"] as const;
+type GoogleProduct = (typeof GOOGLE_PRODUCTS)[number];
+type GoogleStatus = { configured: boolean; products: GoogleProduct[] };
 
-/** Whether this copy of Beseem has a Google sign-in (asked once). */
-let configured: Promise<boolean> | null = null;
-export function useGoogleConfigured(): boolean | null {
-  const [value, setValue] = useState<boolean | null>(null);
+/** Whether this copy of Beseem has a Google sign-in, and what it offers (asked once). */
+let status: Promise<GoogleStatus> | null = null;
+export function useGoogleStatus(): GoogleStatus | null {
+  const [value, setValue] = useState<GoogleStatus | null>(null);
   useEffect(() => {
-    configured ??= store.rpc.call("google.status", {}).then(
-      (r) => r.configured,
-      () => false,
+    status ??= store.rpc.call("google.status", {}).then(
+      // Gmail is offered only to a client allowed Google's restricted scopes.
+      (r) => ({ configured: r.configured, products: GOOGLE_PRODUCTS.filter((p) => r.products.includes(p)) }),
+      () => ({ configured: false, products: [] }),
     );
     let live = true;
-    void configured.then((v) => live && setValue(v));
+    void status.then((v) => live && setValue(v));
     return () => {
       live = false;
     };
@@ -25,24 +29,40 @@ export function useGoogleConfigured(): boolean | null {
   return value;
 }
 
+export function useGoogleConfigured(): boolean | null {
+  const status = useGoogleStatus();
+  return status ? status.configured : null;
+}
+
 export function isGoogle(connector: Connector): boolean {
   return connector.service?.provider === "google";
 }
 
+export function isMail(connector: Connector): boolean {
+  return connector.service?.provider === "mail";
+}
+
 export function productsLabel(products: readonly string[]): string {
-  return products.map((p) => (isKey(`google.product.${p}`) ? t(`google.product.${p}` as never) : p)).join(", ");
+  const label = (p: string) => (isKey(`google.product.${p}`) ? t(`google.product.${p}` as never) : isKey(`mail.product.${p}`) ? t(`mail.product.${p}` as never) : p);
+  return products.map(label).join(", ");
+}
+
+function serviceKey(connector: Connector): string | null {
+  return connector.service ? connector.service.provider : null;
 }
 
 /** The user-facing name of a connector action (built-in ones are translated). */
 export function actionLabel(connector: Connector, action: { id: string; label: string }): string {
-  const key = `google.action.${action.id}`;
-  return isGoogle(connector) && isKey(key) ? t(key as never) : action.label;
+  const service = serviceKey(connector);
+  const key = `${service}.action.${action.id}`;
+  return service && isKey(key) ? t(key as never) : action.label;
 }
 
 /** What a built-in writing action does, for the approval dialog. */
 export function actionHelp(connector: Connector, action: { id: string; description: string }): string {
-  const key = `google.write.${action.id}`;
-  if (isGoogle(connector)) return isKey(key) ? t(key as never) : "";
+  const service = serviceKey(connector);
+  const key = `${service}.write.${action.id}`;
+  if (service) return isKey(key) ? t(key as never) : "";
   return action.description;
 }
 
@@ -58,7 +78,9 @@ export function ConnectGoogleDialog({
   connectorId: string | null;
   onClose: () => void;
 }) {
-  const [products, setProducts] = useState<string[]>(initial.length ? initial : [...GOOGLE_PRODUCTS]);
+  const offered = useGoogleStatus()?.products ?? [];
+  const [chosen, setProducts] = useState<string[] | null>(initial.length ? initial : null);
+  const products = (chosen ?? offered).filter((p) => offered.some((o) => o === p));
   const [url, setUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const opened = useRef(new Date().toISOString());
@@ -99,7 +121,7 @@ export function ConnectGoogleDialog({
           <>
             <p className="muted small">{t("google.dialogIntro")}</p>
             <div className="product-list">
-              {GOOGLE_PRODUCTS.map((p) => (
+              {offered.map((p) => (
                 <label key={p} className={`product-option ${products.includes(p) ? "on" : ""}`}>
                   <input
                     type="checkbox"
@@ -137,7 +159,8 @@ export function ConnectGoogleDialog({
 
 /** The Google block of the Connections page, when no Google account is connected yet. */
 export function ConnectGoogleCard({ workspaceId }: { workspaceId: string }) {
-  const ready = useGoogleConfigured();
+  const status = useGoogleStatus();
+  const ready = status?.configured;
   const [open, setOpen] = useState(false);
   return (
     <article className="login-card service-offer">
@@ -146,7 +169,7 @@ export function ConnectGoogleCard({ workspaceId }: { workspaceId: string }) {
       </span>
       <div className="stack tight grow">
         <strong className="login-label">{t("google.name")}</strong>
-        <span className="muted small">{ready === false ? t("google.notConfigured") : t("google.products")}</span>
+        <span className="muted small">{ready === false ? t("google.notConfigured") : status ? productsLabel(status.products) : ""}</span>
       </div>
       {ready && (
         <Button size="sm" variant="primary" icon="plus" onClick={() => setOpen(true)}>
@@ -158,8 +181,48 @@ export function ConnectGoogleCard({ workspaceId }: { workspaceId: string }) {
   );
 }
 
-/** In a conversation: the AI asks the user to connect Google. */
+/** In a conversation: the AI asks the user to connect Google or their mailbox. */
 export function ServiceRequestCard({ item }: { item: Item }) {
+  const params = item.message?.params ?? {};
+  return params.provider === "mail" ? <MailRequestCard item={item} /> : <GoogleRequestCard item={item} />;
+}
+
+function MailRequestCard({ item }: { item: Item }) {
+  const params = item.message?.params ?? {};
+  const workspaceId = useStore((s) => s.views[item.viewId]?.workspaceId ?? "");
+  const connected = useStore((s) => Object.values(s.connectors).find((c) => c.workspaceId === workspaceId && isMail(c) && !c.service?.needsReconnect));
+  const renewing = useStore((s) => (params.connectorId ? s.connectors[params.connectorId] : undefined));
+  const [open, setOpen] = useState(false);
+  return (
+    <div className={`login-request service-request ${connected ? "done" : ""}`}>
+      <div className="row gap">
+        <span className="login-mark small service-mark">
+          <Icon name={connected ? "check" : "mail"} size={15} />
+        </span>
+        <div className="stack tight grow">
+          <strong>{connected ? t("service.request.mail.done", { account: connected.service?.account ?? "" }) : t("service.request.mail.title")}</strong>
+          {!connected && <span className="muted small">{t("service.request.mail.how")}</span>}
+        </div>
+        {!connected && (
+          <Button size="sm" variant="primary" icon="key" onClick={() => setOpen(true)}>
+            {t("mail.connect")}
+          </Button>
+        )}
+      </div>
+      {!connected && params.reason && <p className="login-reason">{params.reason}</p>}
+      {open && (
+        <ConnectMailDialog
+          workspaceId={workspaceId}
+          connectorId={renewing ? renewing.id : null}
+          initialAddress={renewing?.service?.account ?? ""}
+          onClose={() => setOpen(false)}
+        />
+      )}
+    </div>
+  );
+}
+
+function GoogleRequestCard({ item }: { item: Item }) {
   const params = item.message?.params ?? {};
   const wanted = useMemo(() => (params.products ?? "").split(",").filter(Boolean), [params.products]);
   const workspaceId = useStore((s) => s.views[item.viewId]?.workspaceId ?? "");

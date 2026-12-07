@@ -545,7 +545,21 @@ async fn handle(app: &Arc<App>, conn: &Conn, method: &str, params: Value) -> Res
             app.connectors.remove(id_param(&params, "connectorId")?).await.map_err(|e| rpc_error("refused", &e.to_string()))?;
             json!({ "removed": true })
         }
-        "google.status" => json!({ "configured": app.connectors.google.configured() }),
+        "google.status" => json!({ "configured": app.connectors.google.configured(), "products": app.connectors.google.products() }),
+        "mail.connect" => {
+            let input: crate::services::mail::MailInput =
+                serde_json::from_value(params.get("mailbox").cloned().unwrap_or_default()).map_err(|_| rpc_error("invalid_params", "Invalid mailbox."))?;
+            let connector_id = params.get("connectorId").and_then(Value::as_str).map(str::to_string);
+            let connector = app.connectors.mail_connect(id_param(&params, "workspaceId")?, &input, connector_id).await.map_err(|e| {
+                let code = e.to_string();
+                if code.starts_with("mail_") {
+                    rpc_error(&code, &code)
+                } else {
+                    rpc_error("refused", &code)
+                }
+            })?;
+            serde_json::to_value(connector)?
+        }
         "google.connect" => {
             // Google sends the user back to this local server once they have answered.
             let products: Vec<String> =

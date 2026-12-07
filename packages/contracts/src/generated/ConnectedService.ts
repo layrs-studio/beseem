@@ -10,7 +10,8 @@ export type ConnectedService = { provider: ServiceProvider,
  */
 account: string, 
 /**
- * What the user allowed on the consent page (`gmail`, `drive`, `calendar`).
+ * What the user allowed on the consent page (`gmail`, `drive`, `calendar`), or
+ * `mail` for a mailbox.
  */
 products: Array<string>, 
 /**
