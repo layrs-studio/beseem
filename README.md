@@ -50,7 +50,7 @@ Security model: the server listens on localhost only, and the socket requires a 
 Beseem drives the providers' own CLIs, with the user's own login — no SDK, no API key:
 
 - **Claude Code**: `claude -p --input-format stream-json --output-format stream-json`, keeping Claude Code's system prompt and appending Beseem's (as T3 Code does), built-in tools disabled, only Beseem's MCP tools allowed.
-- **Codex**: `codex app-server` (JSON-RPC over stdio, the protocol of Codex's IDE extension), one per turn: thread start or resume, `turn/start`, `turn/steer` for messages sent meanwhile. Read-only sandbox, approvals off, Beseem's MCP tools pre-approved.
+- **Codex**: `codex app-server` (JSON-RPC over stdio, the protocol of Codex's IDE extension), one per turn: thread start or resume, `turn/start`, `turn/steer` for messages sent meanwhile. Read-only sandbox, approvals off, the account's ChatGPT apps and plugins off (they would reach Gmail, Drive… around Beseem's approvals), Beseem's MCP tools pre-approved.
 - Beseem's tools reach the agent through a local MCP endpoint (`/mcp`), with a bearer token bound to one turn and revoked when it ends.
 
 Nothing is installed globally. For each provider Beseem uses the CLI already on the PC if it is recent enough, otherwise the copy it downloaded into `runtimes/<provider>/<version>` — from the npm packages the providers publish, verified against the registry's sha512 integrity, and updated hourly (new turns pick up the new version).
