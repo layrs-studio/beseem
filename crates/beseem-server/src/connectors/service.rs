@@ -3,7 +3,9 @@
 //! repeated writes). Runs of one connector happen one at a time (they share a session).
 
 use super::engine::{read_manifest, run_action, RunReport, RunSpec};
-use crate::services::google::{GoogleClient, GoogleConfig, GoogleError};
+use crate::services::google::{GoogleClient, GoogleConfig};
+use crate::services::mail::{MailClient, MailInput, MailSettings};
+use crate::services::ServiceError;
 use crate::vault::SecretField;
 use crate::logins::LoginService;
 use crate::orchestrator::{Commit, Orchestrator};
@@ -122,6 +124,7 @@ pub struct ConnectorService {
     /// Profiles of the running browsers (see `browser::sweep_orphans`).
     profiles: std::path::PathBuf,
     pub google: GoogleClient,
+    pub mail: MailClient,
 }
 
 fn capped(value: &Value) -> Value {
@@ -138,7 +141,7 @@ fn day_start() -> String {
 
 impl ConnectorService {
     pub fn new(orch: Arc<Orchestrator>, logins: Arc<LoginService>, profiles: std::path::PathBuf, google: Option<GoogleConfig>) -> Self {
-        Self { orch, logins, locks: Mutex::new(HashMap::new()), profiles, google: GoogleClient::new(google) }
+        Self { orch, logins, locks: Mutex::new(HashMap::new()), profiles, google: GoogleClient::new(google), mail: MailClient }
     }
 
     /// The Google consent page for a workspace (or to sign in again for a connector).
@@ -199,22 +202,118 @@ impl ConnectorService {
         self.publish(connector)
     }
 
+    /// Connects a mailbox (IMAP and SMTP with an app password) to a workspace, or connects
+    /// it again. The password is checked with the server, then kept in the vault only.
+    /// Errors are codes (`mail_refused`, `mail_hosts_needed`…), translated by the app.
+    pub async fn mail_connect(&self, workspace_id: &str, input: &MailInput, connector_id: Option<String>) -> Result<Connector> {
+        let live = self.orch.read(|s| s.workspace(workspace_id)).is_some_and(|w| w.archived_at.is_none());
+        if !live {
+            bail!("invalid_workspace");
+        }
+        let is_mail = |c: &Connector| c.workspace_id == workspace_id && c.service.as_ref().is_some_and(|s| s.provider == ServiceProvider::Mail);
+        let settings = crate::services::mail::settings_for(input)?;
+        let same_account = |c: &Connector| c.service.as_ref().is_some_and(|s| s.account == settings.address);
+        // Connecting again: the same mailbox only (its approvals were given for it).
+        if let Some(id) = &connector_id {
+            let connector = self.connector(id).filter(|c| is_mail(c)).ok_or_else(|| anyhow!("not_found"))?;
+            if !same_account(&connector) {
+                bail!("mail_other_address");
+            }
+        }
+        match self.mail.check(&settings).await {
+            Ok(()) => {}
+            Err(ServiceError::Reconnect(_)) => bail!("mail_refused"),
+            Err(ServiceError::Failed(message)) => {
+                tracing::warn!(account = %settings.address, "mailbox check failed: {message}");
+                bail!("mail_unreachable");
+            }
+        }
+        let id = match &connector_id {
+            Some(id) => id.clone(),
+            None => self
+                .for_workspace(workspace_id)
+                .into_iter()
+                .find(|c| is_mail(c) && same_account(c))
+                .map(|c| c.id)
+                .unwrap_or_else(|| format!("connector_{}", uuid::Uuid::new_v4().simple())),
+        };
+        let vault = self.logins.vault()?;
+        vault.set(&id, SecretField::OAuth, &settings.to_secret())?;
+        // The connector as it is now (approvals withdrawn or a pause while signing in stay).
+        let mut published = None;
+        let committed = self.orch.commit(|store| {
+            let latest = store.connector(&id);
+            match &latest {
+                Some(c) if !is_mail(c) || !same_account(c) => bail!("not_found"),
+                None if connector_id.is_some() => bail!("not_found"),
+                _ => {}
+            }
+            let now = now_iso();
+            let connector = Connector {
+                id: id.clone(),
+                workspace_id: workspace_id.into(),
+                name: "E-mail".into(),
+                login_id: None,
+                version: 1,
+                manifest: beseem_core::services::mail_manifest(),
+                approved_hosts: vec![],
+                approved_writes: latest.as_ref().map(|c| c.approved_writes.clone()).unwrap_or_default(),
+                paused: latest.as_ref().is_some_and(|c| c.paused),
+                last_run_at: latest.as_ref().and_then(|c| c.last_run_at.clone()),
+                last_error: None,
+                origin_view_id: None,
+                repair_run_id: None,
+                auto_repair_spent: false,
+                service: Some(ConnectedService {
+                    provider: ServiceProvider::Mail,
+                    account: settings.address.clone(),
+                    products: vec![beseem_core::services::MAIL_PRODUCT.into()],
+                    needs_reconnect: false,
+                }),
+                created_at: latest.as_ref().map(|c| c.created_at.clone()).unwrap_or_else(|| now.clone()),
+                updated_at: now,
+            };
+            published = Some(connector.clone());
+            Ok(Some(Commit::events(vec![DomainEvent::ConnectorUpserted { connector }])))
+        });
+        if let Err(error) = committed {
+            // Removed meanwhile: keep no password for it.
+            if self.connector(&id).is_none() {
+                let _ = vault.remove_login(&id);
+            }
+            return Err(error);
+        }
+        published.ok_or_else(|| anyhow!("not_found"))
+    }
+
     /// Runs an action of a built-in connector.
     async fn run_service(&self, connector: &Connector, action: &str, input: &Value) -> RunReport {
+        let provider = connector.service.as_ref().map(|s| s.provider).unwrap_or(ServiceProvider::Google);
+        let missing = match provider {
+            ServiceProvider::Google => "The connection to Google is missing: sign in again.",
+            ServiceProvider::Mail => "The mailbox's connection is missing: connect it again.",
+        };
         let token = match self.logins.vault().and_then(|v| v.read_service_token(&connector.id)) {
             Ok(Some(token)) => token,
-            Ok(None) => return RunReport { error: Some("The connection to Google is missing: sign in again.".into()), login_failed: true, ..Default::default() },
+            Ok(None) => return RunReport { error: Some(missing.into()), login_failed: true, ..Default::default() },
             Err(error) => return RunReport { error: Some(format!("{error:#}")), ..Default::default() },
         };
-        match self.google.run(&connector.id, &token, action, input).await {
+        let result = match provider {
+            ServiceProvider::Google => self.google.run(&connector.id, &token, action, input).await,
+            ServiceProvider::Mail => match MailSettings::from_secret(&token) {
+                Ok(settings) => self.mail.run(&settings, action, input).await,
+                Err(error) => Err(ServiceError::Reconnect(error.to_string())),
+            },
+        };
+        match result {
             Ok(output) => {
                 if output.to_string().len() > MAX_CONNECTOR_OUTPUT_BYTES {
                     return RunReport { error: Some("The answer is too big: ask for less (a smaller max or range).".into()), ..Default::default() };
                 }
                 RunReport { output: Some(output), ..Default::default() }
             }
-            Err(GoogleError::Reconnect(message)) => RunReport { error: Some(message), login_failed: true, ..Default::default() },
-            Err(GoogleError::Failed(message)) => RunReport { error: Some(message), ..Default::default() },
+            Err(ServiceError::Reconnect(message)) => RunReport { error: Some(message), login_failed: true, ..Default::default() },
+            Err(ServiceError::Failed(message)) => RunReport { error: Some(message), ..Default::default() },
         }
     }
 
@@ -341,10 +440,12 @@ impl ConnectorService {
 
     pub async fn remove(&self, id: &str) -> Result<()> {
         let connector = self.connector(id).ok_or_else(|| anyhow!("not_found"))?;
-        if connector.service.is_some() {
+        if let Some(service) = &connector.service {
             let vault = self.logins.vault()?;
-            if let Ok(Some(token)) = vault.read_service_token(id) {
-                self.google.revoke(&token).await;
+            if service.provider == ServiceProvider::Google {
+                if let Ok(Some(token)) = vault.read_service_token(id) {
+                    self.google.revoke(&token).await;
+                }
             }
             vault.remove_login(id)?;
             self.google.forget(id);

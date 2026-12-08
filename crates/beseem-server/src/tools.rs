@@ -238,20 +238,20 @@ fn builder_definitions() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "service_request",
-            description: "Ask the user to connect a service that has a built-in connector: Google (Gmail, Drive with Docs and Sheets, Calendar). Beseem shows a card in this conversation; the user signs in on Google's own page and you never see any token. A service already connected for these products is returned without asking.",
+            description: "Ask the user to connect a service that has a built-in connector: provider \"mail\" for e-mails (any mailbox, Gmail included: the user types the address and an app password in Beseem's card), provider \"google\" for Drive (with Docs and Sheets) and Calendar (the user signs in on Google's own page). You never see any password or token. A service already connected is returned without asking.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "provider": { "type": "string", "enum": ["google"] },
-                    "products": { "type": "array", "items": { "type": "string", "enum": ["gmail", "drive", "calendar"] }, "description": "What the view needs: drive covers Docs and Sheets." },
+                    "provider": { "type": "string", "enum": ["mail", "google"] },
+                    "products": { "type": "array", "items": { "type": "string", "enum": ["drive", "calendar", "gmail"] }, "description": "Google only: what the view needs (drive covers Docs and Sheets). gmail only where Beseem says Google offers it; otherwise e-mails use provider mail." },
                     "reason": { "type": "string", "description": "What it will be used for, in one short sentence in the user's language." },
                 },
-                "required": ["provider", "products", "reason"],
+                "required": ["provider", "reason"],
             }),
         },
         ToolDef {
             name: "connector_list",
-            description: "List this workspace's connectors: website connectors and built-in ones (Google). Each action with its kind (read or write), whether the user approved it, and its input.",
+            description: "List this workspace's connectors: website connectors and built-in ones (Google, the mailbox). Each action with its kind (read or write), whether the user approved it, and its input.",
             input_schema: json!({ "type": "object", "properties": {} }),
         },
         ToolDef {
@@ -823,44 +823,58 @@ impl ViewToolkit {
         }
     }
 
-    /// Posts a card asking the user to connect Google (once per turn).
+    /// Posts a card asking the user to connect Google or a mailbox (once per turn each).
     fn service_request(&self, service: &crate::connectors::service::ConnectorService, workspace: &str, args: &Value) -> Result<String> {
-        if args.get("provider").and_then(Value::as_str) != Some("google") {
-            bail!("Only Google has a built-in connector for now.");
-        }
+        let provider = match args.get("provider").and_then(Value::as_str) {
+            Some("google") => ServiceProvider::Google,
+            Some("mail") => ServiceProvider::Mail,
+            _ => bail!("Unknown provider: google (Drive, Docs, Sheets, Calendar) or mail (e-mails, Gmail included)."),
+        };
+        let connected: Vec<Connector> = service.for_workspace(workspace).into_iter().filter(|c| c.service.as_ref().is_some_and(|s| s.provider == provider)).collect();
         let mut products: Vec<String> = Vec::new();
-        for product in args.get("products").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
-            if !beseem_core::services::GOOGLE_PRODUCTS.contains(&product) {
-                bail!("Unknown product {product}: gmail, drive or calendar.");
+        if provider == ServiceProvider::Google {
+            let offered = service.google.products();
+            // A Google connector signed in earlier with Gmail keeps it.
+            let granted = |product: &str| connected.iter().any(|c| c.service.as_ref().is_some_and(|s| !s.needs_reconnect && s.products.iter().any(|p| p == product)));
+            for product in args.get("products").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+                if product == "gmail" && !offered.contains(&"gmail") && !granted("gmail") {
+                    bail!("E-mails, Gmail included, go through the mailbox connector: call service_request with provider \"mail\" for them, and with provider \"google\" only for drive or calendar.");
+                }
+                if !beseem_core::services::GOOGLE_PRODUCTS.contains(&product) {
+                    bail!("Unknown product {product}: drive or calendar.");
+                }
+                if !products.iter().any(|p| p == product) {
+                    products.push(product.to_string());
+                }
             }
-            if !products.iter().any(|p| p == product) {
-                products.push(product.to_string());
+            if products.is_empty() {
+                bail!("Say which products the view needs: drive, calendar.");
             }
-        }
-        if products.is_empty() {
-            bail!("Say which products the view needs: gmail, drive, calendar.");
+        } else {
+            products.push(beseem_core::services::MAIL_PRODUCT.into());
         }
         let reason: String = args.get("reason").and_then(Value::as_str).unwrap_or_default().trim().chars().take(300).collect();
-        let google: Vec<Connector> = service.for_workspace(workspace).into_iter().filter(|c| c.service.as_ref().is_some_and(|s| s.provider == ServiceProvider::Google)).collect();
-        let covering = google.iter().find(|c| c.service.as_ref().is_some_and(|s| !s.needs_reconnect && products.iter().all(|p| s.products.contains(p))));
+        let covering = connected.iter().find(|c| c.service.as_ref().is_some_and(|s| !s.needs_reconnect && products.iter().all(|p| s.products.contains(p))));
+        let name = if provider == ServiceProvider::Google { "Google" } else { "A mailbox" };
         if let Some(c) = covering {
             let account = c.service.as_ref().map(|s| s.account.as_str()).unwrap_or_default();
-            return Ok(format!("Google is already connected ({account}): connector {}. connector_list shows its actions.", c.id));
+            return Ok(format!("{name} is already connected ({account}): connector {}. connector_list shows its actions.", c.id));
         }
-        if !service.google.configured() {
+        if provider == ServiceProvider::Google && !service.google.configured() {
             return Ok("This copy of Beseem cannot connect to Google (no Google sign-in configured). Tell the user in one sentence and build what you can without it.".into());
         }
-        // Signing in again for a connector that lost its access, or adding products to it.
-        let renew = google.iter().find(|c| c.service.as_ref().is_some_and(|s| s.needs_reconnect)).or(google.first()).map(|c| c.id.clone());
+        // Connecting again a connector that lost its access, or adding products to it.
+        let renew = connected.iter().find(|c| c.service.as_ref().is_some_and(|s| s.needs_reconnect)).or(connected.first()).map(|c| c.id.clone());
+        let key = if provider == ServiceProvider::Google { "google" } else { "mail" };
         let mut posted = false;
         self.orch.commit(|store| {
             let (run, view) = self.context(store)?;
-            let id = format!("{}:service:google", run.id);
+            let id = format!("{}:service:{key}", run.id);
             if store.items(&view.id, 500).iter().any(|i| i.id == id) {
                 return Ok(None);
             }
             let now = now_iso();
-            let mut message = Message::new("service.request").with("provider", "google").with("products", products.join(",")).with("reason", &reason);
+            let mut message = Message::new("service.request").with("provider", key).with("products", products.join(",")).with("reason", &reason);
             if let Some(connector) = &renew {
                 message = message.with("connectorId", connector);
             }
@@ -881,10 +895,11 @@ impl ViewToolkit {
             posted = true;
             Ok(Some(Commit::events(vec![DomainEvent::ItemUpserted { item }])))
         })?;
+        let what = if provider == ServiceProvider::Google { "Google" } else { "their mailbox (address and app password, typed in Beseem's card, never in the chat)" };
         Ok(if posted {
-            "A card now asks the user to connect Google. Continue with what you can meanwhile; once they are connected, connector_list shows the Google connector and its actions.".into()
+            format!("A card now asks the user to connect {what}. Continue with what you can meanwhile; once it is connected, connector_list shows the connector and its actions.")
         } else {
-            "A card already asks the user to connect Google: wait for them, do not ask again.".into()
+            format!("A card already asks the user to connect {what}: wait for them, do not ask again.")
         })
     }
 

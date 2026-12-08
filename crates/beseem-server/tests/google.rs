@@ -160,7 +160,8 @@ fn query(url: &str) -> HashMap<String, String> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn google_signs_in_once_and_runs_its_actions_without_showing_tokens() {
     let (base, fake) = start_fake().await;
-    let h = harness_config(|c| c.google = Some(GoogleConfig { client_id: "cid".into(), client_secret: "cs".into(), endpoints: Endpoints::under(&base) })).await;
+    // A client allowed Google's restricted scopes (assessed by Google, or the user's own).
+    let h = harness_config(|c| c.google = Some(GoogleConfig { client_id: "cid".into(), client_secret: "cs".into(), endpoints: Endpoints::under(&base), restricted: true })).await;
     let (ws, _) = h.setup_workspace("Compta").await;
     let service = h.app.connectors.clone();
 
@@ -174,7 +175,7 @@ async fn google_signs_in_once_and_runs_its_actions_without_showing_tokens() {
     assert!(service.google_callback(&q["state"], "code-1").await.is_err(), "a sign-in answer is used once");
     let account = google.service.clone().unwrap();
     assert_eq!((account.account.as_str(), account.products.len()), ("compta@exemple.fr", 3));
-    assert_eq!(google.manifest.actions.len(), 14);
+    assert_eq!(google.manifest.actions.len(), 15);
 
     let call = |action: &str, input: Value| {
         service.call(CallRequest {
@@ -254,21 +255,40 @@ async fn google_signs_in_once_and_runs_its_actions_without_showing_tokens() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn without_restricted_scopes_gmail_and_all_of_drive_are_never_asked() {
+    let (base, _fake) = start_fake().await;
+    let h = harness_config(|c| c.google = Some(GoogleConfig { client_id: "cid".into(), client_secret: "cs".into(), endpoints: Endpoints::under(&base), restricted: false })).await;
+    let (ws, _) = h.setup_workspace("Compta").await;
+    let service = h.app.connectors.clone();
+    assert_eq!(service.google.products(), ["drive", "calendar"]);
+    let gmail: Vec<String> = vec!["gmail".into()];
+    assert_eq!(service.google_authorize(&ws, &gmail, None, "http://127.0.0.1:9/oauth/google").unwrap_err().to_string(), "unknown_product");
+    let products: Vec<String> = ["drive", "calendar"].map(String::from).to_vec();
+    let scope = query(&service.google_authorize(&ws, &products, None, "http://127.0.0.1:9/oauth/google").unwrap())["scope"].clone();
+    assert!(scope.contains("drive.file") && scope.contains("documents") && scope.contains("spreadsheets") && scope.contains("calendar.events"), "{scope}");
+    assert!(!scope.contains("gmail") && !scope.contains("drive.readonly"), "{scope}");
+    h.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_ai_asks_for_google_with_a_card_once_and_not_when_connected() {
     let (base, _fake) = start_fake().await;
-    let h = harness_config(|c| c.google = Some(GoogleConfig { client_id: "cid".into(), client_secret: "cs".into(), endpoints: Endpoints::under(&base) })).await;
+    let h = harness_config(|c| c.google = Some(GoogleConfig { client_id: "cid".into(), client_secret: "cs".into(), endpoints: Endpoints::under(&base), restricted: false })).await;
     let (ws, _) = h.setup_workspace("Compta").await;
     assert!(h.create_view(&ws, "v1", "r1", "Mes mails de fournisseurs [google]").ok);
     h.wait_run("r1", RunStatus::Completed).await;
-    let card = h.items("v1").into_iter().find(|i| i.kind == ItemKind::ServiceRequest).expect("a card");
-    let message = card.message.unwrap();
-    assert_eq!((message.key.as_str(), message.params["products"].as_str()), ("service.request", "gmail,calendar"));
+    // One card for the mailbox, one for Google's calendar.
+    let cards: Vec<Message> = h.items("v1").into_iter().filter(|i| i.kind == ItemKind::ServiceRequest).filter_map(|i| i.message).collect();
+    let card = |provider: &str| cards.iter().find(|m| m.params["provider"] == provider).expect("a card").clone();
+    assert_eq!((card("google").key.as_str(), card("google").params["products"].as_str()), ("service.request", "calendar"));
+    assert_eq!(card("mail").params["products"].as_str(), "mail");
 
-    let products: Vec<String> = ["gmail", "calendar"].map(String::from).to_vec();
+    let products: Vec<String> = ["calendar"].map(String::from).to_vec();
     let q = query(&h.app.connectors.google_authorize(&ws, &products, None, "http://127.0.0.1:9/oauth/google").unwrap());
     h.app.connectors.google_callback(&q["state"], "code-1").await.unwrap();
     assert!(h.create_view(&ws, "v2", "r2", "Encore Google [google]").ok);
     h.wait_run("r2", RunStatus::Completed).await;
-    assert!(h.items("v2").iter().all(|i| i.kind != ItemKind::ServiceRequest), "already connected: no card");
+    let google_card = |i: &Item| i.kind == ItemKind::ServiceRequest && i.message.as_ref().is_some_and(|m| m.params["provider"] == "google");
+    assert!(!h.items("v2").iter().any(google_card), "already connected: no card");
     h.close().await;
 }

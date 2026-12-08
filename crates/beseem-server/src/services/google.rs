@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
+pub(crate) use super::{addresses, cut, encode_header, html_entities, html_to_text, is_address, max_input, required, str_input};
 
 /// Where Google's endpoints are (tests point them all to a local fake).
 #[derive(Debug, Clone)]
@@ -67,6 +68,9 @@ pub struct GoogleConfig {
     pub client_id: String,
     pub client_secret: String,
     pub endpoints: Endpoints,
+    /// The client may ask for Google's restricted scopes (Gmail, all of Drive): only once
+    /// it passed Google's paid security assessment, or for the user's own client.
+    pub restricted: bool,
 }
 
 impl GoogleConfig {
@@ -77,33 +81,12 @@ impl GoogleConfig {
         let client_id = read("BESEEM_GOOGLE_CLIENT_ID", option_env!("BESEEM_GOOGLE_CLIENT_ID"))?;
         let client_secret = read("BESEEM_GOOGLE_CLIENT_SECRET", option_env!("BESEEM_GOOGLE_CLIENT_SECRET")).unwrap_or_default();
         let endpoints = std::env::var("BESEEM_GOOGLE_API").ok().map(|b| Endpoints::under(&b)).unwrap_or_else(Endpoints::google);
-        Some(Self { client_id, client_secret, endpoints })
+        let restricted = read("BESEEM_GOOGLE_RESTRICTED", option_env!("BESEEM_GOOGLE_RESTRICTED")).is_some_and(|v| v == "1" || v == "true");
+        Some(Self { client_id, client_secret, endpoints, restricted })
     }
 }
 
-/// Why a call failed.
-#[derive(Debug)]
-pub enum GoogleError {
-    /// The token is refused for good: the user must sign in again.
-    Reconnect(String),
-    Failed(String),
-}
-
-impl std::fmt::Display for GoogleError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            GoogleError::Reconnect(m) | GoogleError::Failed(m) => f.write_str(m),
-        }
-    }
-}
-
-impl From<anyhow::Error> for GoogleError {
-    fn from(error: anyhow::Error) -> Self {
-        GoogleError::Failed(format!("{error:#}"))
-    }
-}
-
-type GResult<T> = std::result::Result<T, GoogleError>;
+pub use super::{GResult, ServiceError as GoogleError};
 
 /// A sign-in in progress (between the consent page and its answer).
 #[derive(Debug, Clone)]
@@ -150,24 +133,9 @@ fn b64url_decode(text: &str) -> Option<Vec<u8>> {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(text.trim_end_matches('=')).ok()
 }
 
-fn str_input<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
-    input.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
-}
 
-fn required<'a>(input: &'a Value, key: &str) -> GResult<&'a str> {
-    str_input(input, key).ok_or_else(|| GoogleError::Failed(format!("missing `{key}` in the input")))
-}
 
-fn max_input(input: &Value, default: u64, max: u64) -> u64 {
-    input.get("max").and_then(Value::as_u64).unwrap_or(default).clamp(1, max)
-}
 
-fn cut(mut text: String, max: usize) -> String {
-    if text.chars().count() > max {
-        text = text.chars().take(max).collect::<String>() + "\n… (cut)";
-    }
-    text
-}
 
 impl GoogleClient {
     pub fn new(config: Option<GoogleConfig>) -> Self {
@@ -177,6 +145,11 @@ impl GoogleClient {
 
     pub fn configured(&self) -> bool {
         self.config.is_some()
+    }
+
+    /// The products this copy of Beseem offers (none without a client).
+    pub fn products(&self) -> Vec<&'static str> {
+        self.config.as_ref().map(|c| google_products_offered(c.restricted)).unwrap_or_default()
     }
 
     fn config(&self) -> Result<&GoogleConfig> {
@@ -192,7 +165,7 @@ impl GoogleClient {
         let config = self.config()?;
         let mut scopes = vec!["openid", "email"];
         for product in products {
-            let wanted = google_scopes(product);
+            let wanted = google_scopes(product, config.restricted);
             if wanted.is_empty() {
                 bail!("unknown_product");
             }
@@ -330,6 +303,7 @@ impl GoogleClient {
             "gmail_send" => api.gmail_compose(input, true).await,
             "drive_search" => api.drive_search(input).await,
             "drive_read" => api.drive_read(input).await,
+            "docs_read" => api.docs_read(input).await,
             "docs_create" => api.docs_create(input).await,
             "docs_append" => api.docs_append(input).await,
             "sheets_read" => api.sheets_read(input).await,
@@ -542,7 +516,7 @@ impl Api<'_> {
     }
 
     async fn drive_read(&self, input: &Value) -> GResult<Value> {
-        let id = required(input, "id")?;
+        let id = &file_id(required(input, "id")?);
         let drive = self.endpoints()?.drive.clone();
         let mut url = self.url(&drive, &["files", id])?;
         url.query_pairs_mut().append_pair("fields", "id,name,mimeType,webViewLink").append_pair("supportsAllDrives", "true");
@@ -580,9 +554,20 @@ impl Api<'_> {
         Ok(json!({ "id": id, "link": format!("https://docs.google.com/document/d/{id}/edit") }))
     }
 
+    async fn docs_read(&self, input: &Value) -> GResult<Value> {
+        let id = file_id(required(input, "id")?);
+        let doc = self.json(Method::GET, self.url(&self.endpoints()?.docs, &["documents", &id])?, Body::None).await?;
+        let mut text = String::new();
+        doc_text(&doc["body"]["content"], &mut text);
+        Ok(json!({
+            "id": id, "name": doc["title"], "type": "document",
+            "link": format!("https://docs.google.com/document/d/{id}/edit"), "text": cut(text.trim().to_string(), MAX_TEXT_CHARS),
+        }))
+    }
+
     async fn docs_append(&self, input: &Value) -> GResult<Value> {
         let docs = self.endpoints()?.docs.clone();
-        let id = required(input, "id")?;
+        let id = &file_id(required(input, "id")?);
         let text = input.get("text").and_then(Value::as_str).filter(|t| !t.is_empty()).ok_or_else(|| GoogleError::Failed("missing `text`".into()))?;
         self.insert_text(&docs, id, &format!("\n{text}")).await?;
         Ok(json!({ "id": id, "added": true }))
@@ -621,7 +606,7 @@ impl Api<'_> {
     }
 
     async fn sheets_read(&self, input: &Value) -> GResult<Value> {
-        let id = required(input, "id")?;
+        let id = &file_id(required(input, "id")?);
         let range = match str_input(input, "range") {
             Some(range) => range.to_string(),
             None => quote_tab(self.tab_titles(id).await?.first().ok_or_else(|| GoogleError::Failed("the spreadsheet has no tab".into()))?),
@@ -630,7 +615,7 @@ impl Api<'_> {
     }
 
     async fn sheets_append(&self, input: &Value) -> GResult<Value> {
-        let id = required(input, "id")?;
+        let id = &file_id(required(input, "id")?);
         let rows = rows(input)?;
         let tab = match str_input(input, "tab") {
             Some(tab) => tab.to_string(),
@@ -643,7 +628,7 @@ impl Api<'_> {
     }
 
     async fn sheets_update(&self, input: &Value) -> GResult<Value> {
-        let id = required(input, "id")?;
+        let id = &file_id(required(input, "id")?);
         let range = required(input, "range")?;
         let mut url = self.url(&self.endpoints()?.sheets, &["spreadsheets", id, "values", range])?;
         url.query_pairs_mut().append_pair("valueInputOption", "USER_ENTERED");
@@ -754,51 +739,40 @@ fn walk_parts(part: &Value, plain: &mut String, html: &mut String, attachments: 
     }
 }
 
-fn html_entities(text: &str) -> String {
-    text.replace("&nbsp;", " ").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&")
+
+
+
+
+
+/// A file's id, from the id itself or a Docs, Sheets, Slides or Drive link.
+fn file_id(text: &str) -> String {
+    static LINK: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let link = LINK.get_or_init(|| regex::Regex::new(r"(?:/d/|[?&]id=)([A-Za-z0-9_-]{10,})").unwrap());
+    link.captures(text).map(|c| c[1].to_string()).unwrap_or_else(|| text.trim().to_string())
 }
 
-fn html_to_text(html: &str) -> String {
-    static BLOCKS: std::sync::OnceLock<(regex::Regex, regex::Regex, regex::Regex, regex::Regex)> = std::sync::OnceLock::new();
-    let (hidden, breaks, tags, blank) = BLOCKS.get_or_init(|| {
-        (
-            regex::Regex::new(r"(?is)<(script|style|head)\b.*?</(script|style|head)>").unwrap(),
-            regex::Regex::new(r"(?i)<br\s*/?>|</(p|div|tr|li|h[1-6]|table)>").unwrap(),
-            regex::Regex::new(r"(?s)<[^>]*>").unwrap(),
-            regex::Regex::new(r"\n[ \t]*(\n[ \t]*)+").unwrap(),
-        )
-    });
-    let text = hidden.replace_all(html, "");
-    let text = breaks.replace_all(&text, "\n");
-    let text = tags.replace_all(&text, "");
-    blank.replace_all(&html_entities(&text), "\n\n").trim().to_string()
-}
-
-fn encode_header(text: &str) -> String {
-    if text.is_ascii() {
-        text.to_string()
-    } else {
-        format!("=?UTF-8?B?{}?=", base64::engine::general_purpose::STANDARD.encode(text))
+/// The text of a Google Doc's structure (paragraphs, tables, tables of contents).
+fn doc_text(content: &Value, out: &mut String) {
+    for element in content.as_array().into_iter().flatten() {
+        for run in element["paragraph"]["elements"].as_array().into_iter().flatten() {
+            out.push_str(run["textRun"]["content"].as_str().unwrap_or_default());
+        }
+        for row in element["table"]["tableRows"].as_array().into_iter().flatten() {
+            let cells: Vec<String> = row["tableCells"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|cell| {
+                    let mut text = String::new();
+                    doc_text(&cell["content"], &mut text);
+                    text.trim().replace('\n', " ")
+                })
+                .collect();
+            out.push_str(&cells.join(" | "));
+            out.push('\n');
+        }
+        doc_text(&element["tableOfContents"]["content"], out);
     }
-}
-
-fn is_address(text: &str) -> bool {
-    let text = text.trim();
-    !text.contains(['\r', '\n', ',', ';', '<', '>', ' ', '"']) && text.split('@').count() == 2 && text.split('@').all(|p| !p.is_empty())
-}
-
-/// Recipients, as a string ("a@x.fr, b@y.fr") or a list; nothing else can go in the header.
-fn addresses(input: &Value, key: &str) -> GResult<Option<String>> {
-    let list: Vec<String> = match input.get(key) {
-        None | Some(Value::Null) => return Ok(None),
-        Some(Value::String(text)) => text.split([',', ';']).map(|a| a.trim().to_string()).filter(|a| !a.is_empty()).collect(),
-        Some(Value::Array(items)) => items.iter().filter_map(Value::as_str).map(|a| a.trim().to_string()).collect(),
-        Some(_) => return Err(GoogleError::Failed(format!("`{key}` must be e-mail addresses"))),
-    };
-    if let Some(bad) = list.iter().find(|a| !is_address(a)) {
-        return Err(GoogleError::Failed(format!("not an e-mail address: {}", bad.replace(['\r', '\n'], " "))));
-    }
-    Ok((!list.is_empty()).then(|| list.join(", ")))
 }
 
 fn rows(input: &Value) -> GResult<Value> {
@@ -873,12 +847,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mail_text_and_recipients() {
-        assert_eq!(html_to_text("<style>p{}</style><p>Bonjour&nbsp;Anne</p><p>À <b>demain</b></p>"), "Bonjour Anne\nÀ demain");
-        assert_eq!(addresses(&json!({ "to": "a@x.fr; b@y.fr" }), "to").unwrap().as_deref(), Some("a@x.fr, b@y.fr"));
-        assert!(addresses(&json!({ "to": "a@x.fr\r\nBcc: evil@x.fr" }), "to").is_err());
-        assert_eq!(encode_header("Facture réglée"), "=?UTF-8?B?RmFjdHVyZSByw6lnbMOpZQ==?=");
+    fn tabs_and_file_links() {
         assert_eq!(quote_tab("L'équipe"), "'L''équipe'");
+        assert_eq!(file_id("https://docs.google.com/document/d/1AbC_def-GHIjkl/edit?tab=t.0"), "1AbC_def-GHIjkl");
+        assert_eq!(file_id("https://drive.google.com/open?id=1AbC_def-GHIjkl"), "1AbC_def-GHIjkl");
+        assert_eq!(file_id(" 1AbC_def-GHIjkl "), "1AbC_def-GHIjkl");
+        let doc = json!([
+            { "paragraph": { "elements": [{ "textRun": { "content": "Budget\n" } }] } },
+            { "table": { "tableRows": [{ "tableCells": [
+                { "content": [{ "paragraph": { "elements": [{ "textRun": { "content": "Loyer\n" } }] } }] },
+                { "content": [{ "paragraph": { "elements": [{ "textRun": { "content": "1200\n" } }] } }] },
+            ] }] } },
+        ]);
+        let mut text = String::new();
+        doc_text(&doc, &mut text);
+        assert_eq!(text, "Budget\nLoyer | 1200\n");
     }
 
     #[test]

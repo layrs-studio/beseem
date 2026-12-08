@@ -1,0 +1,326 @@
+//! The mailbox connector against a local fake of an IMAP and an SMTP server.
+
+mod common;
+
+use base64::Engine;
+use beseem_core::*;
+use beseem_server::connectors::service::CallRequest;
+use beseem_server::services::mail::MailInput;
+use common::*;
+use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpListener;
+
+const ADDRESS: &str = "compta@exemple.fr";
+const PASSWORD: &str = "abcdefghijklmnop";
+
+#[derive(Default)]
+struct Fake {
+    password: String,
+    gmail: bool,
+    searches: Vec<String>,
+    appended: Vec<(String, String)>,
+    smtp_auth: Vec<String>,
+    recipients: Vec<String>,
+    sent: Vec<String>,
+}
+type Shared = Arc<Mutex<Fake>>;
+
+const INVOICE: &str = "From: Anne Martin <anne@fournisseur.fr>\r\nTo: compta@exemple.fr\r\nSubject: Facture F-118\r\nDate: Tue, 24 Nov 2026 09:12:00 +0100\r\nMessage-ID: <f118@fournisseur.fr>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b1\"\r\n\r\n--b1\r\nContent-Type: text/html; charset=UTF-8\r\n\r\n<p>Montant&nbsp;: 1 240 €</p><script>steal()</script>\r\n--b1\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"facture.pdf\"\r\nContent-Transfer-Encoding: base64\r\n\r\nJVBERi0=\r\n--b1--\r\n";
+const MEETING: &str = "From: paul@exemple.fr\r\nTo: compta@exemple.fr\r\nSubject: =?UTF-8?B?UsOpdW5pb24=?=\r\nDate: Mon, 23 Nov 2026 08:00:00 +0100\r\nMessage-ID: <r1@exemple.fr>\r\n\r\nDemain 10h.\r\n";
+
+fn message(uid: u32) -> &'static str {
+    if uid == 42 {
+        INVOICE
+    } else {
+        MEETING
+    }
+}
+
+fn header_of(raw: &str) -> &str {
+    &raw[..raw.find("\r\n\r\n").map(|i| i + 4).unwrap_or(raw.len())]
+}
+
+/// An IMAP server that knows two e-mails (UID 41 and 42) in an inbox of UIDVALIDITY 7.
+async fn imap_server(fake: Shared) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        loop {
+            let (socket, _) = listener.accept().await.unwrap();
+            let fake = fake.clone();
+            tokio::spawn(async move {
+                let (read, mut write) = socket.into_split();
+                let mut read = BufReader::new(read);
+                write.write_all(b"* OK fake IMAP ready\r\n").await.unwrap();
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    if read.read_line(&mut line).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let text = line.trim_end().to_string();
+                    let (tag, command) = text.split_once(' ').unwrap_or((&text, ""));
+                    let upper = command.to_uppercase();
+                    let mut out = String::new();
+                    if upper.starts_with("CAPABILITY") {
+                        let gmail = if fake.lock().unwrap().gmail { " X-GM-EXT-1" } else { "" };
+                        out.push_str(&format!("* CAPABILITY IMAP4rev1{gmail}\r\n{tag} OK done\r\n"));
+                    } else if upper.starts_with("LOGIN") {
+                        let expected = format!("LOGIN \"{ADDRESS}\" \"{}\"", fake.lock().unwrap().password);
+                        out.push_str(&if command == expected { format!("{tag} OK logged in\r\n") } else { format!("{tag} NO [AUTHENTICATIONFAILED] Invalid credentials\r\n") });
+                    } else if upper.starts_with("LIST") {
+                        out.push_str("* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n* LIST (\\HasNoChildren \\Drafts) \"/\" \"Brouillons\"\r\n* LIST (\\HasNoChildren \\Sent) \"/\" \"Envoyes\"\r\n");
+                        out.push_str(&format!("{tag} OK done\r\n"));
+                    } else if upper.starts_with("EXAMINE") {
+                        out.push_str(&format!("* 2 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\n{tag} OK [READ-ONLY] done\r\n"));
+                    } else if upper.starts_with("UID SEARCH") {
+                        let mut search = command["UID SEARCH ".len()..].to_string();
+                        // A literal: "go on", then its bytes and the rest of the command.
+                        while search.ends_with('}') {
+                            write.write_all(b"+ go on\r\n").await.unwrap();
+                            let mut rest = String::new();
+                            read.read_line(&mut rest).await.unwrap();
+                            search = format!("{search}|{}", rest.trim_end());
+                        }
+                        let refuse = search.contains("REFUSE");
+                        fake.lock().unwrap().searches.push(search);
+                        out.push_str(&if refuse { format!("{tag} NO [CANNOT] search refused\r\n") } else { format!("* SEARCH 41 42\r\n{tag} OK done\r\n") });
+                    } else if upper.starts_with("UID FETCH") {
+                        let rest = &command["UID FETCH ".len()..];
+                        let (set, query) = rest.split_once(' ').unwrap();
+                        for (n, uid) in set.split(',').filter_map(|u| u.parse::<u32>().ok()).enumerate() {
+                            let raw = message(uid);
+                            let (section, data) = if query.contains("HEADER") { ("BODY[HEADER]", header_of(raw)) } else { ("BODY[]<0>", raw) };
+                            let flags = if uid == 42 { "" } else { "\\Seen" };
+                            out.push_str(&format!("* {} FETCH (UID {uid} FLAGS ({flags}) {section} {{{}}}\r\n{data})\r\n", n + 1, data.len()));
+                        }
+                        out.push_str(&format!("{tag} OK done\r\n"));
+                    } else if upper.starts_with("APPEND") {
+                        let folder = command.split('"').nth(1).unwrap_or_default().to_string();
+                        let size: usize = command.rsplit('{').next().unwrap().trim_end_matches('}').parse().unwrap();
+                        write.write_all(b"+ go ahead\r\n").await.unwrap();
+                        let mut data = vec![0u8; size + 2];
+                        read.read_exact(&mut data).await.unwrap();
+                        data.truncate(size);
+                        fake.lock().unwrap().appended.push((folder, String::from_utf8(data).unwrap()));
+                        out.push_str(&format!("{tag} OK appended\r\n"));
+                    } else if upper.starts_with("LOGOUT") {
+                        out.push_str(&format!("* BYE\r\n{tag} OK bye\r\n"));
+                        write.write_all(out.as_bytes()).await.unwrap();
+                        return;
+                    } else {
+                        out.push_str(&format!("{tag} BAD unknown\r\n"));
+                    }
+                    write.write_all(out.as_bytes()).await.unwrap();
+                }
+            });
+        }
+    });
+    port
+}
+
+/// An SMTP server that checks AUTH PLAIN and keeps what it was asked to send.
+async fn smtp_server(fake: Shared) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        loop {
+            let (socket, _) = listener.accept().await.unwrap();
+            let fake = fake.clone();
+            tokio::spawn(async move {
+                let (read, mut write) = socket.into_split();
+                let mut read = BufReader::new(read);
+                write.write_all(b"220 fake SMTP\r\n").await.unwrap();
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    if read.read_line(&mut line).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let upper = line.to_uppercase();
+                    let answer = if upper.starts_with("EHLO") {
+                        "250-fake\r\n250 AUTH PLAIN\r\n".to_string()
+                    } else if upper.starts_with("AUTH PLAIN") {
+                        let given = base64::engine::general_purpose::STANDARD.decode(line.trim_end()["AUTH PLAIN ".len()..].trim()).unwrap();
+                        let given = String::from_utf8_lossy(&given).to_string();
+                        let mut fake = fake.lock().unwrap();
+                        fake.smtp_auth.push(given.clone());
+                        if given == format!("\0{ADDRESS}\0{}", fake.password) { "235 ok\r\n".into() } else { "535 5.7.8 Bad credentials\r\n".into() }
+                    } else if upper.starts_with("MAIL FROM") {
+                        "250 ok\r\n".into()
+                    } else if upper.starts_with("RCPT TO") {
+                        fake.lock().unwrap().recipients.push(line.trim_end()["RCPT TO:".len()..].to_string());
+                        "250 ok\r\n".into()
+                    } else if upper.starts_with("DATA") {
+                        write.write_all(b"354 go\r\n").await.unwrap();
+                        let mut data = String::new();
+                        loop {
+                            let mut part = String::new();
+                            read.read_line(&mut part).await.unwrap();
+                            if part == ".\r\n" {
+                                break;
+                            }
+                            data.push_str(&part);
+                        }
+                        fake.lock().unwrap().sent.push(data);
+                        "250 queued\r\n".into()
+                    } else if upper.starts_with("QUIT") {
+                        write.write_all(b"221 bye\r\n").await.unwrap();
+                        return;
+                    } else {
+                        "250 ok\r\n".into()
+                    };
+                    write.write_all(answer.as_bytes()).await.unwrap();
+                }
+            });
+        }
+    });
+    port
+}
+
+fn mailbox(password: &str, imap: u16, smtp: u16) -> MailInput {
+    MailInput {
+        address: ADDRESS.into(),
+        password: password.into(),
+        imap_host: Some("127.0.0.1".into()),
+        imap_port: Some(imap),
+        smtp_host: Some("127.0.0.1".into()),
+        smtp_port: Some(smtp),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_mailbox_connects_with_an_app_password_and_runs_its_actions_without_showing_it() {
+    let fake: Shared = Arc::new(Mutex::new(Fake { password: PASSWORD.into(), ..Default::default() }));
+    let (imap, smtp) = (imap_server(fake.clone()).await, smtp_server(fake.clone()).await);
+    let h = harness().await;
+    let (ws, _) = h.setup_workspace("Compta").await;
+    let service = h.app.connectors.clone();
+
+    // A wrong password is refused before anything is kept.
+    let refused = service.mail_connect(&ws, &mailbox("wrong", imap, smtp), None).await.unwrap_err();
+    assert_eq!(refused.to_string(), "mail_refused");
+    assert!(service.for_workspace(&ws).is_empty());
+
+    // Google shows app passwords in groups of four: the spaces do not count.
+    let connector = service.mail_connect(&ws, &mailbox("abcd efgh ijkl mnop", imap, smtp), None).await.unwrap();
+    let account = connector.service.clone().unwrap();
+    assert_eq!((account.provider, account.account.as_str(), account.products.clone()), (ServiceProvider::Mail, ADDRESS, vec!["mail".to_string()]));
+    let ids: Vec<&str> = connector.manifest.actions.iter().map(|a| a.id.as_str()).collect();
+    assert_eq!(ids, ["mail_search", "mail_read", "mail_draft", "mail_send"]);
+
+    let call = |action: &str, input: Value| {
+        service.call(CallRequest {
+            connector_id: connector.id.clone(),
+            workspace_id: ws.clone(),
+            action_id: action.into(),
+            input,
+            caller: "view:v".into(),
+            idempotency_key: None,
+            repair_in: Some("v".into()),
+        })
+    };
+
+    // Searching: Gmail-style words become IMAP criteria; latest first.
+    let found = call("mail_search", json!({ "query": "from:anne is:unread" })).await.unwrap();
+    let mails = found.output.expect("found");
+    assert_eq!(fake.lock().unwrap().searches, vec!["FROM \"anne\" UNSEEN".to_string()]);
+    let id = mails[0]["id"].as_str().unwrap().to_string();
+    assert!(id.ends_with(".7.42"), "{id}");
+    assert_eq!((mails[0]["subject"].as_str(), mails[0]["unread"].as_bool()), (Some("Facture F-118"), Some(true)));
+    assert_eq!((mails[0]["from"].as_str(), mails[0]["snippet"].as_str()), (Some("Anne Martin <anne@fournisseur.fr>"), Some("Montant : 1 240 €")));
+    assert_eq!((mails[1]["subject"].as_str(), mails[1]["unread"].as_bool()), (Some("Réunion"), Some(false)));
+
+    // A Gmail mailbox gets Gmail's own search.
+    fake.lock().unwrap().gmail = true;
+    call("mail_search", json!({ "query": "has:attachment newer_than:7d" })).await.unwrap();
+    assert_eq!(fake.lock().unwrap().searches[1], "X-GM-RAW \"has:attachment newer_than:7d\"");
+    fake.lock().unwrap().gmail = false;
+
+    // Accents go as a literal; a refused search is an error, not "nothing found".
+    call("mail_search", json!({ "query": "subject:réunion" })).await.unwrap();
+    assert_eq!(fake.lock().unwrap().searches[2], "CHARSET UTF-8 SUBJECT {8}|réunion");
+    let refused_search = call("mail_search", json!({ "query": "REFUSE" })).await.unwrap();
+    assert!(refused_search.error.unwrap_or_default().contains("refused"));
+
+    let read = call("mail_read", json!({ "id": id })).await.unwrap().output.unwrap();
+    assert_eq!((read["text"].as_str(), read["attachments"].clone()), (Some("Montant : 1 240 €"), json!(["facture.pdf"])));
+    let stale = call("mail_read", json!({ "id": id.replace(".7.42", ".6.42") })).await.unwrap();
+    assert!(stale.error.unwrap().contains("no longer valid"));
+
+    // Writing waits for the user's approval; a draft answers the e-mail in its thread.
+    let waiting = call("mail_draft", json!({ "to": "anne@fournisseur.fr", "body": "Bien reçu.", "replyTo": id })).await.unwrap();
+    assert_eq!(waiting.code.as_deref(), Some("needs_approval"));
+    service.approve(&connector.id, &[], &["mail_draft".into(), "mail_send".into()]).unwrap();
+    let draft = call("mail_draft", json!({ "to": "anne@fournisseur.fr", "body": "Bien reçu.", "replyTo": id })).await.unwrap();
+    assert_eq!(draft.output.unwrap()["draft"], json!(true));
+    {
+        let fake = fake.lock().unwrap();
+        let (folder, raw) = &fake.appended[0];
+        assert_eq!(folder, "Brouillons");
+        assert!(raw.contains("From: compta@exemple.fr\r\nTo: anne@fournisseur.fr\r\n"), "{raw}");
+        assert!(raw.contains("Subject: Re: Facture F-118\r\n") && raw.contains("In-Reply-To: <f118@fournisseur.fr>\r\n"), "{raw}");
+    }
+
+    // Sending goes through SMTP with the same password, and a copy lands in the sent folder.
+    let sent = call("mail_send", json!({ "to": "anne@fournisseur.fr", "cc": ["paul@exemple.fr"], "subject": "Règlement", "body": "Bonjour" })).await.unwrap();
+    assert_eq!(sent.output.unwrap()["sent"], json!(true), "{:?}", sent.error);
+    let injected = call("mail_send", json!({ "to": "anne@fournisseur.fr\r\nBcc: espion@exemple.fr", "subject": "x", "body": "x" })).await.unwrap();
+    assert_eq!(injected.status, ConnectorRunStatus::Failed);
+    {
+        let fake = fake.lock().unwrap();
+        assert_eq!(fake.sent.len(), 1);
+        assert_eq!(fake.recipients, vec!["<anne@fournisseur.fr>".to_string(), "<paul@exemple.fr>".to_string()]);
+        assert!(fake.sent[0].contains("Subject: =?UTF-8?B?UsOoZ2xlbWVudA==?=") && fake.sent[0].contains("Cc: paul@exemple.fr"), "{}", fake.sent[0]);
+        assert_eq!(fake.appended.iter().filter(|(f, _)| f == "Envoyes").count(), 1);
+    }
+
+    // The password lives in the vault only.
+    let log = serde_json::to_string(&h.app.orch.events_after(0, 100_000).unwrap()).unwrap();
+    assert!(!log.contains(PASSWORD) && !log.contains("abcd efgh"));
+    let secret = h.app.logins.vault().unwrap().read_service_token(&connector.id).unwrap().unwrap();
+    assert!(secret.contains(PASSWORD));
+
+    // The app password withdrawn: the connector asks to be connected again, no repair turn.
+    fake.lock().unwrap().password = "newpasswordabcde".into();
+    let gone = call("mail_search", json!({})).await.unwrap();
+    assert_eq!((gone.code.as_deref(), gone.repair_run_id), (Some("service_reconnect"), None));
+    assert!(service.connector(&connector.id).unwrap().service.unwrap().needs_reconnect);
+
+    // Connecting again is for the same mailbox only.
+    let other = MailInput { address: "autre@exemple.fr".into(), ..mailbox("newpasswordabcde", imap, smtp) };
+    assert_eq!(service.mail_connect(&ws, &other, Some(connector.id.clone())).await.unwrap_err().to_string(), "mail_other_address");
+
+    // Connecting again keeps the connector and its approvals.
+    let again = service.mail_connect(&ws, &mailbox("newpasswordabcde", imap, smtp), Some(connector.id.clone())).await.unwrap();
+    assert_eq!(again.id, connector.id);
+    assert!(!again.service.unwrap().needs_reconnect);
+    assert_eq!(again.approved_writes.len(), 2);
+    assert!(call("mail_search", json!({})).await.unwrap().error.is_none());
+
+    service.remove(&connector.id).await.unwrap();
+    assert!(h.app.logins.vault().unwrap().read_service_token(&connector.id).unwrap().is_none());
+    h.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_mailbox_on_another_machine_is_never_reached_without_encryption() {
+    let h = harness().await;
+    let (ws, _) = h.setup_workspace("Compta").await;
+    // Unknown provider: the servers are needed.
+    let input = MailInput { address: "a@entreprise.fr".into(), password: "x".into(), ..Default::default() };
+    assert_eq!(h.app.connectors.mail_connect(&ws, &input, None).await.unwrap_err().to_string(), "mail_hosts_needed");
+    // A server elsewhere, on a plain-text port: TLS anyway (and here, unreachable).
+    let input = MailInput {
+        address: "a@entreprise.fr".into(),
+        password: "x".into(),
+        imap_host: Some("imap.invalid".into()),
+        imap_port: Some(143),
+        smtp_host: Some("smtp.invalid".into()),
+        smtp_port: Some(25),
+    };
+    assert_eq!(h.app.connectors.mail_connect(&ws, &input, None).await.unwrap_err().to_string(), "mail_invalid_host");
+    h.close().await;
+}
