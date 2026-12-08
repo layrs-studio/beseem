@@ -40,7 +40,28 @@ pub struct ConnectorManifest {
     pub hosts: Vec<String>,
     pub has_login: bool,
     pub actions: Vec<ConnectorAction>,
+    /// Events a website connector declares: a reading action Beseem runs on a schedule,
+    /// whose new items (by `key`) are reported.
+    #[serde(default)]
+    pub events: Vec<ScriptEvent>,
 }
+
+/// An event of a website connector (e.g. `new_invoice`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ScriptEvent {
+    pub id: String,
+    pub label: String,
+    /// The reading action run to check it; it returns a list of items.
+    pub action: String,
+    /// The item field that tells items apart (an invoice number…).
+    pub key: String,
+    pub every_minutes: u32,
+}
+
+/// Shortest interval between two checks of a website connector's event.
+pub const MIN_SCRIPT_EVENT_MINUTES: u32 = 15;
 
 /// Browser errors that mean the site could not be reached (down, no internet): changing
 /// the script cannot help.
@@ -181,10 +202,17 @@ pub const CONNECTOR_EVENTS: &[(&str, &str)] = &[
 ];
 
 impl Connector {
-    /// The events this connector can report (its connected products).
-    pub fn events(&self) -> Vec<&'static str> {
-        let products = self.service.as_ref().map(|s| s.products.as_slice()).unwrap_or_default();
-        CONNECTOR_EVENTS.iter().filter(|(_, product)| products.iter().any(|p| p == product)).map(|(kind, _)| *kind).collect()
+    /// The events this connector can report: its connected products' for a built-in
+    /// connector, the ones its script declares for a website.
+    pub fn events(&self) -> Vec<&str> {
+        match &self.service {
+            Some(service) => CONNECTOR_EVENTS
+                .iter()
+                .filter(|(_, product)| service.products.iter().any(|p| p == product))
+                .map(|(kind, _)| *kind)
+                .collect(),
+            None => self.manifest.events.iter().map(|e| e.id.as_str()).collect(),
+        }
     }
 }
 

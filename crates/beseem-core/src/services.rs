@@ -250,6 +250,7 @@ pub fn mail_manifest() -> ConnectorManifest {
         start: String::new(),
         hosts: vec![],
         has_login: false,
+        events: vec![],
         actions: MAIL_ACTIONS
             .iter()
             .map(|a| ConnectorAction {
@@ -289,6 +290,7 @@ pub fn google_manifest(scopes: &[String]) -> ConnectorManifest {
         start: String::new(),
         hosts: vec![],
         has_login: false,
+        events: vec![],
         actions: GOOGLE_ACTIONS
             .iter()
             .filter(|a| scopes.iter().any(|s| s == a.scope))

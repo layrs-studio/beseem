@@ -240,7 +240,9 @@ impl TaskDefinition {
                 }
             }
             TaskTrigger::ConnectorEvent { connector_id, event, filter } => {
-                if !is_valid_id(connector_id) || !crate::connectors::CONNECTOR_EVENTS.iter().any(|(kind, _)| kind == event) {
+                // A built-in connector's event, or one a website connector's script declares.
+                let known = crate::connectors::CONNECTOR_EVENTS.iter().any(|(kind, _)| kind == event) || (is_valid_id(event) && event.len() <= 40);
+                if !is_valid_id(connector_id) || !known {
                     return Err(invalid("rejection.invalid_event"));
                 }
                 if filter.chars().count() > 300 {

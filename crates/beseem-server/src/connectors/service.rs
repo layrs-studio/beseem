@@ -129,6 +129,8 @@ pub struct ConnectorService {
     /// Events open canvases listen to: (connector, event) → until when (renewed by the
     /// canvas every minute while it is open).
     pub(super) watched: Mutex<HashMap<(String, String), std::time::Instant>>,
+    /// When each website connector's event was last checked (its own interval).
+    pub(super) script_checks: Mutex<HashMap<(String, String), std::time::Instant>>,
     /// A check for connector events is running (one at a time).
     pub(super) checking: std::sync::atomic::AtomicBool,
     /// Calls waiting for the user's confirmation, by confirmation id.
@@ -206,7 +208,7 @@ fn day_start() -> String {
 
 impl ConnectorService {
     pub fn new(orch: Arc<Orchestrator>, logins: Arc<LoginService>, profiles: std::path::PathBuf, google: Option<GoogleConfig>) -> Self {
-        Self { orch, logins, locks: Mutex::new(HashMap::new()), keyed: Mutex::new(HashMap::new()), answers: Arc::default(), checking: Default::default(), watched: Mutex::new(HashMap::new()), profiles, google: GoogleClient::new(google), mail: MailClient }
+        Self { orch, logins, locks: Mutex::new(HashMap::new()), keyed: Mutex::new(HashMap::new()), answers: Arc::default(), checking: Default::default(), watched: Mutex::new(HashMap::new()), script_checks: Mutex::new(HashMap::new()), profiles, google: GoogleClient::new(google), mail: MailClient }
     }
 
     /// The Google consent page for a workspace (or to sign in again for a connector).

@@ -69,6 +69,9 @@ page (every call is synchronous and returns its value; errors throw):
 - page.evaluate(fn, arg?) -> runs fn(arg) inside the page (DOM access), returns its JSON value
 - page.fetch(url, { method, headers, body }) -> { status, ok, url, text }, with the page's session (for sites with a JSON API)
 - log(...values) shows lines in the run's report; sleep(ms) up to 5000
+events (optional), so a task or a canvas can react when something new appears on the site, with no AI:
+  events: { new_invoice: { label: "Nouvelle facture", action: "invoices", key: "number", everyMinutes: 30 } },
+  `action` is a reading action returning a list of objects; `key` is the field that tells them apart. Beseem runs it every `everyMinutes` (at least 15) while a task or an open view listens, and reports the items whose key it has not seen before (the first check only notes what is there).
 The action's return value must be JSON (keep it to what the view needs). Each action has its own run(input) code: an approval of a writing action holds for its exact code."##;
 
 const PRELUDE: &str = r#"
@@ -112,9 +115,12 @@ const MANIFEST: &str = r#"
     if (!a || typeof a.run !== "function") throw new Error("action " + id + " has no run(input) function");
     actions.push({ id, kind: a.kind, label: a.label || id, description: a.description || "", source: String(a.run) });
   }
+  const events = Object.entries(d.events || {}).map(([id, e]) => ({
+    id, label: String((e && e.label) || id), action: String((e && e.action) || ""), key: String((e && e.key) || ""), everyMinutes: Number((e && e.everyMinutes) || 30),
+  }));
   return JSON.stringify({
     name: String(d.name || ""), start: String(d.start || ""), hosts: (d.hosts || []).map(String),
-    hasLogin: typeof d.login === "function", hasIsLoggedIn: typeof d.isLoggedIn === "function", actions,
+    hasLogin: typeof d.login === "function", hasIsLoggedIn: typeof d.isLoggedIn === "function", actions, events,
   });
 })()
 "#;
@@ -162,6 +168,23 @@ pub fn read_manifest(script: &str) -> Result<ConnectorManifest> {
     if actions.is_empty() {
         bail!("the script declares no action");
     }
+    let mut events = Vec::new();
+    for e in raw["events"].as_array().into_iter().flatten() {
+        let id = e["id"].as_str().unwrap_or_default().to_string();
+        if !beseem_core::commands::is_valid_id(&id) || id.len() > 40 {
+            bail!("event id `{id}`: letters, digits, - and _ only");
+        }
+        let action = e["action"].as_str().unwrap_or_default().to_string();
+        if !actions.iter().any(|a| a.id == action && a.kind == ConnectorActionKind::Read) {
+            bail!("event {id}: `action` must be one of the script's reading actions");
+        }
+        let key = e["key"].as_str().unwrap_or_default().trim().to_string();
+        if key.is_empty() {
+            bail!("event {id}: `key` must name the field that tells items apart");
+        }
+        let every = e["everyMinutes"].as_f64().unwrap_or(30.0).round().clamp(f64::from(MIN_SCRIPT_EVENT_MINUTES), 24.0 * 60.0) as u32;
+        events.push(ScriptEvent { id, label: e["label"].as_str().unwrap_or_default().chars().take(80).collect(), action, key, every_minutes: every });
+    }
     let mut hosts = Vec::new();
     for h in raw["hosts"].as_array().into_iter().flatten().filter_map(Value::as_str) {
         let host = normalize_domain(h).ok_or_else(|| anyhow!("`{h}` is not a site"))?;
@@ -175,6 +198,7 @@ pub fn read_manifest(script: &str) -> Result<ConnectorManifest> {
         hosts,
         has_login: raw["hasLogin"].as_bool().unwrap_or(false) && raw["hasIsLoggedIn"].as_bool().unwrap_or(false),
         actions,
+        events,
     })
 }
 
@@ -504,6 +528,15 @@ mod tests {
         assert!(read_manifest("1 + 1").unwrap_err().to_string().contains("connector("));
         assert!(read_manifest("connector({ actions: { x: { kind: 'erase', run() {} } } })").is_err());
         assert!(read_manifest("connector({ actions: {} })").is_err());
+        let with_event = |event: &str| format!("connector({{ actions: {{ invoices: {{ kind: 'read', run() {{ return []; }} }}, pay: {{ kind: 'write', run() {{}} }} }}, events: {{ {event} }} }})");
+        let manifest = read_manifest(&with_event("new_invoice: { label: 'Nouvelle facture', action: 'invoices', key: 'number', everyMinutes: 5 }")).unwrap();
+        assert_eq!(
+            manifest.events,
+            vec![ScriptEvent { id: "new_invoice".into(), label: "Nouvelle facture".into(), action: "invoices".into(), key: "number".into(), every_minutes: MIN_SCRIPT_EVENT_MINUTES }]
+        );
+        assert!(read_manifest(&with_event("x: { action: 'pay', key: 'id' }")).is_err(), "a writing action");
+        assert!(read_manifest(&with_event("x: { action: 'invoices' }")).is_err(), "no key");
+        assert!(read_manifest(&with_event("'bad id': { action: 'invoices', key: 'id' }")).is_err());
         // Nothing reaches the page while loading, and nothing else exists.
         assert!(read_manifest("page.goto('https://evil.com'); connector({ actions: { a: { kind: 'read', run() {} } } })").is_err());
         assert!(read_manifest("require('fs'); connector({})").is_err());

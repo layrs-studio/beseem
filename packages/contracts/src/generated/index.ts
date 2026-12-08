@@ -57,6 +57,7 @@ export type { RunKind } from "./RunKind";
 export type { RunStatus } from "./RunStatus";
 export type { RuntimePhase } from "./RuntimePhase";
 export type { RuntimeProgress } from "./RuntimeProgress";
+export type { ScriptEvent } from "./ScriptEvent";
 export type { ServerPush } from "./ServerPush";
 export type { ServiceProvider } from "./ServiceProvider";
 export type { ShellSnapshot } from "./ShellSnapshot";
