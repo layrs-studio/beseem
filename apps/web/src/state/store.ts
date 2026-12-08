@@ -4,6 +4,7 @@ import type {
   CommandResult,
   Connector,
   ConnectorConfirmation,
+  ConnectorEvent,
   DomainEvent,
   Item,
   LoginState,
@@ -106,6 +107,7 @@ class AppStore {
   private state: State = initial;
   private readonly listeners = new Set<() => void>();
   private readonly storeChangeListeners = new Set<StoreChangeListener>();
+  private readonly connectorEventListeners = new Set<(events: ConnectorEvent[]) => void>();
   private readonly openViews = new Set<string>();
   readonly rpc: RpcClient;
 
@@ -129,6 +131,12 @@ class AppStore {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   };
+
+  /** New items a connector reported (for open canvases). */
+  onConnectorEvents(listener: (events: ConnectorEvent[]) => void): () => void {
+    this.connectorEventListeners.add(listener);
+    return () => this.connectorEventListeners.delete(listener);
+  }
 
   onStoreChange(listener: StoreChangeListener): () => void {
     this.storeChangeListeners.add(listener);
@@ -280,6 +288,9 @@ class AppStore {
         return;
       }
       case "connector.run.recorded":
+        return;
+      case "connector.events.detected":
+        if (event.events.length > 0) this.connectorEventListeners.forEach((l) => l(event.events));
         return;
       case "connector.confirmation.upserted": {
         const { [event.confirmation.id]: _gone, ...rest } = s.confirmations;

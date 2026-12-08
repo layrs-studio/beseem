@@ -10,7 +10,15 @@ import { CANVAS_THEME_CSS } from "./canvasTheme";
  * navigated to, is never mixed up with the current one.
  */
 
-export type CanvasRequestMethod = "store.get" | "store.set" | "store.list" | "ask" | "tasks.run" | "views.call" | "connectors.call";
+export type CanvasRequestMethod =
+  | "store.get"
+  | "store.set"
+  | "store.list"
+  | "ask"
+  | "tasks.run"
+  | "views.call"
+  | "connectors.call"
+  | "connectors.watch";
 
 export interface CanvasRequest {
   beseem: 1;
@@ -24,12 +32,9 @@ export type CanvasResponse =
   | { beseem: 1; nonce: string; id: number; ok: true; result: unknown }
   | { beseem: 1; nonce: string; id: number; ok: false; error: string };
 
-export interface CanvasPush {
-  beseem: 1;
-  nonce: string;
-  push: "store.changed";
-  key: string;
-}
+export type CanvasPush =
+  | { beseem: 1; nonce: string; push: "store.changed"; key: string }
+  | { beseem: 1; nonce: string; push: "connector.event"; connectorId: string; event: string; items: unknown[] };
 
 /** API description given to the AI so it can use the bridge from the canvas. */
 export const CANVAS_API_DOC = `window.beseem (available in the canvas):
@@ -41,6 +46,7 @@ export const CANVAS_API_DOC = `window.beseem (available in the canvas):
 - await beseem.tasks.run(taskId, input)  -> runs one of this view's tasks in the background and resolves with its result (also saved under the task's output key); can take a minute
 - await beseem.views.call(viewId, actionId, input) -> calls an action another view exposes (declare it first with action_use)
 - await beseem.connectors.call(connectorId, actionId, input, { idempotencyKey }) -> runs an action of a website connector of this workspace (can take up to a minute; a writing action needs the user's approval; pass an idempotencyKey for writes so a repeated click never acts twice)
+- beseem.connectors.on(connectorId, event, (items) => {...}) -> while the view is open, called with the new items when a connector reports an event ("mail.new", "calendar.changed", "drive.changed"; connector_list gives each connector's events), checked every minute, without any AI; returns a function that stops listening. For work that must happen even when the view is closed, use a task with a connector_event trigger instead.
 The canvas has no network access and cannot submit forms to a server or navigate away: all data goes through beseem.store. Handle form submit events in JS (event.preventDefault()).`;
 
 /** Script injected at the top of every canvas document. Must stay dependency-free. */
@@ -50,11 +56,16 @@ export function canvasBridgeScript(nonce: string): string {
   let nextId = 1;
   const pending = new Map();
   const listeners = new Set();
+  const eventListeners = new Set();
   window.addEventListener("message", (event) => {
     if (event.source !== parent) return;
     const data = event.data;
     if (!data || data.beseem !== 1 || data.nonce !== NONCE) return;
     if (data.push === "store.changed") { listeners.forEach((fn) => { try { fn(data.key); } catch (e) { console.error(e); } }); return; }
+    if (data.push === "connector.event") {
+      eventListeners.forEach((l) => { if (l.connectorId === data.connectorId && l.event === data.event) { try { l.fn(data.items); } catch (e) { console.error(e); } } });
+      return;
+    }
     const entry = pending.get(data.id);
     if (!entry) return;
     pending.delete(data.id);
@@ -77,6 +88,12 @@ export function canvasBridgeScript(nonce: string): string {
     views: Object.freeze({ call: (viewId, actionId, input) => call("views.call", { viewId, actionId, input }) }),
     connectors: Object.freeze({
       call: (connectorId, actionId, input, options) => call("connectors.call", { connectorId, actionId, input, idempotencyKey: options && options.idempotencyKey }),
+      on: (connectorId, event, fn) => {
+        const entry = { connectorId, event, fn };
+        eventListeners.add(entry);
+        call("connectors.watch", { connectorId, event }).catch((e) => console.error(e));
+        return () => eventListeners.delete(entry);
+      },
     }),
   });
 })();`;

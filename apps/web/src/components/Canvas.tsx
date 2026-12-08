@@ -49,6 +49,8 @@ export function Canvas({ viewId, html }: { viewId: string; html: string }) {
   const [ready, setReady] = useState(false);
   const lastAsk = useRef(0);
   const calls = useRef<number[]>([]);
+  /** Connector events this canvas listens to ("connectorId|event"). */
+  const watched = useRef(new Set<string>());
 
   useEffect(() => {
     loads.current = 0;
@@ -124,6 +126,14 @@ export function Canvas({ viewId, html }: { viewId: string; html: string }) {
             result = settle(reply);
             break;
           }
+          case "connectors.watch": {
+            const connectorId = String(data.params.connectorId);
+            const event = String(data.params.event);
+            await store.rpc.call("connectors.watch", { viewId, connectorId, event });
+            watched.current.add(`${connectorId}|${event}`);
+            result = true;
+            break;
+          }
           default:
             throw new Error(`Unknown method: ${String(data.method)}`);
         }
@@ -139,9 +149,31 @@ export function Canvas({ viewId, html }: { viewId: string; html: string }) {
         frame.current?.contentWindow?.postMessage({ beseem: 1, nonce, push: "store.changed", key }, "*");
       }
     });
+    const offEvents = store.onConnectorEvents((events) => {
+      const groups = new Map<string, unknown[]>();
+      for (const e of events) {
+        const key = `${e.connectorId}|${e.kind}`;
+        if (watched.current.has(key)) groups.set(key, [...(groups.get(key) ?? []), e.data]);
+      }
+      for (const [key, items] of groups) {
+        const [connectorId, event] = key.split("|");
+        frame.current?.contentWindow?.postMessage({ beseem: 1, nonce, push: "connector.event", connectorId, event, items }, "*");
+      }
+    });
+    // The server forgets an interest after three minutes: renewed while the canvas is open.
+    const renew = setInterval(() => {
+      for (const key of watched.current) {
+        const [connectorId = "", event = ""] = key.split("|");
+        store.rpc.call("connectors.watch", { viewId, connectorId, event }).catch(() => watched.current.delete(key));
+      }
+    }, 60_000);
     return () => {
       window.removeEventListener("message", onMessage);
       offStore();
+      offEvents();
+      clearInterval(renew);
+      // A new document (version, reload) subscribes again.
+      watched.current = new Set();
     };
   }, [viewId, nonce]);
 
