@@ -71,6 +71,13 @@ async fn imap_server(fake: Shared) -> u16 {
                     if upper.starts_with("CAPABILITY") {
                         let gmail = if fake.lock().unwrap().gmail { " X-GM-EXT-1" } else { "" };
                         out.push_str(&format!("* CAPABILITY IMAP4rev1{gmail}\r\n{tag} OK done\r\n"));
+                    } else if upper.starts_with("AUTHENTICATE XOAUTH2") {
+                        write.write_all(b"+ \r\n").await.unwrap();
+                        let mut answer = String::new();
+                        read.read_line(&mut answer).await.unwrap();
+                        let given = base64::engine::general_purpose::STANDARD.decode(answer.trim()).unwrap_or_default();
+                        let expected = format!("user={ADDRESS}\x01auth=Bearer {}\x01\x01", fake.lock().unwrap().password);
+                        out.push_str(&if given == expected.as_bytes() { format!("{tag} OK authenticated\r\n") } else { format!("{tag} NO [AUTHENTICATIONFAILED] Invalid token\r\n") });
                     } else if upper.starts_with("LOGIN") {
                         let expected = format!("LOGIN \"{ADDRESS}\" \"{}\"", fake.lock().unwrap().password);
                         out.push_str(&if command == expected { format!("{tag} OK logged in\r\n") } else { format!("{tag} NO [AUTHENTICATIONFAILED] Invalid credentials\r\n") });
@@ -157,7 +164,13 @@ async fn smtp_server(fake: Shared) -> u16 {
                     }
                     let upper = line.to_uppercase();
                     let answer = if upper.starts_with("EHLO") {
-                        "250-fake\r\n250 AUTH PLAIN\r\n".to_string()
+                        "250-fake\r\n250 AUTH PLAIN XOAUTH2\r\n".to_string()
+                    } else if upper.starts_with("AUTH XOAUTH2") {
+                        let given = base64::engine::general_purpose::STANDARD.decode(line.trim_end()["AUTH XOAUTH2 ".len()..].trim()).unwrap_or_default();
+                        let mut fake = fake.lock().unwrap();
+                        let expected = format!("user={ADDRESS}\x01auth=Bearer {}\x01\x01", fake.password);
+                        fake.smtp_auth.push(String::from_utf8_lossy(&given).to_string());
+                        if given == expected.as_bytes() { "235 ok\r\n".into() } else { "535 5.7.3 Authentication unsuccessful\r\n".into() }
                     } else if upper.starts_with("AUTH PLAIN") {
                         let given = base64::engine::general_purpose::STANDARD.decode(line.trim_end()["AUTH PLAIN ".len()..].trim()).unwrap();
                         let given = String::from_utf8_lossy(&given).to_string();
@@ -539,5 +552,92 @@ async fn the_app_password_copied_by_the_user_connects_the_mailbox() {
     *clip.lock().unwrap() = format!(" {PASSWORD}\n");
     let connector = watch(false).await.unwrap().expect("connected");
     assert_eq!(connector.service.unwrap().account, ADDRESS);
+    h.close().await;
+}
+
+/// Microsoft's token endpoint: a code gives a short-lived token, a refresh gives a new
+/// access token and a new refresh token (Microsoft rotates them).
+async fn microsoft_token(
+    axum::extract::State(fake): axum::extract::State<Shared>,
+    axum::extract::Form(form): axum::extract::Form<std::collections::HashMap<String, String>>,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let id_token = format!(
+        "h.{}.s",
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(json!({ "preferred_username": ADDRESS.to_uppercase(), "tid": "9188040d-6c67-4c5b-b112-36a304b66dad" }).to_string())
+    );
+    let wanted = form.get("scope").is_some_and(|s| s.contains("IMAP.AccessAsUser.All") && s.contains("offline_access"));
+    match form.get("grant_type").map(String::as_str) {
+        Some("authorization_code") if wanted && form.get("code").map(String::as_str) == Some("code-1") && form.contains_key("code_verifier") => {
+            // Expires at once: the first sign-in already renews it.
+            axum::Json(json!({ "access_token": "at-1", "refresh_token": "rt-1", "expires_in": 30, "id_token": id_token })).into_response()
+        }
+        Some("refresh_token") if form.get("refresh_token").map(String::as_str) == Some("rt-1") => {
+            fake.lock().unwrap().password = "at-2".into();
+            axum::Json(json!({ "access_token": "at-2", "refresh_token": "rt-2", "expires_in": 3600 })).into_response()
+        }
+        _ => (axum::http::StatusCode::BAD_REQUEST, axum::Json(json!({ "error": "invalid_grant" }))).into_response(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_outlook_mailbox_signs_in_with_microsoft_and_keeps_the_renewed_token() {
+    use beseem_server::services::mail::{Security, Server};
+    use beseem_server::services::microsoft::MicrosoftConfig;
+    let fake: Shared = Arc::new(Mutex::new(Fake { password: "nothing-valid-yet".into(), ..Default::default() }));
+    let (imap, smtp) = (imap_server(fake.clone()).await, smtp_server(fake.clone()).await);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let router = axum::Router::new().route("/token", axum::routing::post(microsoft_token)).with_state(fake.clone());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let local = |port| Server { host: "127.0.0.1".into(), port, security: Security::Plain };
+    let config = MicrosoftConfig {
+        client_id: "beseem-test".into(),
+        authorize: format!("{base}/authorize"),
+        token: format!("{base}/token"),
+        servers: Some((local(imap), local(smtp))),
+    };
+    let h = harness_config(|c| c.microsoft = Some(config)).await;
+    let (ws, _) = h.setup_workspace("Compta").await;
+    let service = h.app.connectors.clone();
+    assert!(service.mail.microsoft.configured());
+
+    let url = service.microsoft_authorize(&ws, None, "http://localhost:4321/oauth/microsoft").unwrap();
+    let url = reqwest::Url::parse(&url).unwrap();
+    let query: std::collections::HashMap<String, String> = url.query_pairs().into_owned().collect();
+    assert_eq!((query["client_id"].as_str(), query["code_challenge_method"].as_str(), query["redirect_uri"].as_str()), ("beseem-test", "S256", "http://localhost:4321/oauth/microsoft"));
+    assert!(service.microsoft_callback("forged", "code-1").await.is_err(), "an unknown sign-in");
+
+    let connector = service.microsoft_callback(&query["state"], "code-1").await.unwrap();
+    let account = connector.service.clone().unwrap();
+    assert_eq!((account.provider, account.account.as_str(), account.microsoft, connector.name.as_str()), (ServiceProvider::Mail, ADDRESS, true, "Outlook"));
+    // The token given at sign-in was already expired: renewed, and the new refresh token kept.
+    let kept = h.app.logins.vault().unwrap().read_service_token(&connector.id).unwrap().unwrap();
+    assert!(kept.contains("\"rt-2\"") && !kept.contains("at-2"), "only the refresh token is kept");
+
+    let call = |action: &str, input: Value| {
+        service.call(CallRequest {
+            connector_id: connector.id.clone(),
+            workspace_id: ws.clone(),
+            action_id: action.into(),
+            input,
+            caller: "view:v".into(),
+            idempotency_key: None,
+            repair_in: None,
+        })
+    };
+    let found = call("mail_search", json!({ "query": "facture" })).await.unwrap();
+    assert_eq!(found.output.unwrap()[0]["subject"], "Facture F-118");
+    service.approve(&connector.id, &[], &["mail_send".into()]).unwrap();
+    service.set_confirm_each(&connector.id, "mail_send", false).unwrap();
+    let sent = call("mail_send", json!({ "to": "anne@fournisseur.fr", "subject": "Reçu", "body": "Merci" })).await.unwrap();
+    assert_eq!(sent.status, ConnectorRunStatus::Completed, "{:?}", sent.error);
+    assert_eq!(fake.lock().unwrap().smtp_auth.last().unwrap(), &format!("user={ADDRESS}\x01auth=Bearer at-2\x01\x01"));
+
+    // Microsoft withdrew the access: the user is asked to sign in again.
+    fake.lock().unwrap().password = "withdrawn".into();
+    let refused = call("mail_search", json!({ "query": "facture" })).await.unwrap();
+    assert_eq!(refused.status, ConnectorRunStatus::Failed);
+    assert!(service.connector(&connector.id).unwrap().service.unwrap().needs_reconnect);
     h.close().await;
 }

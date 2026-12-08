@@ -107,6 +107,9 @@ export interface RpcMethods {
     };
     result: { connector: Connector | null };
   };
+  "microsoft.status": { params: Record<string, never>; result: { configured: boolean } };
+  /** Microsoft's sign-in page for an Outlook mailbox (Outlook.com, Hotmail, Microsoft 365). */
+  "microsoft.connect": { params: { workspaceId: string; connectorId: string | null }; result: { url: string } };
   "google.connect": { params: { workspaceId: string; products: string[]; connectorId: string | null }; result: { url: string } };
   "connectors.repair": { params: { connectorId: string; viewId: string | null }; result: Connector };
   "connectors.journal": { params: { connectorId: string }; result: ConnectorRun[] };

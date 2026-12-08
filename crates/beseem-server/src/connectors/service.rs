@@ -209,8 +209,8 @@ fn day_start() -> String {
 }
 
 impl ConnectorService {
-    pub fn new(orch: Arc<Orchestrator>, logins: Arc<LoginService>, profiles: std::path::PathBuf, google: Option<GoogleConfig>) -> Self {
-        Self { orch, logins, locks: Mutex::new(HashMap::new()), keyed: Mutex::new(HashMap::new()), answers: Arc::default(), checking: Default::default(), watched: Mutex::new(HashMap::new()), script_checks: Mutex::new(HashMap::new()), profiles, google: GoogleClient::new(google), mail: MailClient, clipboard: Default::default() }
+    pub fn new(orch: Arc<Orchestrator>, logins: Arc<LoginService>, profiles: std::path::PathBuf, google: Option<GoogleConfig>, microsoft: Option<crate::services::microsoft::MicrosoftConfig>) -> Self {
+        Self { orch, logins, locks: Mutex::new(HashMap::new()), keyed: Mutex::new(HashMap::new()), answers: Arc::default(), checking: Default::default(), watched: Mutex::new(HashMap::new()), script_checks: Mutex::new(HashMap::new()), profiles, google: GoogleClient::new(google), mail: MailClient::new(microsoft), clipboard: Default::default() }
     }
 
     /// The Google consent page for a workspace (or to sign in again for a connector).
@@ -264,7 +264,7 @@ impl ConnectorService {
             origin_view_id: None,
             repair_run_id: None,
             auto_repair_spent: false,
-            service: Some(ConnectedService { provider: ServiceProvider::Google, account: signed_in.account.clone(), products, needs_reconnect: false }),
+            service: Some(ConnectedService { provider: ServiceProvider::Google, account: signed_in.account.clone(), products, needs_reconnect: false, microsoft: false }),
             confirm_each: existing.as_ref().map(|c| c.confirm_each.clone()).unwrap_or_else(|| vec!["gmail_send".into()]),
             created_at: existing.as_ref().map(|c| c.created_at.clone()).unwrap_or_else(|| now.clone()),
             updated_at: now,
@@ -276,25 +276,33 @@ impl ConnectorService {
     /// it again. The password is checked with the server, then kept in the vault only.
     /// Errors are codes (`mail_refused`, `mail_hosts_needed`…), translated by the app.
     pub async fn mail_connect(&self, workspace_id: &str, input: &MailInput, connector_id: Option<String>) -> Result<Connector> {
+        let mut settings = crate::services::mail::settings_for(input)?;
+        self.save_mailbox(workspace_id, &mut settings, connector_id).await
+    }
+
+    /// Checks a mailbox's settings with its servers, keeps them in the vault, and creates
+    /// (or renews) its connector. Connecting again: the same mailbox only (its approvals
+    /// were given for it).
+    async fn save_mailbox(&self, workspace_id: &str, settings: &mut MailSettings, connector_id: Option<String>) -> Result<Connector> {
         let live = self.orch.read(|s| s.workspace(workspace_id)).is_some_and(|w| w.archived_at.is_none());
         if !live {
             bail!("invalid_workspace");
         }
+        let microsoft = settings.microsoft;
         let is_mail = |c: &Connector| c.workspace_id == workspace_id && c.service.as_ref().is_some_and(|s| s.provider == ServiceProvider::Mail);
-        let settings = crate::services::mail::settings_for(input)?;
-        let same_account = |c: &Connector| c.service.as_ref().is_some_and(|s| s.account == settings.address);
-        // Connecting again: the same mailbox only (its approvals were given for it).
+        let address = settings.address.clone();
+        let same_account = |c: &Connector| c.service.as_ref().is_some_and(|s| s.account == address);
         if let Some(id) = &connector_id {
             let connector = self.connector(id).filter(|c| is_mail(c)).ok_or_else(|| anyhow!("not_found"))?;
             if !same_account(&connector) {
                 bail!("mail_other_address");
             }
         }
-        match self.mail.check(&settings).await {
+        match self.mail.check(settings).await {
             Ok(()) => {}
             Err(ServiceError::Reconnect(_)) => bail!("mail_refused"),
             Err(ServiceError::Failed(message)) => {
-                tracing::warn!(account = %settings.address, "mailbox check failed: {message}");
+                tracing::warn!(account = %address, "mailbox check failed: {message}");
                 bail!("mail_unreachable");
             }
         }
@@ -322,7 +330,7 @@ impl ConnectorService {
             let connector = Connector {
                 id: id.clone(),
                 workspace_id: workspace_id.into(),
-                name: "E-mail".into(),
+                name: if microsoft { "Outlook".into() } else { "E-mail".into() },
                 login_id: None,
                 version: 1,
                 manifest: beseem_core::services::mail_manifest(),
@@ -336,9 +344,10 @@ impl ConnectorService {
                 auto_repair_spent: false,
                 service: Some(ConnectedService {
                     provider: ServiceProvider::Mail,
-                    account: settings.address.clone(),
+                    account: address.clone(),
                     products: vec![beseem_core::services::MAIL_PRODUCT.into()],
                     needs_reconnect: false,
+                    microsoft,
                 }),
                 confirm_each: latest.as_ref().map(|c| c.confirm_each.clone()).unwrap_or_else(|| vec!["mail_send".into()]),
                 created_at: latest.as_ref().map(|c| c.created_at.clone()).unwrap_or_else(|| now.clone()),
@@ -355,6 +364,43 @@ impl ConnectorService {
             return Err(error);
         }
         published.ok_or_else(|| anyhow!("not_found"))
+    }
+
+    /// Microsoft's sign-in page for a workspace's Outlook mailbox (or to sign in again).
+    pub fn microsoft_authorize(&self, workspace_id: &str, connector_id: Option<String>, redirect_uri: &str) -> Result<String> {
+        let live = self.orch.read(|s| s.workspace(workspace_id)).is_some_and(|w| w.archived_at.is_none());
+        if !live {
+            bail!("invalid_workspace");
+        }
+        let hint = match &connector_id {
+            Some(id) => {
+                let connector = self.connector(id).filter(|c| c.workspace_id == workspace_id).ok_or_else(|| anyhow!("not_found"))?;
+                let service = connector.service.filter(|s| s.provider == ServiceProvider::Mail && s.microsoft).ok_or_else(|| anyhow!("not_found"))?;
+                Some(service.account)
+            }
+            None => None,
+        };
+        self.mail.microsoft.authorize_url(workspace_id, connector_id, redirect_uri, hint.as_deref())
+    }
+
+    /// Microsoft's answer: checks the mailbox with its token, then creates (or renews) its
+    /// connector. The refresh token goes to the vault only.
+    pub async fn microsoft_callback(&self, state: &str, code: &str) -> Result<Connector> {
+        let signed_in = self.mail.microsoft.complete(state, code).await?;
+        let servers = self.mail.microsoft.servers(signed_in.consumer);
+        let mut settings = MailSettings::microsoft(signed_in.address.clone(), &signed_in.refresh_token, servers);
+        self.save_mailbox(&signed_in.pending.workspace_id, &mut settings, signed_in.pending.connector_id.clone()).await
+    }
+
+    /// Keeps a mailbox's settings back in the vault when a call changed them (Microsoft's
+    /// new refresh token).
+    pub(super) fn keep_mail_settings(&self, connector_id: &str, before: &str, settings: &MailSettings) {
+        if settings.password != before {
+            let kept = self.logins.vault().and_then(|v| v.set(connector_id, SecretField::OAuth, &settings.to_secret()));
+            if let Err(error) = kept {
+                tracing::warn!(connector = connector_id, "keeping the renewed sign-in failed: {error:#}");
+            }
+        }
     }
 
     /// Connects a mailbox with the app password the user just copied (see
@@ -391,7 +437,12 @@ impl ConnectorService {
         let result = match provider {
             ServiceProvider::Google => self.google.run(&connector.id, &token, action, input).await,
             ServiceProvider::Mail => match MailSettings::from_secret(&token) {
-                Ok(settings) => self.mail.run(&settings, action, input).await,
+                Ok(mut settings) => {
+                    let before = settings.password.clone();
+                    let result = self.mail.run(&mut settings, action, input).await;
+                    self.keep_mail_settings(&connector.id, &before, &settings);
+                    result
+                }
                 Err(error) => Err(ServiceError::Reconnect(error.to_string())),
             },
         };

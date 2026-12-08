@@ -244,7 +244,7 @@ fn builder_definitions() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "service_request",
-            description: "Ask the user to connect a service that has a built-in connector: provider \"mail\" for e-mails (any mailbox, Gmail included: the user types the address and an app password in Beseem's card), provider \"google\" for Drive (with Docs and Sheets) and Calendar (the user signs in on Google's own page). You never see any password or token. A service already connected is returned without asking.",
+            description: "Ask the user to connect a service that has a built-in connector: provider \"mail\" for e-mails (any mailbox, Gmail and Outlook included: an app password typed in Beseem's card, or Microsoft's own page for Outlook), provider \"google\" for Drive (with Docs and Sheets) and Calendar (the user signs in on Google's own page). You never see any password or token. A service already connected is returned without asking.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -990,7 +990,7 @@ impl ViewToolkit {
             posted = true;
             Ok(Some(Commit::events(vec![DomainEvent::ItemUpserted { item }])))
         })?;
-        let what = if provider == ServiceProvider::Google { "Google" } else { "their mailbox (address and app password, typed in Beseem's card, never in the chat)" };
+        let what = if provider == ServiceProvider::Google { "Google" } else { "their mailbox (an app password typed in Beseem's card, or Microsoft's page for Outlook; never in the chat)" };
         Ok(if posted {
             format!("A card now asks the user to connect {what}. Continue with what you can meanwhile; once it is connected, connector_list shows the connector and its actions.")
         } else {

@@ -6,6 +6,7 @@ import { store, useStore } from "../state/store.ts";
 import { ConnectGoogleCard, ConnectGoogleDialog, actionHelp, actionLabel, isGoogle, isMail, productsLabel } from "./GoogleConnect.tsx";
 import { ConfirmEachDialog } from "./Confirmations.tsx";
 import { ConnectMailCard, ConnectMailDialog } from "./MailConnect.tsx";
+import { ConnectOutlookCard, ConnectOutlookDialog, isOutlook } from "./OutlookConnect.tsx";
 import { Icon } from "./icons.tsx";
 import { Button, Dialog, ErrorNote, Spinner, errorMessage } from "./ui.tsx";
 
@@ -205,7 +206,7 @@ function ConnectorCard({ connector, index }: { connector: Connector; index: numb
             {t("connectors.repairSee")}
           </Button>
         )}
-        {google && (
+        {google && (!isOutlook(connector) || connector.service?.needsReconnect) && (
           <Button
             size="sm"
             variant={connector.service?.needsReconnect ? "primary" : "ghost"}
@@ -248,7 +249,10 @@ function ConnectorCard({ connector, index }: { connector: Connector; index: numb
       {dialog === "approve" && <ApproveDialog connector={connector} onClose={() => setDialog(null)} />}
       {dialog === "confirm" && <ConfirmEachDialog connector={connector} onClose={() => setDialog(null)} />}
       {dialog === "journal" && <JournalDialog connector={connector} onClose={() => setDialog(null)} />}
-      {dialog === "access" && isMail(connector) && (
+      {dialog === "access" && isOutlook(connector) && (
+        <ConnectOutlookDialog workspaceId={connector.workspaceId} connectorId={connector.id} onClose={() => setDialog(null)} />
+      )}
+      {dialog === "access" && isMail(connector) && !isOutlook(connector) && (
         <ConnectMailDialog
           workspaceId={connector.workspaceId}
           connectorId={connector.id}
@@ -296,7 +300,8 @@ export function ServicesSection({ workspaceId }: { workspaceId: string }) {
         <h2>{t("services.title")}</h2>
         <span className="muted small">{t("services.intro")}</span>
       </div>
-      {list.some(isMail) ? null : <ConnectMailCard workspaceId={workspaceId} />}
+      {list.some((c) => isMail(c) && !isOutlook(c)) ? null : <ConnectMailCard workspaceId={workspaceId} />}
+      {list.some(isOutlook) ? null : <ConnectOutlookCard workspaceId={workspaceId} />}
       {list.some(isGoogle) ? null : <ConnectGoogleCard workspaceId={workspaceId} />}
       {list.map((connector, index) => (
         <ConnectorCard key={connector.id} connector={connector} index={index} />

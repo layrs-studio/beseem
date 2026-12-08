@@ -27,6 +27,7 @@ pub async fn harness_config(change: impl FnOnce(&mut AppConfig)) -> Harness {
     config.in_memory = true;
     config.fake_providers = true;
     config.google = None;
+    config.microsoft = None;
     config.worker_poll = Duration::from_millis(20);
     change(&mut config);
     let app = App::new(config).unwrap();

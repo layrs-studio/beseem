@@ -42,6 +42,8 @@ pub struct AppConfig {
     pub worker_poll: Duration,
     /// Beseem's Google OAuth client (None: the Google connector is not offered).
     pub google: Option<crate::services::google::GoogleConfig>,
+    /// Beseem's Microsoft OAuth client (None: Outlook is not offered).
+    pub microsoft: Option<crate::services::microsoft::MicrosoftConfig>,
 }
 
 impl AppConfig {
@@ -55,6 +57,7 @@ impl AppConfig {
             runtime_specs: None,
             worker_poll: Duration::from_secs(1),
             google: crate::services::google::GoogleConfig::from_env(),
+            microsoft: crate::services::microsoft::MicrosoftConfig::from_env(),
         }
     }
 }
@@ -119,7 +122,7 @@ impl App {
         let accounts = Arc::new(AccountService::new(orch.clone(), config.data_dir.clone(), adapters.clone(), runtimes.clone(), fake));
         let vault = if config.in_memory { crate::vault::Vault::in_memory()? } else { crate::vault::Vault::open(&config.data_dir)? };
         let logins = Arc::new(crate::logins::LoginService::new(orch.clone(), vault));
-        let connectors = Arc::new(crate::connectors::service::ConnectorService::new(orch.clone(), logins.clone(), config.data_dir.join("browsers"), config.google.clone()));
+        let connectors = Arc::new(crate::connectors::service::ConnectorService::new(orch.clone(), logins.clone(), config.data_dir.join("browsers"), config.google.clone(), config.microsoft.clone()));
         connectors.expire_stale_confirmations()?;
         let sources = Arc::new(crate::sources::SourceService::new(orch.clone(), connectors.clone()));
         let base_url = Arc::new(Mutex::new("http://127.0.0.1:0".to_string()));

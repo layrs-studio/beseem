@@ -37,6 +37,10 @@ pub struct ConnectedService {
     pub products: Vec<String>,
     /// The token was refused (revoked, password changed): the user must sign in again.
     pub needs_reconnect: bool,
+    /// A mailbox signed in with Microsoft (Outlook.com, Hotmail, Microsoft 365) instead of
+    /// an app password: Microsoft refuses passwords over IMAP and SMTP.
+    #[serde(default)]
+    pub microsoft: bool,
 }
 
 pub const GOOGLE_PRODUCTS: [&str; 3] = ["gmail", "drive", "calendar"];
