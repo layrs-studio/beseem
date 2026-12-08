@@ -221,6 +221,7 @@ export const en = {
   "trigger.daily": "Every day at {time}",
   "trigger.eventOption": "When something happens…",
   "trigger.eventSource": "Event",
+  "trigger.anyConnector": "every account",
   "trigger.eventFiltered": "{event}, if “{filter}”",
   "trigger.filterPlaceholder": "Filter (optional): from:@supplier.com invoice",
   "event.mail.new": "New e-mail",
