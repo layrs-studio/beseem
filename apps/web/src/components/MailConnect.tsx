@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { t } from "../i18n/index.ts";
 import { store } from "../state/store.ts";
 import { Icon } from "./icons.tsx";
@@ -6,15 +6,19 @@ import { Button, Dialog, ErrorNote, Spinner, errorMessage } from "./ui.tsx";
 
 /** Google's page to create an app password (needs two-step verification). */
 const GOOGLE_APP_PASSWORDS = "https://myaccount.google.com/apppasswords";
+/** Apple's account page (Sign-In and Security, then App-Specific Passwords). */
+const APPLE_ACCOUNT = "https://account.apple.com/account/manage";
+/** How often the clipboard is looked at while the dialog is open. */
+const CLIPBOARD_EVERY_MS = 1500;
 
 function domainOf(address: string): string {
   return address.trim().toLowerCase().split("@")[1] ?? "";
 }
 
 /** Where to create an app password, for the provider of an address. */
-function helpFor(domain: string): { text: string; link?: string } {
-  if (domain === "gmail.com" || domain === "googlemail.com") return { text: t("mail.howGmail"), link: GOOGLE_APP_PASSWORDS };
-  if (domain === "icloud.com" || domain === "me.com" || domain === "mac.com") return { text: t("mail.howIcloud") };
+function helpFor(domain: string): { text: string; link?: string; linkLabel?: string } {
+  if (domain === "gmail.com" || domain === "googlemail.com") return { text: t("mail.howGmail"), link: GOOGLE_APP_PASSWORDS, linkLabel: t("mail.openGmail") };
+  if (domain === "icloud.com" || domain === "me.com" || domain === "mac.com") return { text: t("mail.howIcloud"), link: APPLE_ACCOUNT, linkLabel: t("mail.openIcloud") };
   return { text: t("mail.howOther") };
 }
 
@@ -64,6 +68,52 @@ export function ConnectMailDialog({
     }
   };
 
+  // The app password the user copies is picked up by Beseem (never by this page): what
+  // the clipboard held when the dialog opened is ignored, a refused one is not retried.
+  const latest = useRef({ address, password, servers, imapHost, smtpHost, busy });
+  latest.current = { address, password, servers, imapHost, smtpHost, busy };
+  useEffect(() => {
+    let stopped = false;
+    let polling = false;
+    const mailbox = () => {
+      const v = latest.current;
+      return {
+        address: v.address,
+        password: "",
+        imapHost: v.servers && v.imapHost.trim() ? v.imapHost.trim() : null,
+        smtpHost: v.servers && v.smtpHost.trim() ? v.smtpHost.trim() : null,
+      };
+    };
+    const started = store.rpc.call("mail.clipboard", { workspaceId, connectorId, mailbox: mailbox(), start: true }).catch(() => undefined);
+    const timer = window.setInterval(() => {
+      const v = latest.current;
+      if (stopped || polling || v.busy || v.password.trim()) return;
+      polling = true;
+      void started
+        .then(() => store.rpc.call("mail.clipboard", { workspaceId, connectorId, mailbox: mailbox(), start: false }))
+        .then(
+          (result) => {
+            if (!stopped && result.connector) onClose();
+          },
+          (e) => {
+            if (stopped) return;
+            const code = e instanceof Error ? e.message : "";
+            if (code === "mail_hosts_needed") setServers(true);
+            setError(errorMessage(e));
+          },
+        )
+        .finally(() => {
+          polling = false;
+        });
+    }, CLIPBOARD_EVERY_MS);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+    };
+    // Watches once per dialog; the latest values are read through `latest`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const useGoogle = () => {
     setImapHost("imap.gmail.com");
     setSmtpHost("smtp.gmail.com");
@@ -102,13 +152,18 @@ export function ConnectMailDialog({
             placeholder="xxxx xxxx xxxx xxxx"
           />
           <span className="muted small">{help.text}</span>
+          {!password && (
+            <span className="muted small row gap">
+              <Icon name="copy" size={13} /> {t("mail.clipboardWatch")}
+            </span>
+          )}
           {help.link && (
             <button
               type="button"
               className="link-btn small align-start"
               onClick={() => void store.rpc.call("system.openExternal", { url: help.link ?? "" }).catch(() => undefined)}
             >
-              <Icon name="globe" size={13} /> {t("mail.openGmail")}
+              <Icon name="globe" size={13} /> {help.linkLabel}
             </button>
           )}
         </label>
