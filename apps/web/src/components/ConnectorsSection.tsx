@@ -200,7 +200,7 @@ function ConnectorCard({ connector, index }: { connector: Connector; index: numb
         {connector.lastError && !connector.paused && <ErrorLine error={connector.lastError} />}
         <ErrorNote error={error} />
       </div>
-      <div className="row gap">
+      <div className="row gap wrap connector-actions">
         {repairing && repairRun && (
           <Button size="sm" icon="chat" onClick={() => navigate({ name: "view", viewId: repairRun.viewId })}>
             {t("connectors.repairSee")}
