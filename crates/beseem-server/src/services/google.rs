@@ -708,7 +708,10 @@ impl Api<'_> {
         // Taken before asking, so a change made meanwhile is seen next time (twice at
         // worst: an item's key carries its update time, it is reported once).
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-        let Some(since) = cursor else { return Ok((now, vec![])) };
+        // Google refuses an `updatedMin` older than about four weeks: after a long break,
+        // start again from now.
+        let fresh = |c: &&str| chrono::DateTime::parse_from_rfc3339(c).is_ok_and(|t| chrono::Utc::now() - t.with_timezone(&chrono::Utc) < chrono::Duration::days(20));
+        let Some(since) = cursor.filter(fresh) else { return Ok((now, vec![])) };
         let mut url = self.url(&self.endpoints()?.calendar, &["calendars", "primary", "events"])?;
         url.query_pairs_mut()
             .append_pair("updatedMin", since)
