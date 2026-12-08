@@ -2774,3 +2774,119 @@ input[type="checkbox"] {
 .google-waiting p {
   margin: 0;
 }
+
+/* mailbox: pick the provider, then three numbered steps */
+.mail-providers {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 8px;
+}
+
+.mail-provider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  text-align: left;
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  cursor: pointer;
+  transition: border-color var(--fast), background var(--fast), transform var(--fast) var(--out);
+}
+
+.mail-provider:hover {
+  border-color: var(--line-strong);
+  background: var(--surface-2);
+}
+
+.mail-provider:active {
+  transform: scale(0.985);
+}
+
+.mail-provider:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--focus);
+}
+
+.mail-provider-mark {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  font-family: var(--font-serif);
+  font-size: 19px;
+  font-weight: 600;
+}
+
+.tone-sky { background: var(--sky-soft); color: var(--sky); }
+.tone-teal { background: var(--teal-soft); color: var(--teal); }
+.tone-honey { background: var(--honey-soft); color: var(--honey); }
+.tone-rose { background: var(--rose-soft); color: var(--rose); }
+.tone-sage { background: var(--sage-soft); color: var(--sage); }
+
+.mail-steps {
+  list-style: none;
+  counter-reset: step;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.mail-steps > li {
+  counter-increment: step;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-left: 38px;
+}
+
+.mail-steps > li::before {
+  content: counter(step);
+  position: absolute;
+  left: 0;
+  top: -1px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  font-size: 12.5px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.mail-steps > li:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  left: 11.5px;
+  top: 29px;
+  bottom: -14px;
+  width: 1px;
+  background: var(--line);
+}
+
+.mail-clip-wait {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 13px;
+  border-radius: 12px;
+  font-size: 13.5px;
+  color: var(--text-2);
+  background: var(--surface-2);
+}
+
+.mail-clip-wait .icon {
+  flex: none;
+  color: var(--accent);
+}

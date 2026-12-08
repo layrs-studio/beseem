@@ -52,6 +52,8 @@ fn main() {
             *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(started);
             WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
                 .title("Beseem")
+                // The page opens links through the server here: the window cannot open tabs.
+                .initialization_script("window.__BESEEM_DESKTOP__ = true;")
                 .inner_size(1280.0, 820.0)
                 .min_inner_size(720.0, 520.0)
                 .build()?;

@@ -2,6 +2,7 @@ import type { Account, LoginState, ProviderKind, RuntimeProgress, Workspace } fr
 import { useState } from "react";
 import { isKey, LOCALES, locale, setLocale, t, tm, type Key } from "../i18n/index.ts";
 import { newId, run, store, useStore } from "../state/store.ts";
+import { openExternal } from "../state/external.ts";
 import { ModelPicker } from "./ModelPicker.tsx";
 import { Button, Dialog, ErrorNote, IconButton, Select, Spinner, errorMessage } from "./ui.tsx";
 
@@ -75,8 +76,7 @@ function AccountRow({ account, onLogin }: { account: Account; onLogin: (a: Accou
 }
 
 /**
- * The sign-in page, opened in the system browser by the server (a desktop window cannot
- * open one itself). If that fails, the link can still be copied.
+ * The sign-in page, opened in a new tab (in the desktop window, in the system browser). If that fails, the link can still be copied.
  */
 function LoginLink({ url }: { url: string }) {
   const [error, setError] = useState<string | null>(null);
@@ -84,7 +84,7 @@ function LoginLink({ url }: { url: string }) {
   const open = async () => {
     setError(null);
     try {
-      await store.rpc.call("system.openExternal", { url });
+      await openExternal(url);
     } catch (e) {
       setError(errorMessage(e));
     }

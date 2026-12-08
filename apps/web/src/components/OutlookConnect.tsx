@@ -2,6 +2,7 @@ import type { Connector } from "@beseem/contracts";
 import { useEffect, useRef, useState } from "react";
 import { t } from "../i18n/index.ts";
 import { store, useStore } from "../state/store.ts";
+import { openExternal, reserveTab } from "../state/external.ts";
 import { Icon } from "./icons.tsx";
 import { Button, Dialog, ErrorNote, Spinner, errorMessage } from "./ui.tsx";
 
@@ -50,12 +51,14 @@ export function ConnectOutlookDialog({ workspaceId, connectorId, onClose }: { wo
   }, [url, done, onClose]);
   const start = async () => {
     setError(null);
+    const tab = reserveTab();
     try {
       opened.current = new Date().toISOString();
       const result = await store.rpc.call("microsoft.connect", { workspaceId, connectorId });
       setUrl(result.url);
-      await store.rpc.call("system.openExternal", { url: result.url });
+      await openExternal(result.url, tab);
     } catch (e) {
+      tab?.close();
       setError(errorMessage(e));
     }
   };
