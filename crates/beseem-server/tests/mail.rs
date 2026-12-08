@@ -382,17 +382,18 @@ async fn a_new_email_starts_the_tasks_listening_to_it_once() {
     assert_eq!(service.check_events().await, 0);
     assert!(fake.lock().unwrap().searches.is_empty());
 
-    let save = |id: &str, filter: &str| {
+    let save = |id: &str, connector_id: &str, filter: &str| {
         let result = h.dispatch(json!({
             "type": "view.task.save", "viewId": "v1", "author": "ai",
             "task": { "id": id, "label": "Factures", "instructions": "Range la facture.", "outputKey": id,
-                      "trigger": { "kind": "connector_event", "connectorId": connector.id, "event": "mail.new", "filter": filter },
+                      "trigger": { "kind": "connector_event", "connectorId": connector_id, "event": "mail.new", "filter": filter },
                       "model": { "mode": "fast" } }
         }));
         assert!(result.ok, "{result:?}");
     };
-    save("factures", "from:@fournisseur.fr");
-    save("tout", "");
+    save("factures", &connector.id, "from:@fournisseur.fr");
+    // "*": every mailbox of the workspace, this one included.
+    save("tout", "*", "");
     let task = h.view("v1").tasks.into_iter().find(|t| t.definition.id == "factures").unwrap();
     assert_eq!(task.definition.input.get("events").map(String::as_str), Some("json?"));
     let refused = h.dispatch(json!({
@@ -417,6 +418,9 @@ async fn a_new_email_starts_the_tasks_listening_to_it_once() {
     };
     assert_eq!(events_of("factures"), vec!["Facture F-119"]);
     assert_eq!(events_of("tout"), vec!["Facture F-119", "Réunion"]);
+    // Each item says which connector it comes from.
+    let tout = started.iter().find(|r| r.task_id.as_deref() == Some("tout")).unwrap();
+    assert!(tout.task_input.as_ref().unwrap()["events"].as_array().unwrap().iter().all(|e| e["connectorId"] == json!(connector.id)));
 
     // Checked again with nothing new: nothing starts.
     assert_eq!(service.check_events().await, 0);

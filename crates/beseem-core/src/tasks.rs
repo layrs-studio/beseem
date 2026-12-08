@@ -23,6 +23,8 @@ pub const MAX_LINKS_PER_VIEW: usize = 50;
 /// Task runs a view may start per day, whatever triggers them.
 pub const MAX_TASK_RUNS_PER_DAY: u32 = 200;
 pub const MIN_INTERVAL_MINUTES: u32 = 15;
+/// A connector_event trigger's connector meaning "every connector of the workspace".
+pub const ANY_CONNECTOR: &str = "*";
 /// Input field of a run started by connector events: the new items.
 pub const EVENTS_INPUT: &str = "events";
 
@@ -48,7 +50,8 @@ pub enum TaskTrigger {
     Daily { time: String },
     /// When something happens in a connector of the workspace (`event`: "mail.new"…),
     /// checked every minute while Beseem is open. The run gets the new items in its
-    /// `events` input; `filter` keeps only matching ones, without any AI.
+    /// `events` input; `filter` keeps only matching ones, without any AI. `connector_id`
+    /// "*" ([`ANY_CONNECTOR`]) listens to every connector of the workspace reporting `event`.
     #[serde(rename_all = "camelCase")]
     ConnectorEvent {
         connector_id: String,
@@ -242,7 +245,7 @@ impl TaskDefinition {
             TaskTrigger::ConnectorEvent { connector_id, event, filter } => {
                 // A built-in connector's event, or one a website connector's script declares.
                 let known = crate::connectors::CONNECTOR_EVENTS.iter().any(|(kind, _)| kind == event) || (is_valid_id(event) && event.len() <= 40);
-                if !is_valid_id(connector_id) || !known {
+                if !(is_valid_id(connector_id) || connector_id == ANY_CONNECTOR) || !known {
                     return Err(invalid("rejection.invalid_event"));
                 }
                 if filter.chars().count() > 300 {

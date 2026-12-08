@@ -64,17 +64,24 @@ impl ConnectorService {
             for view in s.views().into_iter().filter(|v| v.archived_at.is_none() && live.contains(&v.workspace_id)) {
                 for task in view.tasks.iter().filter(|t| t.definition.enabled) {
                     let TaskTrigger::ConnectorEvent { connector_id, event, filter } = &task.definition.trigger else { continue };
-                    let Some(connector) = s.connector(connector_id) else { continue };
-                    let usable = connector.workspace_id == view.workspace_id
-                        && !connector.paused
-                        && !connector.service.as_ref().is_some_and(|svc| svc.needs_reconnect)
-                        && connector.events().contains(&event.as_str());
-                    if usable {
-                        out.entry((connector_id.clone(), event.clone())).or_default().push(Listener {
-                            view_id: view.id.clone(),
-                            task_id: task.definition.id.clone(),
-                            filter: filter.clone(),
-                        });
+                    // "*": every connector of the view's workspace that reports the event.
+                    let connectors = if connector_id == beseem_core::tasks::ANY_CONNECTOR {
+                        s.connectors().into_iter().filter(|c| c.workspace_id == view.workspace_id).collect()
+                    } else {
+                        s.connector(connector_id).into_iter().collect::<Vec<_>>()
+                    };
+                    for connector in connectors {
+                        let usable = connector.workspace_id == view.workspace_id
+                            && !connector.paused
+                            && !connector.service.as_ref().is_some_and(|svc| svc.needs_reconnect)
+                            && connector.events().contains(&event.as_str());
+                        if usable {
+                            out.entry((connector.id.clone(), event.clone())).or_default().push(Listener {
+                                view_id: view.id.clone(),
+                                task_id: task.definition.id.clone(),
+                                filter: filter.clone(),
+                            });
+                        }
                     }
                 }
             }
@@ -232,7 +239,9 @@ impl ConnectorService {
             let ids: Vec<&str> = batch.iter().map(|e| e.id.as_str()).collect();
             let digest = sha2::Sha256::digest(format!("{}:{}:{}", listener.view_id, listener.task_id, ids.join(",")));
             let hash: String = digest.iter().take(16).map(|b| format!("{b:02x}")).collect();
-            let input = json!({ beseem_core::tasks::EVENTS_INPUT: batch.iter().map(|e| json!({ "kind": e.kind, "data": e.data })).collect::<Vec<_>>() });
+            // The connector comes with each item: a task listening to every connector
+            // needs it to read or answer the item.
+            let input = json!({ beseem_core::tasks::EVENTS_INPUT: batch.iter().map(|e| json!({ "kind": e.kind, "connectorId": e.connector_id, "data": e.data })).collect::<Vec<_>>() });
             let result = self.orch.dispatch(json!({
                 "type": "view.task.run", "commandId": format!("event-{hash}"),
                 "viewId": listener.view_id, "taskId": listener.task_id, "runId": format!("run-event-{hash}"), "input": input,

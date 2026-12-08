@@ -104,10 +104,17 @@ function TriggerFields({ value, onChange, workspaceId }: { value: TaskTrigger; o
             label={t("trigger.eventSource")}
             icon="bolt"
             value={sourceKey(value.connectorId, value.event)}
-            options={sources.map(({ connector, event }) => ({
-              value: sourceKey(connector.id, event),
-              label: `${eventLabel(event, connector)} · ${connector.service?.account ?? connector.name}`,
-            }))}
+            options={[
+              // An event of every connector reporting it, those connected later too.
+              ...[...new Set(sources.filter(({ connector }) => connector.service).map(({ event }) => event))].map((event) => ({
+                value: sourceKey("*", event),
+                label: `${eventLabel(event)} · ${t("trigger.anyConnector")}`,
+              })),
+              ...sources.map(({ connector, event }) => ({
+                value: sourceKey(connector.id, event),
+                label: `${eventLabel(event, connector)} · ${connector.service?.account ?? connector.name}`,
+              })),
+            ]}
             onChange={(next) => {
               const [connectorId = "", event = ""] = next.split("|");
               onChange({ ...value, connectorId, event });

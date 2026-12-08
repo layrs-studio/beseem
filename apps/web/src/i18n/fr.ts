@@ -218,6 +218,7 @@ export const fr = {
   "trigger.daily": "Chaque jour à {time}",
   "trigger.eventOption": "Quand il se passe…",
   "trigger.eventSource": "Événement",
+  "trigger.anyConnector": "tous les comptes",
   "trigger.eventFiltered": "{event}, si « {filter} »",
   "trigger.filterPlaceholder": "Filtre (facultatif) : from:@fournisseur.fr facture",
   "event.mail.new": "Nouveau mail",
