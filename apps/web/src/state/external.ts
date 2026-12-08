@@ -1,7 +1,7 @@
 import { store } from "./store.ts";
 
 /** The desktop window marks itself (see apps/desktop): there, the page cannot open tabs. */
-const isDesktop = () => Boolean((window as { __BESEEM_DESKTOP__?: boolean }).__BESEEM_DESKTOP__);
+export const isDesktop = () => Boolean((window as { __BESEEM_DESKTOP__?: boolean }).__BESEEM_DESKTOP__);
 
 /**
  * A tab opened during the click itself, before an await: browsers block a tab opened

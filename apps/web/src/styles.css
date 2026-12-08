@@ -2890,3 +2890,18 @@ input[type="checkbox"] {
   flex: none;
   color: var(--accent);
 }
+
+/* a connector's actions go under its description when the card is narrow */
+.connector-card {
+  flex-wrap: wrap;
+}
+
+.connector-card > .grow {
+  flex: 1 1 280px;
+  min-width: 0;
+}
+
+.connector-actions {
+  justify-content: flex-end;
+  margin-left: auto;
+}

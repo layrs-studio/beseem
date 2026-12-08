@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { t } from "../i18n/index.ts";
 import { store } from "../state/store.ts";
-import { openExternal } from "../state/external.ts";
+import { isDesktop, openExternal } from "../state/external.ts";
 import { Icon } from "./icons.tsx";
 import { ConnectOutlookDialog, isMicrosoftAddress, useMicrosoftConfigured } from "./OutlookConnect.tsx";
 import { Button, Dialog, ErrorNote, Spinner, errorMessage } from "./ui.tsx";
@@ -39,6 +39,12 @@ const PROVIDERS: Provider[] = [
 ];
 
 const providerOf = (id: ProviderId) => PROVIDERS.find((p) => p.id === id) as Provider;
+
+/** An app password as providers show it: four groups of four, or sixteen letters. */
+function looksLikeAppPassword(text: string): boolean {
+  const s = text.trim();
+  return /^[A-Za-z0-9]{4}([ -])[A-Za-z0-9]{4}\1[A-Za-z0-9]{4}\1[A-Za-z0-9]{4}$/.test(s) || /^[a-z]{16}$/.test(s);
+}
 
 function domainOf(address: string): string {
   return address.trim().toLowerCase().split("@")[1] ?? "";
@@ -103,11 +109,11 @@ export function ConnectMailDialog({
     setError(errorMessage(e));
   };
 
-  const connect = async () => {
+  const connect = async (pw = password) => {
     setError(null);
     setBusy(true);
     try {
-      const mailbox = { address, password, ...hosts({ providerId, servers, imapHost, smtpHost }) };
+      const mailbox = { address: latest.current.address, password: pw, ...hosts(latest.current) };
       await store.rpc.call("mail.connect", { workspaceId, connectorId, mailbox });
       setPassword("");
       onClose();
@@ -117,6 +123,45 @@ export function ConnectMailDialog({
       setBusy(false);
     }
   };
+
+  // In a browser the page reads the clipboard itself: Beseem may run on another machine,
+  // whose clipboard is not the user's. Tried when the user comes back to the tab (the
+  // browser may ask once), or on a click where reading without asking is refused.
+  const browser = !isDesktop();
+  const tried = useRef(new Set<string>());
+  const fromClipboard = async (clicked: boolean) => {
+    const v = latest.current;
+    if (v.busy || v.password.trim() || !v.address.includes("@") || !v.providerId || v.providerId === "outlook") return;
+    let text = "";
+    try {
+      text = (await navigator.clipboard.readText()).trim();
+    } catch {
+      if (clicked) setError(t("mail.clipboardBlocked"));
+      return;
+    }
+    if (!looksLikeAppPassword(text)) {
+      if (clicked) setError(t("mail.clipboardEmpty"));
+      return;
+    }
+    if (tried.current.has(text) && !clicked) return;
+    tried.current.add(text);
+    setPassword(text);
+    await connect(text);
+  };
+  const clipboardRef = useRef(fromClipboard);
+  clipboardRef.current = fromClipboard;
+  useEffect(() => {
+    if (!browser) return;
+    const back = () => {
+      if (document.visibilityState === "visible") void clipboardRef.current(false);
+    };
+    window.addEventListener("focus", back);
+    document.addEventListener("visibilitychange", back);
+    return () => {
+      window.removeEventListener("focus", back);
+      document.removeEventListener("visibilitychange", back);
+    };
+  }, [browser]);
 
   // The app password the user copies is picked up by Beseem (never by this page): what
   // the clipboard held when the dialog opened is ignored, a refused one is not retried.
@@ -274,11 +319,18 @@ export function ConnectMailDialog({
                 <>
                   <div className="mail-clip-wait">
                     {busy ? <Spinner /> : <Icon name="copy" size={15} />}
-                    <span>{t(busy ? "mail.checking" : "mail.step.copyHint")}</span>
+                    <span>{t(busy ? "mail.checking" : browser ? "mail.step.copyHintBrowser" : "mail.step.copyHint")}</span>
                   </div>
-                  <button type="button" className="link-btn small align-start" onClick={() => setTyping(true)}>
-                    {t("mail.step.paste")}
-                  </button>
+                  <div className="row wrap gap">
+                    {browser && (
+                      <Button type="button" size="sm" icon="copy" disabled={busy || !address.includes("@")} onClick={() => void fromClipboard(true)}>
+                        {t("mail.step.pasteClipboard")}
+                      </Button>
+                    )}
+                    <button type="button" className="link-btn small" onClick={() => setTyping(true)}>
+                      {t("mail.step.paste")}
+                    </button>
+                  </div>
                 </>
               )}
             </li>
