@@ -17,6 +17,7 @@ export type { Connector } from "./Connector";
 export type { ConnectorAction } from "./ConnectorAction";
 export type { ConnectorActionKind } from "./ConnectorActionKind";
 export type { ConnectorConfirmation } from "./ConnectorConfirmation";
+export type { ConnectorEvent } from "./ConnectorEvent";
 export type { ConnectorManifest } from "./ConnectorManifest";
 export type { ConnectorRun } from "./ConnectorRun";
 export type { ConnectorRunStatus } from "./ConnectorRunStatus";

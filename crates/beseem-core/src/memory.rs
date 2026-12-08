@@ -56,7 +56,8 @@ impl MemoryModel {
             | DomainEvent::ConnectorUpserted { .. }
             | DomainEvent::ConnectorRemoved { .. }
             | DomainEvent::ConnectorRunRecorded { .. }
-            | DomainEvent::ConnectorConfirmationUpserted { .. } => {}
+            | DomainEvent::ConnectorConfirmationUpserted { .. }
+            | DomainEvent::ConnectorEventsDetected { .. } => {}
         }
     }
 

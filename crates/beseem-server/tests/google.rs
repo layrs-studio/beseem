@@ -2,7 +2,7 @@
 
 mod common;
 
-use axum::extract::{Form, Path, State};
+use axum::extract::{Form, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -27,6 +27,11 @@ struct Fake {
     events: Vec<Value>,
     ranges: Vec<String>,
     revoked: Vec<String>,
+    /// Calendar events changed since the last check, and the `updatedMin` asked.
+    changed: Vec<Value>,
+    updated_min: Vec<String>,
+    /// Drive changes after page token "p1".
+    drive_changes: Vec<Value>,
 }
 type Shared = Arc<Mutex<Fake>>;
 
@@ -134,6 +139,32 @@ async fn add_event(State(fake): State<Shared>, headers: HeaderMap, Json(body): J
     Json(json!({ "id": "e1", "htmlLink": "https://calendar.google.com/e1" })).into_response()
 }
 
+async fn changed_events(State(fake): State<Shared>, headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
+    if !authorized(&fake, &headers) {
+        return unauthorized();
+    }
+    let mut fake = fake.lock().unwrap();
+    fake.updated_min.push(q.get("updatedMin").cloned().unwrap_or_default());
+    Json(json!({ "items": fake.changed })).into_response()
+}
+
+async fn start_token(State(fake): State<Shared>, headers: HeaderMap) -> Response {
+    if !authorized(&fake, &headers) {
+        return unauthorized();
+    }
+    Json(json!({ "startPageToken": "p1" })).into_response()
+}
+
+async fn changes(State(fake): State<Shared>, headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
+    if !authorized(&fake, &headers) {
+        return unauthorized();
+    }
+    let fake = fake.lock().unwrap();
+    let list = if q.get("pageToken").map(String::as_str) == Some("p1") { fake.drive_changes.clone() } else { vec![] };
+    let next = if list.is_empty() { q.get("pageToken").cloned().unwrap_or_default() } else { "p2".into() };
+    Json(json!({ "changes": list, "newStartPageToken": next })).into_response()
+}
+
 async fn start_fake() -> (String, Shared) {
     let fake: Shared = Arc::default();
     let app = Router::new()
@@ -145,7 +176,9 @@ async fn start_fake() -> (String, Shared) {
         .route("/gmail/v1/users/me/messages/{id}", get(message))
         .route("/sheets/v4/spreadsheets/{id}", get(spreadsheet))
         .route("/sheets/v4/spreadsheets/{id}/values/{range}", get(values))
-        .route("/calendar/v3/calendars/primary/events", post(add_event))
+        .route("/calendar/v3/calendars/primary/events", post(add_event).get(changed_events))
+        .route("/drive/v3/changes/startPageToken", get(start_token))
+        .route("/drive/v3/changes", get(changes))
         .with_state(fake.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
@@ -348,5 +381,49 @@ async fn the_ai_asks_for_google_with_a_card_once_and_not_when_connected() {
     h.wait_run("r2", RunStatus::Completed).await;
     let google_card = |i: &Item| i.kind == ItemKind::ServiceRequest && i.message.as_ref().is_some_and(|m| m.params["provider"] == "google");
     assert!(!h.items("v2").iter().any(google_card), "already connected: no card");
+    h.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn calendar_and_drive_changes_start_the_tasks_listening_to_them() {
+    let (base, fake) = start_fake().await;
+    let h = harness_config(|c| c.google = Some(GoogleConfig { client_id: "cid".into(), client_secret: "cs".into(), endpoints: Endpoints::under(&base), restricted: false })).await;
+    let (ws, _) = h.setup_workspace("Compta").await;
+    let service = h.app.connectors.clone();
+    let products: Vec<String> = ["drive", "calendar"].map(String::from).to_vec();
+    let q = query(&service.google_authorize(&ws, &products, None, "http://127.0.0.1:9/oauth/google").unwrap());
+    let google = service.google_callback(&q["state"], "code-1").await.unwrap();
+    assert_eq!(google.events(), vec!["calendar.changed", "drive.changed"]);
+    assert!(h.create_view(&ws, "v1", "r1", "Agenda").ok);
+    h.drain().await;
+    for (id, event) in [("agenda", "calendar.changed"), ("fichiers", "drive.changed")] {
+        let result = h.dispatch(json!({
+            "type": "view.task.save", "viewId": "v1", "author": "ai",
+            "task": { "id": id, "label": id, "instructions": "x", "outputKey": id,
+                      "trigger": { "kind": "connector_event", "connectorId": google.id, "event": event }, "model": { "mode": "fast" } }
+        }));
+        assert!(result.ok, "{result:?}");
+    }
+
+    // First check: where things are now, nothing reported.
+    assert_eq!(service.check_events().await, 0);
+    assert_eq!(h.app.orch.read(|s| s.connector_cursor(&google.id, "drive.changed")).as_deref(), Some("p1"));
+    assert!(fake.lock().unwrap().updated_min.is_empty(), "the calendar is not asked the first time");
+
+    {
+        let mut fake = fake.lock().unwrap();
+        fake.changed = vec![json!({ "id": "e7", "summary": "Point compta", "status": "confirmed", "updated": "2026-12-08T10:00:00Z", "start": { "dateTime": "2026-12-09T14:00:00+01:00" }, "end": { "dateTime": "2026-12-09T15:00:00+01:00" } })];
+        fake.drive_changes = vec![json!({ "fileId": "f1", "time": "2026-12-08T10:01:00Z", "file": { "name": "Budget 2027", "mimeType": "application/vnd.google-apps.spreadsheet", "modifiedTime": "2026-12-08T10:01:00Z" } })];
+    }
+    assert_eq!(service.check_events().await, 2);
+    assert_eq!(fake.lock().unwrap().updated_min.len(), 1);
+    let runs = h.app.orch.read(|s| s.last_task_runs("v1"));
+    let first = |task: &str| runs.iter().find(|r| r.task_id.as_deref() == Some(task)).unwrap().task_input.as_ref().unwrap()["events"][0]["data"].clone();
+    assert_eq!((first("agenda")["title"].as_str(), first("agenda")["start"].as_str()), (Some("Point compta"), Some("2026-12-09T14:00:00+01:00")));
+    assert_eq!((first("fichiers")["name"].as_str(), first("fichiers")["type"].as_str()), (Some("Budget 2027"), Some("spreadsheet")));
+    assert_eq!(h.app.orch.read(|s| s.connector_cursor(&google.id, "drive.changed")).as_deref(), Some("p2"));
+
+    // The same calendar change seen again (the time window overlaps): reported once.
+    assert_eq!(service.check_events().await, 0);
     h.close().await;
 }

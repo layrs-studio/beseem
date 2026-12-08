@@ -2,5 +2,6 @@
 
 pub mod browser;
 pub mod engine;
+pub mod events;
 pub mod service;
 pub mod totp;

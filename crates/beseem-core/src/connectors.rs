@@ -173,6 +173,59 @@ pub struct ConnectorRun {
     pub finished_at: String,
 }
 
+/// Events built-in connectors can report, and the product each one needs.
+pub const CONNECTOR_EVENTS: &[(&str, &str)] = &[
+    ("mail.new", crate::services::MAIL_PRODUCT),
+    ("calendar.changed", "calendar"),
+    ("drive.changed", "drive"),
+];
+
+impl Connector {
+    /// The events this connector can report (its connected products).
+    pub fn events(&self) -> Vec<&'static str> {
+        let products = self.service.as_ref().map(|s| s.products.as_slice()).unwrap_or_default();
+        CONNECTOR_EVENTS.iter().filter(|(_, product)| products.iter().any(|p| p == product)).map(|(kind, _)| *kind).collect()
+    }
+}
+
+/// Something that happened in a connector: a new e-mail, a changed calendar event…
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ConnectorEvent {
+    pub id: String,
+    pub connector_id: String,
+    pub kind: String,
+    /// Same key, same item: reported once.
+    pub key: String,
+    /// What a task or a canvas gets (an e-mail's sender and subject, an event's title…).
+    #[ts(type = "unknown")]
+    pub data: serde_json::Value,
+    pub at: String,
+}
+
+/// Whether an event's data matches a filter, without any AI. Every word must match:
+/// `field:value` looks in that field, a bare word in any field. Case is ignored.
+pub fn event_matches(filter: &str, data: &serde_json::Value) -> bool {
+    fn text(value: &serde_json::Value) -> String {
+        match value {
+            serde_json::Value::String(s) => s.to_lowercase(),
+            serde_json::Value::Null => String::new(),
+            other => other.to_string().to_lowercase(),
+        }
+    }
+    filter.split_whitespace().all(|word| {
+        let word = word.to_lowercase();
+        match word.split_once(':') {
+            Some((field, value)) if !field.is_empty() && data.get(field).is_some() => text(&data[field]).contains(value),
+            _ => match data {
+                serde_json::Value::Object(map) => map.values().any(|v| text(v).contains(&word)),
+                other => text(other).contains(&word),
+            },
+        }
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
@@ -207,6 +260,17 @@ pub struct ConnectorConfirmation {
 #[cfg(test)]
 mod tests {
     use super::is_site_unreachable;
+
+    #[test]
+    fn filters_match_without_any_ai() {
+        use super::event_matches;
+        let mail = serde_json::json!({ "from": "Anne <anne@fournisseur.fr>", "subject": "Facture F-118", "snippet": "Montant" });
+        assert!(event_matches("", &mail));
+        assert!(event_matches("from:@fournisseur.fr facture", &mail));
+        assert!(event_matches("subject:F-118", &mail));
+        assert!(!event_matches("from:@autre.fr", &mail));
+        assert!(!event_matches("facture devis", &mail));
+    }
 
     #[test]
     fn a_site_that_does_not_answer_is_not_a_script_bug() {

@@ -181,6 +181,9 @@ impl App {
                 let worker = app.worker.clone();
                 app.executor.reconcile(|key| worker.status_of(key));
                 app.schedule_tasks(chrono::Local::now());
+                // Connector events: checked in the background, one check at a time.
+                let connectors = app.connectors.clone();
+                tokio::spawn(async move { connectors.check_events().await });
                 if ticks.is_multiple_of(60) {
                     // The event log is a replay buffer: keep a week of it.
                     let _ = app.orch.prune_events(chrono::Duration::days(7), 1000);
@@ -206,7 +209,7 @@ impl App {
         for view in views {
             for task in view.tasks.iter().filter(|t| t.definition.enabled) {
                 let slot = match &task.definition.trigger {
-                    TaskTrigger::Manual => continue,
+                    TaskTrigger::Manual | TaskTrigger::ConnectorEvent { .. } => continue,
                     TaskTrigger::Interval { minutes } => format!("i{minutes}:{}", epoch_minutes / i64::from((*minutes).max(1))),
                     TaskTrigger::Daily { time } => match parse_time(time) {
                         Some(at) if local_minutes >= at => format!("d{time}:{}", now.format("%Y-%m-%d")),

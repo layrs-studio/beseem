@@ -317,6 +317,19 @@ impl GoogleClient {
     }
 }
 
+impl GoogleClient {
+    /// What changed since `cursor` for an event kind ("calendar.changed", "drive.changed"),
+    /// and the new cursor. Without a cursor it only says where things are now.
+    pub async fn poll(&self, connector_id: &str, refresh_token: &str, kind: &str, cursor: Option<&str>) -> GResult<(String, Vec<Value>)> {
+        let api = Api { client: self, connector_id, refresh_token };
+        match kind {
+            "calendar.changed" => api.calendar_changes(cursor).await,
+            "drive.changed" => api.drive_changes(cursor).await,
+            other => Err(GoogleError::Failed(format!("unknown event {other}"))),
+        }
+    }
+}
+
 /// The calls of one run.
 struct Api<'a> {
     client: &'a GoogleClient,
@@ -688,6 +701,72 @@ impl Api<'_> {
                 })
                 .collect(),
         ))
+    }
+
+    /// Events added, changed or cancelled since the cursor (a time), at most 50.
+    async fn calendar_changes(&self, cursor: Option<&str>) -> GResult<(String, Vec<Value>)> {
+        // Taken before asking, so a change made meanwhile is seen next time (twice at
+        // worst: an item's key carries its update time, it is reported once).
+        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let Some(since) = cursor else { return Ok((now, vec![])) };
+        let mut url = self.url(&self.endpoints()?.calendar, &["calendars", "primary", "events"])?;
+        url.query_pairs_mut()
+            .append_pair("updatedMin", since)
+            .append_pair("showDeleted", "true")
+            .append_pair("singleEvents", "true")
+            .append_pair("orderBy", "updated")
+            .append_pair("maxResults", "50");
+        let list = self.json(Method::GET, url, Body::None).await?;
+        let items = list["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|e| {
+                json!({
+                    "id": e["id"], "title": e["summary"], "status": e["status"], "updated": e["updated"],
+                    "start": e["start"]["dateTime"].as_str().or(e["start"]["date"].as_str()),
+                    "end": e["end"]["dateTime"].as_str().or(e["end"]["date"].as_str()),
+                    "location": e["location"], "link": e["htmlLink"],
+                    "organizer": e["organizer"]["email"],
+                })
+            })
+            .collect();
+        Ok((now, items))
+    }
+
+    /// Files Beseem can see that changed since the cursor (Drive's page token), at most 50.
+    async fn drive_changes(&self, cursor: Option<&str>) -> GResult<(String, Vec<Value>)> {
+        let drive = self.endpoints()?.drive.clone();
+        let Some(token) = cursor else {
+            let mut url = self.url(&drive, &["changes", "startPageToken"])?;
+            url.query_pairs_mut().append_pair("supportsAllDrives", "true");
+            let start = self.json(Method::GET, url, Body::None).await?;
+            let token = start["startPageToken"].as_str().ok_or_else(|| GoogleError::Failed("Drive gave no start token".into()))?;
+            return Ok((token.to_string(), vec![]));
+        };
+        let mut url = self.url(&drive, &["changes"])?;
+        url.query_pairs_mut()
+            .append_pair("pageToken", token)
+            .append_pair("pageSize", "50")
+            .append_pair("supportsAllDrives", "true")
+            .append_pair("includeItemsFromAllDrives", "true")
+            .append_pair("fields", "nextPageToken,newStartPageToken,changes(fileId,removed,time,file(name,mimeType,modifiedTime,webViewLink,trashed))");
+        let list = self.json(Method::GET, url, Body::None).await?;
+        // More pages: the next check carries on from there.
+        let next = list["newStartPageToken"].as_str().or(list["nextPageToken"].as_str()).unwrap_or(token).to_string();
+        let items = list["changes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|c| {
+                let removed = c["removed"].as_bool().unwrap_or(false) || c["file"]["trashed"].as_bool().unwrap_or(false);
+                json!({
+                    "id": c["fileId"], "name": c["file"]["name"], "type": file_type(c["file"]["mimeType"].as_str().unwrap_or_default()),
+                    "modified": c["file"]["modifiedTime"].as_str().or(c["time"].as_str()), "link": c["file"]["webViewLink"], "removed": removed,
+                })
+            })
+            .collect();
+        Ok((next, items))
     }
 
     async fn calendar_create(&self, input: &Value) -> GResult<Value> {

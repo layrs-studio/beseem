@@ -2,6 +2,7 @@
 import type { Account } from "./Account";
 import type { Connector } from "./Connector";
 import type { ConnectorConfirmation } from "./ConnectorConfirmation";
+import type { ConnectorEvent } from "./ConnectorEvent";
 import type { ConnectorRun } from "./ConnectorRun";
 import type { Item } from "./Item";
 import type { MemoryEdge } from "./MemoryEdge";
@@ -12,4 +13,4 @@ import type { View } from "./View";
 import type { ViewVersionInfo } from "./ViewVersionInfo";
 import type { Workspace } from "./Workspace";
 
-export type DomainEvent = { "type": "workspace.upserted", workspace: Workspace, } | { "type": "account.upserted", account: Account, } | { "type": "account.removed", accountId: string, } | { "type": "view.upserted", view: View, } | { "type": "view.version.added", version: ViewVersionInfo, } | { "type": "run.upserted", run: Run, } | { "type": "item.upserted", item: Item, } | { "type": "view.store.changed", viewId: string, key: string, } | { "type": "memory.node.upserted", node: MemoryNode, } | { "type": "memory.node.removed", workspaceId: string, nodeId: string, } | { "type": "memory.edge.upserted", edge: MemoryEdge, } | { "type": "memory.edge.removed", workspaceId: string, edgeId: string, } | { "type": "login.upserted", login: SiteLogin, } | { "type": "login.removed", loginId: string, } | { "type": "connector.upserted", connector: Connector, } | { "type": "connector.removed", connectorId: string, } | { "type": "connector.run.recorded", run: ConnectorRun, } | { "type": "connector.confirmation.upserted", confirmation: ConnectorConfirmation, };
+export type DomainEvent = { "type": "workspace.upserted", workspace: Workspace, } | { "type": "account.upserted", account: Account, } | { "type": "account.removed", accountId: string, } | { "type": "view.upserted", view: View, } | { "type": "view.version.added", version: ViewVersionInfo, } | { "type": "run.upserted", run: Run, } | { "type": "item.upserted", item: Item, } | { "type": "view.store.changed", viewId: string, key: string, } | { "type": "memory.node.upserted", node: MemoryNode, } | { "type": "memory.node.removed", workspaceId: string, nodeId: string, } | { "type": "memory.edge.upserted", edge: MemoryEdge, } | { "type": "memory.edge.removed", workspaceId: string, edgeId: string, } | { "type": "login.upserted", login: SiteLogin, } | { "type": "login.removed", loginId: string, } | { "type": "connector.upserted", connector: Connector, } | { "type": "connector.removed", connectorId: string, } | { "type": "connector.run.recorded", run: ConnectorRun, } | { "type": "connector.confirmation.upserted", confirmation: ConnectorConfirmation, } | { "type": "connector.events.detected", connectorId: string, kind: string, cursor: string, events: Array<ConnectorEvent>, };

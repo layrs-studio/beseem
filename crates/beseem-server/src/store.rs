@@ -73,6 +73,31 @@ impl<'c> Store<'c> {
         list
     }
 
+    /// Runs a task started today because of connector events.
+    pub fn event_runs_since(&self, view_id: &str, task_id: &str, since: &str) -> u32 {
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM runs WHERE view_id = ?1 AND created_at >= ?2 AND id LIKE 'run-event-%' AND json_extract(data, '$.taskId') = ?3",
+                params![view_id, since, task_id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0)
+    }
+
+    /// Where a connector's check for an event stopped last time.
+    pub fn connector_cursor(&self, connector_id: &str, kind: &str) -> Option<String> {
+        self.conn
+            .query_row("SELECT cursor FROM connector_cursors WHERE connector_id = ?1 AND kind = ?2", params![connector_id, kind], |r| r.get(0))
+            .ok()
+    }
+
+    /// Whether an item was already reported.
+    pub fn connector_event_seen(&self, connector_id: &str, kind: &str, key: &str) -> bool {
+        self.conn
+            .query_row("SELECT 1 FROM connector_events WHERE connector_id = ?1 AND kind = ?2 AND key = ?3", params![connector_id, kind, key], |_| Ok(()))
+            .is_ok()
+    }
+
     /// Connector calls waiting for the user's confirmation, oldest first.
     pub fn pending_confirmations(&self) -> Vec<ConnectorConfirmation> {
         self.many(
@@ -253,6 +278,21 @@ impl<'c> Store<'c> {
                 self.conn.execute("DELETE FROM connectors WHERE id = ?1", [connector_id])?;
                 self.conn.execute("DELETE FROM connector_versions WHERE connector_id = ?1", [connector_id])?;
                 self.conn.execute("DELETE FROM connector_runs WHERE connector_id = ?1", [connector_id])?;
+                self.conn.execute("DELETE FROM connector_cursors WHERE connector_id = ?1", [connector_id])?;
+                self.conn.execute("DELETE FROM connector_events WHERE connector_id = ?1", [connector_id])?;
+            }
+            DomainEvent::ConnectorEventsDetected { connector_id, kind, cursor, events } => {
+                self.conn.execute(
+                    "INSERT INTO connector_cursors (connector_id, kind, cursor) VALUES (?1, ?2, ?3) \
+                     ON CONFLICT(connector_id, kind) DO UPDATE SET cursor = excluded.cursor",
+                    params![connector_id, kind, cursor],
+                )?;
+                for event in events {
+                    self.conn.execute(
+                        "INSERT OR IGNORE INTO connector_events (id, connector_id, kind, key, at, data) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                        params![event.id, event.connector_id, event.kind, event.key, event.at, json(event)],
+                    )?;
+                }
             }
             DomainEvent::ConnectorConfirmationUpserted { confirmation } => {
                 self.conn.execute(
