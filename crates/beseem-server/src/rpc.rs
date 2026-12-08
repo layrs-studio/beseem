@@ -378,6 +378,7 @@ async fn handle(app: &Arc<App>, conn: &Conn, method: &str, params: Value) -> Res
                 logins: s.logins(),
                 connectors: s.connectors(),
                 pending_confirmations: s.pending_confirmations(),
+                sources: s.sources(),
                 active_runs: s.active_runs(),
             });
             serde_json::to_value(snapshot)?
@@ -529,6 +530,22 @@ async fn handle(app: &Arc<App>, conn: &Conn, method: &str, params: Value) -> Res
                 .approve(id_param(&params, "connectorId")?, &strings("hosts"), &strings("writes"))
                 .map_err(|e| rpc_error("refused", &e.to_string()))?;
             serde_json::to_value(connector)?
+        }
+        // A view's canvas reads a source of its workspace.
+        "sources.get" => {
+            let view_id = id_param(&params, "viewId")?;
+            let view = app.orch.read(|s| s.view(view_id)).ok_or_else(|| rpc_error("not_found", "View not found."))?;
+            let (source, data) = app.sources.read(&view.workspace_id, id_param(&params, "sourceId")?).map_err(|e| rpc_error("not_found", &e.to_string()))?;
+            json!({ "data": data, "syncedAt": source.synced_at, "status": source.status, "error": source.last_error })
+        }
+        "sources.sync" => {
+            let workspace_id = id_param(&params, "workspaceId")?;
+            let source = app.sources.sync(workspace_id, id_param(&params, "sourceId")?).await.map_err(|e| rpc_error("refused", &e.to_string()))?;
+            serde_json::to_value(source)?
+        }
+        "sources.remove" => {
+            app.sources.remove(id_param(&params, "workspaceId")?, id_param(&params, "sourceId")?).map_err(|e| rpc_error("refused", &e.to_string()))?;
+            json!({ "removed": true })
         }
         // An open canvas listens to a connector event (renewed every minute).
         "connectors.watch" => {

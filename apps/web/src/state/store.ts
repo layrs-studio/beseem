@@ -5,6 +5,7 @@ import type {
   Connector,
   ConnectorConfirmation,
   ConnectorEvent,
+  Source,
   DomainEvent,
   Item,
   LoginState,
@@ -54,6 +55,8 @@ export interface State {
   connectors: Record<string, Connector>;
   /** Connector calls waiting for the user's confirmation. */
   confirmations: Record<string, ConnectorConfirmation>;
+  /** Workspace sources, by "workspaceId/sourceId" (their data is read apart). */
+  sources: Record<string, Source>;
   /** Provider CLIs being downloaded or updated. */
   runtimes: Partial<Record<RuntimeProgress["provider"], RuntimeProgress>>;
   memory: Record<string, MemoryData>;
@@ -72,11 +75,14 @@ const initial: State = {
   siteLogins: {},
   connectors: {},
   confirmations: {},
+  sources: {},
   runtimes: {},
   memory: {},
 };
 
 const byId = <T extends { id: string }>(list: T[]) => Object.fromEntries(list.map((x) => [x.id, x]));
+
+export const sourceKey = (workspaceId: string, sourceId: string) => `${workspaceId}/${sourceId}`;
 
 type StoreChangeListener = (viewId: string, key: string) => void;
 
@@ -108,6 +114,7 @@ class AppStore {
   private readonly listeners = new Set<() => void>();
   private readonly storeChangeListeners = new Set<StoreChangeListener>();
   private readonly connectorEventListeners = new Set<(events: ConnectorEvent[]) => void>();
+  private readonly sourceListeners = new Set<(source: Source) => void>();
   private readonly openViews = new Set<string>();
   readonly rpc: RpcClient;
 
@@ -131,6 +138,12 @@ class AppStore {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   };
+
+  /** A source got new data (for open canvases). */
+  onSourceChange(listener: (source: Source) => void): () => void {
+    this.sourceListeners.add(listener);
+    return () => this.sourceListeners.delete(listener);
+  }
 
   /** New items a connector reported (for open canvases). */
   onConnectorEvents(listener: (events: ConnectorEvent[]) => void): () => void {
@@ -159,6 +172,7 @@ class AppStore {
       siteLogins: byId(snapshot.logins),
       connectors: byId(snapshot.connectors),
       confirmations: byId(snapshot.pendingConfirmations),
+      sources: Object.fromEntries(snapshot.sources.map((x) => [sourceKey(x.workspaceId, x.id), x])),
       runs,
     });
     await this.rpc.call("events.subscribe", { afterSequence: snapshot.sequence });
@@ -289,6 +303,18 @@ class AppStore {
       }
       case "connector.run.recorded":
         return;
+      case "source.upserted": {
+        const key = sourceKey(event.source.workspaceId, event.source.id);
+        const before = s.sources[key];
+        this.set({ sources: { ...s.sources, [key]: event.source } });
+        if (event.source.syncedAt && event.source.syncedAt !== before?.syncedAt) this.sourceListeners.forEach((l) => l(event.source));
+        return;
+      }
+      case "source.removed": {
+        const { [sourceKey(event.workspaceId, event.sourceId)]: _gone, ...sources } = s.sources;
+        this.set({ sources });
+        return;
+      }
       case "connector.events.detected":
         if (event.events.length > 0) this.connectorEventListeners.forEach((l) => l(event.events));
         return;

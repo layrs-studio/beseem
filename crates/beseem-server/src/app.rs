@@ -71,6 +71,7 @@ pub struct App {
     pub memory: Arc<MemoryService>,
     pub logins: Arc<crate::logins::LoginService>,
     pub connectors: Arc<crate::connectors::service::ConnectorService>,
+    pub sources: Arc<crate::sources::SourceService>,
     pub worker: Arc<EffectWorker<EffectRouter>>,
     base_url: Arc<Mutex<String>>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
@@ -120,6 +121,7 @@ impl App {
         let logins = Arc::new(crate::logins::LoginService::new(orch.clone(), vault));
         let connectors = Arc::new(crate::connectors::service::ConnectorService::new(orch.clone(), logins.clone(), config.data_dir.join("browsers"), config.google.clone()));
         connectors.expire_stale_confirmations()?;
+        let sources = Arc::new(crate::sources::SourceService::new(orch.clone(), connectors.clone()));
         let base_url = Arc::new(Mutex::new("http://127.0.0.1:0".to_string()));
         let executor = Arc::new(RunExecutor::new(
             orch.clone(),
@@ -148,7 +150,7 @@ impl App {
             Signal::InterruptRun(run_id) => interrupts.interrupt(&run_id),
             Signal::SteerRun(run_id) => interrupts.steer(&run_id),
         });
-        Ok(Arc::new(Self { _instance_lock: instance_lock, config, orch, gateway, runtimes, accounts, executor, memory, logins, connectors, worker, base_url, tasks: Mutex::new(Vec::new()) }))
+        Ok(Arc::new(Self { _instance_lock: instance_lock, config, orch, gateway, runtimes, accounts, executor, memory, logins, connectors, sources, worker, base_url, tasks: Mutex::new(Vec::new()) }))
     }
 
     pub fn base_url(&self) -> String {
@@ -184,6 +186,9 @@ impl App {
                 // Connector events: checked in the background, one check at a time.
                 let connectors = app.connectors.clone();
                 tokio::spawn(async move { connectors.check_events().await });
+                // Sources due for a refresh, in the background, one pass at a time.
+                let sources = app.sources.clone();
+                tokio::spawn(async move { sources.sync_due().await });
                 if ticks.is_multiple_of(60) {
                     // The event log is a replay buffer: keep a week of it.
                     let _ = app.orch.prune_events(chrono::Duration::days(7), 1000);

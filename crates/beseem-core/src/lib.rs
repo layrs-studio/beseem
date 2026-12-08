@@ -13,6 +13,7 @@ pub mod memory_graph;
 pub mod message;
 pub mod rpc;
 pub mod services;
+pub mod sources;
 pub mod tasks;
 
 pub use catalog::*;
@@ -25,6 +26,7 @@ pub use logins::*;
 pub use message::Message;
 pub use memory_graph::*;
 pub use services::{ConnectedService, ServiceProvider};
+pub use sources::{Source, SourceDefinition, SourceShape, SourceStatus};
 pub use tasks::*;
 
 /// A command refused by the decision step: a machine-readable `code` and a message

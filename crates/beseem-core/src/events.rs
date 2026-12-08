@@ -52,6 +52,11 @@ pub enum DomainEvent {
     /// A connector was checked for an event: where it is now (`cursor`), and what is new.
     #[serde(rename = "connector.events.detected", rename_all = "camelCase")]
     ConnectorEventsDetected { connector_id: String, kind: String, cursor: String, events: Vec<crate::connectors::ConnectorEvent> },
+    /// A source's definition or state (its data is stored apart, never in an event).
+    #[serde(rename = "source.upserted")]
+    SourceUpserted { source: crate::sources::Source },
+    #[serde(rename = "source.removed", rename_all = "camelCase")]
+    SourceRemoved { workspace_id: String, source_id: String },
 }
 
 impl DomainEvent {
@@ -75,6 +80,8 @@ impl DomainEvent {
             DomainEvent::ConnectorRunRecorded { .. } => "connector.run.recorded",
             DomainEvent::ConnectorConfirmationUpserted { .. } => "connector.confirmation.upserted",
             DomainEvent::ConnectorEventsDetected { .. } => "connector.events.detected",
+            DomainEvent::SourceUpserted { .. } => "source.upserted",
+            DomainEvent::SourceRemoved { .. } => "source.removed",
             DomainEvent::MemoryEdgeRemoved { .. } => "memory.edge.removed",
         }
     }

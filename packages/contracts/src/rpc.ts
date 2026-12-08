@@ -5,6 +5,7 @@ import type {
   CatalogEntry,
   Connector,
   ConnectorRun,
+  Source,
   Command,
   CommandResult,
   IngestRequest,
@@ -77,6 +78,9 @@ export interface RpcMethods {
     result: CallReply;
   };
   "connectors.approve": { params: { connectorId: string; hosts: string[]; writes: string[] }; result: Connector };
+  "sources.get": { params: { viewId: string; sourceId: string }; result: { data: unknown; syncedAt: string | null; status: string; error: string | null } };
+  "sources.sync": { params: { workspaceId: string; sourceId: string }; result: Source };
+  "sources.remove": { params: { workspaceId: string; sourceId: string }; result: { removed: boolean } };
   "connectors.watch": { params: { viewId: string; connectorId: string; event: string }; result: { ok: boolean } };
   "connectors.confirm": { params: { confirmationId: string; accept: boolean }; result: { ok: boolean } };
   "connectors.confirmEach": { params: { connectorId: string; actionId: string; on: boolean }; result: Connector };

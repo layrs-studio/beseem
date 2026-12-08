@@ -56,7 +56,13 @@ pub fn definitions(kind: ToolkitKind) -> Vec<ToolDef> {
             let mut list: Vec<ToolDef> = builder_definitions()
                 .into_iter()
                 .filter(|t| {
-                    t.name == "store_list" || t.name == "memory_ingest" || t.name == "connector_list" || t.name == "connector_run" || MEMORY_READ_TOOLS.contains(&t.name)
+                    t.name == "store_list"
+                        || t.name == "memory_ingest"
+                        || t.name == "connector_list"
+                        || t.name == "connector_run"
+                        || t.name == "source_list"
+                        || t.name == "source_read"
+                        || MEMORY_READ_TOOLS.contains(&t.name)
                 })
                 .collect();
             list.push(ToolDef {
@@ -302,6 +308,45 @@ fn builder_definitions() -> Vec<ToolDef> {
             }),
         },
         ToolDef {
+            name: "source_list",
+            description: "List this workspace's sources: data a connector refreshes on a schedule, shared by every view and task of the workspace. Read one with source_read (or beseem.sources.get from the canvas) instead of calling the connector again.",
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        ToolDef {
+            name: "source_read",
+            description: "Read a source's data (as of its last refresh), with when it changed and its status.",
+            input_schema: json!({ "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"] }),
+        },
+        ToolDef {
+            name: "source_define",
+            description: "Create or change a workspace source: a reading action of a connector, refreshed every `every_minutes` (at least 15) without any AI, so views and tasks read the same data instead of each calling the site. Look at source_list first: reuse a source that already holds what you need. Each refresh checks the shape (a list of objects, or one object), keeps only `fields` of each item (all when empty) and, with `key`, refuses items without it. The first refresh runs within a minute; source_sync runs one now.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "Short id: letters, digits, - and _." },
+                    "label": { "type": "string", "description": "Name shown to the user, in their language." },
+                    "connector_id": { "type": "string" },
+                    "action_id": { "type": "string", "description": "A reading action of the connector." },
+                    "input": { "type": "object" },
+                    "shape": { "type": "string", "enum": ["list", "object"] },
+                    "fields": { "type": "array", "items": { "type": "string" } },
+                    "key": { "type": "string", "description": "For a list: the field that identifies an item." },
+                    "every_minutes": { "type": "number" },
+                },
+                "required": ["id", "label", "connector_id", "action_id", "shape", "every_minutes"],
+            }),
+        },
+        ToolDef {
+            name: "source_sync",
+            description: "Refresh a source now and return its state (not its data: read it with source_read).",
+            input_schema: json!({ "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"] }),
+        },
+        ToolDef {
+            name: "source_remove",
+            description: "Remove a source of the workspace (other views may use it: only when the user asks).",
+            input_schema: json!({ "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"] }),
+        },
+        ToolDef {
             name: "memory_note",
             description: "Remember a lasting fact about how the user works, said by the user in this conversation: a preference, a rule, a recurring date, a format they want. Not for content of documents or emails. Tell the user in one short sentence what you remembered.",
             input_schema: json!({ "type": "object", "properties": { "text": { "type": "string", "description": "One short sentence, in the user's language." } }, "required": ["text"] }),
@@ -378,7 +423,21 @@ pub struct ViewToolkit {
 }
 
 /// Tools that drive the invisible browser (async, possibly long).
-const CONNECTOR_TOOLS: &[&str] = &["service_request", "connector_list", "connector_read", "connector_save", "connector_try", "connector_run"];
+const CONNECTOR_TOOLS: &[&str] = &[
+    "service_request",
+    "connector_list",
+    "connector_read",
+    "connector_save",
+    "connector_try",
+    "connector_run",
+    "source_list",
+    "source_read",
+    "source_define",
+    "source_sync",
+    "source_remove",
+];
+/// What source_read shows the AI, at most.
+const MAX_SOURCE_TOOL_OUTPUT: usize = 40_000;
 /// What a connector run shows the AI, at most.
 const MAX_CONNECTOR_TOOL_OUTPUT: usize = 20_000;
 
@@ -746,6 +805,41 @@ impl ViewToolkit {
         };
         match name {
             "service_request" => self.service_request(&service, &workspace, args),
+            "source_list" | "source_read" | "source_define" | "source_sync" | "source_remove" => {
+                let sources = crate::sources::SourceService::new(self.orch.clone(), service.clone());
+                match name {
+                    "source_list" => Ok(serde_json::to_string_pretty(&sources.list(&workspace))?),
+                    "source_read" => {
+                        let (source, data) = sources.read(&workspace, &required("id")?)?;
+                        let mut out = serde_json::to_string_pretty(&json!({ "source": source, "data": data }))?;
+                        if out.len() > MAX_SOURCE_TOOL_OUTPUT {
+                            let cut = out.char_indices().map(|(i, _)| i).take_while(|i| *i <= MAX_SOURCE_TOOL_OUTPUT).last().unwrap_or(0);
+                            out.truncate(cut);
+                            out.push_str("\n… (cut: the canvas reads the whole data with beseem.sources.get)");
+                        }
+                        Ok(out)
+                    }
+                    "source_define" => {
+                        let definition = beseem_core::SourceDefinition {
+                            id: required("id")?,
+                            label: required("label")?,
+                            connector_id: required("connector_id")?,
+                            action_id: required("action_id")?,
+                            input,
+                            shape: serde_json::from_value(args.get("shape").cloned().unwrap_or(Value::Null)).map_err(|_| anyhow!("`shape` must be \"list\" or \"object\""))?,
+                            fields: args.get("fields").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect(),
+                            key: text("key"),
+                            every_minutes: args.get("every_minutes").and_then(Value::as_f64).unwrap_or(60.0).max(0.0) as u32,
+                        };
+                        Ok(serde_json::to_string_pretty(&sources.define(&workspace, definition)?)?)
+                    }
+                    "source_sync" => Ok(serde_json::to_string_pretty(&sources.sync(&workspace, &required("id")?).await?)?),
+                    _ => {
+                        sources.remove(&workspace, &required("id")?)?;
+                        Ok("Removed.".into())
+                    }
+                }
+            }
             "connector_list" => {
                 let logins = self.orch.read(|s| s.logins());
                 let list: Vec<Value> = service
