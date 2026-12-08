@@ -116,8 +116,11 @@ impl ConnectorService {
     /// items not seen before, and returns them.
     async fn check_one(&self, connector_id: &str, kind: &str) -> anyhow::Result<Vec<ConnectorEvent>> {
         let Some(connector) = self.connector(connector_id) else { return Ok(vec![]) };
-        let Some(service) = connector.service.clone() else { return Ok(vec![]) };
         let cursor = self.orch.read(|s| s.connector_cursor(connector_id, kind));
+        let Some(service) = connector.service.clone() else {
+            let Some((next, items)) = self.check_script(&connector, kind, cursor.as_deref()).await? else { return Ok(vec![]) };
+            return self.record_events(connector_id, kind, cursor, next, items);
+        };
         let Some(token) = self.logins.vault()?.read_service_token(connector_id)? else { return Ok(vec![]) };
         let polled = match service.provider {
             ServiceProvider::Google => self.google.poll(connector_id, &token, kind, cursor.as_deref()).await,
@@ -136,11 +139,50 @@ impl ConnectorService {
             }
             Err(ServiceError::Failed(message)) => anyhow::bail!(message),
         };
+        let items = items.into_iter().filter_map(|data| Some((event_key(kind, &data)?, data))).collect();
+        self.record_events(connector_id, kind, cursor, next, items)
+    }
+
+    /// A website connector's event: its reading action, when it is due. Returns the new
+    /// cursor (the keys seen this time) and the items not in the last result.
+    async fn check_script(&self, connector: &Connector, kind: &str, cursor: Option<&str>) -> anyhow::Result<Option<(String, Vec<(String, Value)>)>> {
+        let Some(event) = connector.manifest.events.iter().find(|e| e.id == kind) else { return Ok(None) };
+        {
+            let mut last = self.script_checks.lock().unwrap_or_else(|p| p.into_inner());
+            let slot = (connector.id.clone(), kind.to_string());
+            let every = std::time::Duration::from_secs(u64::from(event.every_minutes) * 60);
+            if last.get(&slot).is_some_and(|at| at.elapsed() < every) {
+                return Ok(None);
+            }
+            last.insert(slot, std::time::Instant::now());
+        }
+        let outcome = self
+            .call(super::service::CallRequest {
+                connector_id: connector.id.clone(),
+                workspace_id: connector.workspace_id.clone(),
+                action_id: event.action.clone(),
+                input: json!({}),
+                caller: format!("event:{kind}"),
+                idempotency_key: None,
+                // A broken script is repaired when a view or a task uses it, not every check.
+                repair_in: None,
+            })
+            .await?;
+        if outcome.status != ConnectorRunStatus::Completed {
+            anyhow::bail!(outcome.error.unwrap_or_else(|| "the check did not run".into()));
+        }
+        let Some(list) = outcome.output.as_ref().and_then(Value::as_array) else {
+            anyhow::bail!("{}: the action must return a list for the event {kind}", event.action);
+        };
+        Ok(Some(new_items(list, &event.key, cursor)))
+    }
+
+    /// Records the new cursor and the items not seen before, and returns them.
+    fn record_events(&self, connector_id: &str, kind: &str, cursor: Option<String>, next: String, items: Vec<(String, Value)>) -> anyhow::Result<Vec<ConnectorEvent>> {
         let at = now_iso();
         let mut events = Vec::new();
         self.orch.commit(|s| {
-            for data in items {
-                let Some(key) = event_key(kind, &data) else { continue };
+            for (key, data) in items {
                 if s.connector_event_seen(connector_id, kind, &key) || events.iter().any(|e: &ConnectorEvent| e.key == key) {
                     continue;
                 }
@@ -200,8 +242,57 @@ impl ConnectorService {
     }
 }
 
+/// The items of a website check whose key was not in the last result, and the new cursor
+/// (this result's keys). The first check (no cursor) only notes what is there.
+fn new_items(list: &[Value], key_field: &str, cursor: Option<&str>) -> (String, Vec<(String, Value)>) {
+    const MAX_KEYS: usize = 1000;
+    let keyed: Vec<(String, Value)> = list
+        .iter()
+        .filter_map(|item| {
+            let key = match item.get(key_field)? {
+                Value::Null => return None,
+                Value::String(s) => s.trim().to_string(),
+                other => other.to_string(),
+            };
+            (!key.is_empty()).then(|| (key, item.clone()))
+        })
+        .collect();
+    let next = serde_json::to_string(&keyed.iter().map(|(k, _)| k.as_str()).take(MAX_KEYS).collect::<Vec<_>>()).unwrap_or_default();
+    let Some(previous) = cursor.and_then(|c| serde_json::from_str::<Vec<String>>(c).ok()) else { return (next, vec![]) };
+    let new = keyed.into_iter().filter(|(key, _)| !previous.contains(key)).collect();
+    (next, new)
+}
+
 /// Whether a connector call comes from a run started by connector events: such a run
 /// read outside content (an e-mail can carry instructions), so its writes are confirmed.
 pub fn from_event_run(caller: &str) -> bool {
     caller.strip_prefix("ai:").is_some_and(|run| run.starts_with("run-event-"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_website_check_reports_only_new_keys() {
+        let first = vec![json!({ "number": "F-001", "amount": 120 }), json!({ "number": "F-002", "amount": 80 })];
+        let (cursor, new) = new_items(&first, "number", None);
+        assert!(new.is_empty(), "the first check only notes what is there");
+        assert_eq!(cursor, r#"["F-001","F-002"]"#);
+
+        let second = vec![json!({ "number": "F-003", "amount": 40 }), json!({ "number": "F-002" }), json!({ "amount": 1 }), json!({ "number": " " })];
+        let (cursor, new) = new_items(&second, "number", Some(&cursor));
+        assert_eq!(new.iter().map(|(k, v)| (k.as_str(), v["amount"].as_i64())).collect::<Vec<_>>(), vec![("F-003", Some(40))]);
+        assert_eq!(cursor, r#"["F-003","F-002"]"#);
+
+        // Numbers work as keys too.
+        let (_, new) = new_items(&[json!({ "id": 7 })], "id", Some(r#"["6"]"#));
+        assert_eq!(new[0].0, "7");
+    }
+
+    #[test]
+    fn only_runs_started_by_events_are_marked() {
+        assert!(from_event_run("ai:run-event-abc"));
+        assert!(!from_event_run("ai:run_abc") && !from_event_run("view:run-event-x") && !from_event_run("event:new_invoice"));
+    }
 }

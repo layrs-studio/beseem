@@ -1,6 +1,6 @@
 import type { ActionImpl, Connector, Run, TaskDefinition, TaskTrigger, View, ViewTask, Workspace } from "@beseem/contracts";
 import { useState } from "react";
-import { dateTimeFormat, t, tm, tn, type Key } from "../i18n/index.ts";
+import { dateTimeFormat, isKey, t, tm, tn, type Key } from "../i18n/index.ts";
 import { newId, run, store, useStore } from "../state/store.ts";
 import { TaskModelPicker } from "./ModelPicker.tsx";
 import { Button, Dialog, ErrorNote, Select, Spinner, Tabs, errorMessage } from "./ui.tsx";
@@ -18,10 +18,15 @@ export function triggerLabel(trigger: TaskTrigger): string {
     case "daily":
       return t("trigger.daily", { time: trigger.time });
     case "connector_event":
-      return trigger.filter
-        ? t("trigger.eventFiltered", { event: t(`event.${trigger.event}` as Key), filter: trigger.filter })
-        : t(`event.${trigger.event}` as Key);
+      return trigger.filter ? t("trigger.eventFiltered", { event: eventLabel(trigger.event), filter: trigger.filter }) : eventLabel(trigger.event);
   }
+}
+
+/** A built-in event's name in the user's language; a website event by its script's label. */
+function eventLabel(event: string, connector?: Connector): string {
+  const key = `event.${event}`;
+  if (isKey(key)) return t(key);
+  return connector?.manifest.events.find((e) => e.id === event)?.label || event;
 }
 
 /** Events built-in connectors report, and the product each one needs (as on the server). */
@@ -32,7 +37,9 @@ const CONNECTOR_EVENTS: [string, string][] = [
 ];
 
 const eventsOf = (connector: Connector) =>
-  CONNECTOR_EVENTS.filter(([, product]) => connector.service?.products.includes(product)).map(([kind]) => kind);
+  connector.service
+    ? CONNECTOR_EVENTS.filter(([, product]) => connector.service?.products.includes(product)).map(([kind]) => kind)
+    : connector.manifest.events.map((e) => e.id);
 
 /** The workspace's (connector, event) pairs a task can listen to. */
 function useEventSources(workspaceId: string) {
@@ -99,7 +106,7 @@ function TriggerFields({ value, onChange, workspaceId }: { value: TaskTrigger; o
             value={sourceKey(value.connectorId, value.event)}
             options={sources.map(({ connector, event }) => ({
               value: sourceKey(connector.id, event),
-              label: `${t(`event.${event}` as Key)} · ${connector.service?.account ?? connector.name}`,
+              label: `${eventLabel(event, connector)} · ${connector.service?.account ?? connector.name}`,
             }))}
             onChange={(next) => {
               const [connectorId = "", event = ""] = next.split("|");
