@@ -59,10 +59,38 @@ fn dirs_home() -> Option<PathBuf> {
 
 /// Command line of the app server: Beseem's MCP server and the settings of every turn.
 pub fn app_server_args(input: &TurnInput) -> Vec<String> {
-    args_for(&input.mcp_url)
+    args_for(&input.mcp_url, &user_mcp_servers(&input.env))
 }
 
-fn args_for(mcp_url: &str) -> Vec<String> {
+/// MCP servers the user added to the account's own Codex config (`config.toml` in its
+/// CODEX_HOME), Beseem's excepted.
+fn user_mcp_servers(env: &HashMap<String, String>) -> Vec<String> {
+    let home = env
+        .get("CODEX_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env.get(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(|h| PathBuf::from(h).join(".codex")))
+        .or_else(|| dirs_home().map(|h| h.join(".codex")));
+    let Some(raw) = home.and_then(|h| std::fs::read_to_string(h.join("config.toml")).ok()) else { return Vec::new() };
+    servers_in(&raw)
+}
+
+fn servers_in(config: &str) -> Vec<String> {
+    let Ok(config) = config.parse::<toml::Table>() else {
+        tracing::warn!("could not read the Codex config.toml: its MCP servers stay as they are");
+        return Vec::new();
+    };
+    let Some(servers) = config.get("mcp_servers").and_then(toml::Value::as_table) else { return Vec::new() };
+    servers
+        .keys()
+        .filter(|name| name.as_str() != MCP_SERVER_NAME)
+        // Codex only accepts these characters in a server name; anything else could not be
+        // named in a `--config` key anyway.
+        .filter(|name| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+        .cloned()
+        .collect()
+}
+
+fn args_for(mcp_url: &str, user_servers: &[String]) -> Vec<String> {
     let server = format!("mcp_servers.{MCP_SERVER_NAME}");
     let mut args: Vec<String> = vec!["app-server".into()];
     let mut config = |key: String, value: String| {
@@ -76,10 +104,14 @@ fn args_for(mcp_url: &str) -> Vec<String> {
     config("web_search".into(), toml_string("disabled"));
     // The ChatGPT apps and plugins of the user's account (Gmail, Drive, GitHub…) would
     // give the AI a second way into their services, around Beseem's approvals, journal
-    // and daily limits (approvals are off). MCP servers the user added to their own Codex
-    // config are not covered by these two switches (see the ROADMAP).
+    // and daily limits (approvals are off).
     config("features.apps".into(), "false".into());
     config("features.plugins".into(), "false".into());
+    // The MCP servers the user added to their Codex config, for the same reason: off for
+    // Beseem's turns only (their file is left as it is), as Claude's `--strict-mcp-config`.
+    for name in user_servers {
+        config(format!("mcp_servers.{name}.enabled"), "false".into());
+    }
     args
 }
 
@@ -487,9 +519,25 @@ mod tests {
 
     #[test]
     fn the_accounts_chatgpt_apps_and_plugins_are_off() {
-        let args = args_for("http://127.0.0.1:9/mcp");
+        let args = args_for("http://127.0.0.1:9/mcp", &[]);
         let configs: Vec<&str> = args.windows(2).filter(|w| w[0] == "--config").map(|w| w[1].as_str()).collect();
         assert!(configs.contains(&"features.apps=false") && configs.contains(&"features.plugins=false"), "{configs:?}");
+    }
+
+    #[test]
+    fn the_users_own_mcp_servers_are_off_for_beseems_turns() {
+        let config = format!(
+            "model = \"gpt-5\"\n[mcp_servers.github]\ncommand = \"gh-mcp\"\n[mcp_servers.github.env]\nTOKEN = \"x\"\n\
+             [mcp_servers.notes-db]\nurl = \"http://x\"\n[mcp_servers.{MCP_SERVER_NAME}]\nurl = \"http://old\"\n[mcp_servers.\"bad.name\"]\ncommand = \"x\"\n"
+        );
+        let mut servers = servers_in(&config);
+        servers.sort();
+        assert_eq!(servers, vec!["github".to_string(), "notes-db".to_string()]);
+        assert!(servers_in("not = [toml").is_empty() && servers_in("model = \"x\"").is_empty());
+
+        let args = args_for("http://127.0.0.1:9/mcp", &servers);
+        let configs: Vec<&str> = args.windows(2).filter(|w| w[0] == "--config").map(|w| w[1].as_str()).collect();
+        assert!(configs.contains(&"mcp_servers.github.enabled=false") && configs.contains(&"mcp_servers.notes-db.enabled=false"), "{configs:?}");
     }
 
     #[test]
