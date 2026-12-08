@@ -73,6 +73,22 @@ impl<'c> Store<'c> {
         list
     }
 
+    pub fn sources(&self) -> Vec<Source> {
+        self.many("SELECT data FROM sources ORDER BY workspace_id, id", [])
+    }
+
+    pub fn source(&self, workspace_id: &str, id: &str) -> Option<Source> {
+        self.many("SELECT data FROM sources WHERE workspace_id = ?1 AND id = ?2", params![workspace_id, id]).into_iter().next()
+    }
+
+    /// A source's data, if it was synced.
+    pub fn source_data(&self, workspace_id: &str, id: &str) -> Option<serde_json::Value> {
+        self.conn
+            .query_row("SELECT data FROM source_data WHERE workspace_id = ?1 AND id = ?2", params![workspace_id, id], |r| r.get::<_, String>(0))
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+    }
+
     /// Runs a task started today because of connector events.
     pub fn event_runs_since(&self, view_id: &str, task_id: &str, since: &str) -> u32 {
         self.conn
@@ -281,6 +297,16 @@ impl<'c> Store<'c> {
                 self.conn.execute("DELETE FROM connector_cursors WHERE connector_id = ?1", [connector_id])?;
                 self.conn.execute("DELETE FROM connector_events WHERE connector_id = ?1", [connector_id])?;
             }
+            DomainEvent::SourceUpserted { source } => {
+                self.conn.execute(
+                    "INSERT INTO sources (workspace_id, id, data) VALUES (?1, ?2, ?3) ON CONFLICT(workspace_id, id) DO UPDATE SET data = excluded.data",
+                    params![source.workspace_id, source.definition.id, json(source)],
+                )?;
+            }
+            DomainEvent::SourceRemoved { workspace_id, source_id } => {
+                self.conn.execute("DELETE FROM sources WHERE workspace_id = ?1 AND id = ?2", params![workspace_id, source_id])?;
+                self.conn.execute("DELETE FROM source_data WHERE workspace_id = ?1 AND id = ?2", params![workspace_id, source_id])?;
+            }
             DomainEvent::ConnectorEventsDetected { connector_id, kind, cursor, events } => {
                 self.conn.execute(
                     "INSERT INTO connector_cursors (connector_id, kind, cursor) VALUES (?1, ?2, ?3) \
@@ -389,6 +415,13 @@ impl<'c> Store<'c> {
 
     pub fn write(&self, write: &Write) -> rusqlite::Result<()> {
         match write {
+            Write::SetSourceData { workspace_id, source_id, data, at } => {
+                self.conn.execute(
+                    "INSERT INTO source_data (workspace_id, id, data, synced_at) VALUES (?1, ?2, ?3, ?4) \
+                     ON CONFLICT(workspace_id, id) DO UPDATE SET data = excluded.data, synced_at = excluded.synced_at",
+                    params![workspace_id, source_id, json(data), at],
+                )?;
+            }
             Write::InsertConnectorVersion { connector_id, version, script, author, at } => {
                 self.conn.execute(
                     "INSERT INTO connector_versions (connector_id, version, script, author, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",

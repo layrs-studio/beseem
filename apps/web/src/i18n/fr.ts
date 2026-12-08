@@ -625,6 +625,11 @@ export const fr = {
   "tool.connector_try": "Essai sur le site",
   "tool.connector_save": "Enregistrement du connecteur",
   "tool.connector_run": "Passage d'un connecteur",
+  "tool.source_list": "Liste des sources",
+  "tool.source_read": "Lecture d'une source",
+  "tool.source_define": "Préparation d'une source",
+  "tool.source_sync": "Actualisation d'une source",
+  "tool.source_remove": "Retrait d'une source",
 
   // ---- socket (client)
   "rpc.disconnected": "Pas de connexion au serveur Beseem.",

@@ -18,7 +18,8 @@ export type CanvasRequestMethod =
   | "tasks.run"
   | "views.call"
   | "connectors.call"
-  | "connectors.watch";
+  | "connectors.watch"
+  | "sources.get";
 
 export interface CanvasRequest {
   beseem: 1;
@@ -34,7 +35,8 @@ export type CanvasResponse =
 
 export type CanvasPush =
   | { beseem: 1; nonce: string; push: "store.changed"; key: string }
-  | { beseem: 1; nonce: string; push: "connector.event"; connectorId: string; event: string; items: unknown[] };
+  | { beseem: 1; nonce: string; push: "connector.event"; connectorId: string; event: string; items: unknown[] }
+  | { beseem: 1; nonce: string; push: "source.changed"; sourceId: string };
 
 /** API description given to the AI so it can use the bridge from the canvas. */
 export const CANVAS_API_DOC = `window.beseem (available in the canvas):
@@ -46,6 +48,8 @@ export const CANVAS_API_DOC = `window.beseem (available in the canvas):
 - await beseem.tasks.run(taskId, input)  -> runs one of this view's tasks in the background and resolves with its result (also saved under the task's output key); can take a minute
 - await beseem.views.call(viewId, actionId, input) -> calls an action another view exposes (declare it first with action_use)
 - await beseem.connectors.call(connectorId, actionId, input, { idempotencyKey }) -> runs an action of a website connector of this workspace (can take up to a minute; a writing action needs the user's approval; pass an idempotencyKey for writes so a repeated click never acts twice)
+- await beseem.sources.get(sourceId)      -> { data, syncedAt, status, error } of a workspace source (source_list): data a connector refreshes on a schedule, shared by the workspace's views; data is null before its first refresh
+- beseem.sources.onChange((sourceId) => {...}) -> called when a source of the workspace has new data
 - beseem.connectors.on(connectorId, event, (items) => {...}) -> while the view is open, called with the new items when a connector reports an event ("mail.new", "calendar.changed", "drive.changed"; connector_list gives each connector's events), checked every minute, without any AI; returns a function that stops listening. For work that must happen even when the view is closed, use a task with a connector_event trigger instead.
 The canvas has no network access and cannot submit forms to a server or navigate away: all data goes through beseem.store. Handle form submit events in JS (event.preventDefault()).`;
 
@@ -57,11 +61,13 @@ export function canvasBridgeScript(nonce: string): string {
   const pending = new Map();
   const listeners = new Set();
   const eventListeners = new Set();
+  const sourceListeners = new Set();
   window.addEventListener("message", (event) => {
     if (event.source !== parent) return;
     const data = event.data;
     if (!data || data.beseem !== 1 || data.nonce !== NONCE) return;
     if (data.push === "store.changed") { listeners.forEach((fn) => { try { fn(data.key); } catch (e) { console.error(e); } }); return; }
+    if (data.push === "source.changed") { sourceListeners.forEach((fn) => { try { fn(data.sourceId); } catch (e) { console.error(e); } }); return; }
     if (data.push === "connector.event") {
       eventListeners.forEach((l) => { if (l.connectorId === data.connectorId && l.event === data.event) { try { l.fn(data.items); } catch (e) { console.error(e); } } });
       return;
@@ -85,6 +91,10 @@ export function canvasBridgeScript(nonce: string): string {
     }),
     ask: (text) => call("ask", { text }),
     tasks: Object.freeze({ run: (taskId, input) => call("tasks.run", { taskId, input }) }),
+    sources: Object.freeze({
+      get: (sourceId) => call("sources.get", { sourceId }),
+      onChange: (fn) => { sourceListeners.add(fn); return () => sourceListeners.delete(fn); },
+    }),
     views: Object.freeze({ call: (viewId, actionId, input) => call("views.call", { viewId, actionId, input }) }),
     connectors: Object.freeze({
       call: (connectorId, actionId, input, options) => call("connectors.call", { connectorId, actionId, input, idempotencyKey: options && options.idempotencyKey }),

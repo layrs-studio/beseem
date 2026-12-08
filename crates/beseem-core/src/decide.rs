@@ -80,6 +80,8 @@ pub enum Write {
     SettleIngest { id: String, status: String, entry_id: Option<String>, error: Option<String>, at: String },
     /// A new version of a connector's script.
     InsertConnectorVersion { connector_id: String, version: u32, script: String, author: String, at: String },
+    /// A source's data, after a refresh that changed it.
+    SetSourceData { workspace_id: String, source_id: String, data: serde_json::Value, at: String },
 }
 
 /// Out-of-band signals acted on after commit (no state of their own).

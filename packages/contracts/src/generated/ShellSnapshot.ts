@@ -4,6 +4,7 @@ import type { Connector } from "./Connector";
 import type { ConnectorConfirmation } from "./ConnectorConfirmation";
 import type { Run } from "./Run";
 import type { SiteLogin } from "./SiteLogin";
+import type { Source } from "./Source";
 import type { View } from "./View";
 import type { Workspace } from "./Workspace";
 
@@ -16,6 +17,10 @@ sequence: number, workspaces: Array<Workspace>, views: Array<View>, accounts: Ar
  * Logins to websites (records only: secrets never leave the server).
  */
 logins: Array<SiteLogin>, connectors: Array<Connector>, 
+/**
+ * Workspace sources (their data is read apart).
+ */
+sources: Array<Source>, 
 /**
  * Connector calls waiting for the user's confirmation.
  */

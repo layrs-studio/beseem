@@ -457,3 +457,58 @@ async fn an_open_canvas_gets_new_emails_without_any_task() {
     assert_eq!(found[0].data["subject"].as_str(), Some("Facture F-119"));
     h.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_source_refreshes_a_connector_into_shared_data() {
+    let fake: Shared = Arc::new(Mutex::new(Fake { password: PASSWORD.into(), ..Default::default() }));
+    let (imap, smtp) = (imap_server(fake.clone()).await, smtp_server(fake.clone()).await);
+    let h = harness().await;
+    let (ws, _) = h.setup_workspace("Compta").await;
+    let (other, _) = h.setup_workspace("Perso").await;
+    let connector = h.app.connectors.mail_connect(&ws, &mailbox(PASSWORD, imap, smtp), None).await.unwrap();
+    let sources = h.app.sources.clone();
+    let definition = |action: &str, shape: SourceShape| SourceDefinition {
+        id: "courrier".into(),
+        label: "Courrier".into(),
+        connector_id: connector.id.clone(),
+        action_id: action.into(),
+        input: json!({ "query": "facture" }),
+        shape,
+        fields: vec!["subject".into(), "from".into()],
+        key: Some("id".into()),
+        every_minutes: 60,
+    };
+    assert!(sources.define(&ws, definition("mail_send", SourceShape::List)).is_err(), "a writing action");
+    assert!(sources.define(&other, definition("mail_search", SourceShape::List)).is_err(), "another workspace's connector");
+
+    let source = sources.define(&ws, definition("mail_search", SourceShape::List)).unwrap();
+    assert_eq!((source.status, source.definition.fields.clone()), (SourceStatus::New, vec!["subject".to_string(), "from".into(), "id".into()]));
+    assert_eq!(h.app.orch.read(|s| s.source_data(&ws, "courrier")), None);
+
+    // Due at once (never checked): refreshed, only the fields wanted are kept.
+    assert_eq!(sources.sync_due().await, 1);
+    let (source, data) = sources.read(&ws, "courrier").unwrap();
+    assert_eq!((source.status, source.item_count), (SourceStatus::Ready, 2));
+    let data = data.unwrap();
+    assert_eq!(data[0].as_object().unwrap().keys().collect::<Vec<_>>(), vec!["from", "id", "subject"]);
+    assert_eq!(data[0]["subject"], "Facture F-118");
+    assert_eq!(fake.lock().unwrap().searches.len(), 1);
+
+    // Not due again before its interval; a refresh asked now finds the same data.
+    assert_eq!(sources.sync_due().await, 0);
+    let again = sources.sync(&ws, "courrier").await.unwrap();
+    assert_eq!((again.synced_at.clone(), again.fingerprint.clone()), (source.synced_at.clone(), source.fingerprint.clone()), "unchanged: not written again");
+    assert!(again.checked_at >= source.checked_at);
+
+    // A result of the wrong shape fails the refresh and keeps the data before it.
+    sources.define(&ws, SourceDefinition { fields: vec![], key: None, ..definition("mail_search", SourceShape::Object) }).unwrap();
+    let failed = sources.sync(&ws, "courrier").await.unwrap();
+    assert_eq!(failed.status, SourceStatus::Failed);
+    assert!(failed.last_error.unwrap().contains("object"));
+    assert_eq!(sources.read(&ws, "courrier").unwrap().1, Some(data));
+
+    sources.remove(&ws, "courrier").unwrap();
+    assert!(sources.read(&ws, "courrier").is_err());
+    assert_eq!(h.app.orch.read(|s| s.source_data(&ws, "courrier")), None);
+    h.close().await;
+}

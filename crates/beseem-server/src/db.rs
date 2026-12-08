@@ -191,6 +191,14 @@ const MIGRATIONS: &[(u32, &str, &str)] = &[
     );
     "#,
     ),
+    (
+        8,
+        "sources",
+        r#"
+    CREATE TABLE sources (workspace_id TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (workspace_id, id));
+    CREATE TABLE source_data (workspace_id TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, synced_at TEXT NOT NULL, PRIMARY KEY (workspace_id, id));
+    "#,
+    ),
 ];
 
 /// One connection behind a mutex: every state change is a short synchronous

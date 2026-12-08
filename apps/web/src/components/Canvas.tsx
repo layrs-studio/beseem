@@ -126,6 +126,9 @@ export function Canvas({ viewId, html }: { viewId: string; html: string }) {
             result = settle(reply);
             break;
           }
+          case "sources.get":
+            result = await store.rpc.call("sources.get", { viewId, sourceId: String(data.params.sourceId) });
+            break;
           case "connectors.watch": {
             const connectorId = String(data.params.connectorId);
             const event = String(data.params.event);
@@ -147,6 +150,11 @@ export function Canvas({ viewId, html }: { viewId: string; html: string }) {
     const offStore = store.onStoreChange((changedViewId, key) => {
       if (changedViewId === viewId) {
         frame.current?.contentWindow?.postMessage({ beseem: 1, nonce, push: "store.changed", key }, "*");
+      }
+    });
+    const offSources = store.onSourceChange((source) => {
+      if (source.workspaceId === store.getState().views[viewId]?.workspaceId) {
+        frame.current?.contentWindow?.postMessage({ beseem: 1, nonce, push: "source.changed", sourceId: source.id }, "*");
       }
     });
     const offEvents = store.onConnectorEvents((events) => {
@@ -171,6 +179,7 @@ export function Canvas({ viewId, html }: { viewId: string; html: string }) {
       window.removeEventListener("message", onMessage);
       offStore();
       offEvents();
+      offSources();
       clearInterval(renew);
       // A new document (version, reload) subscribes again.
       watched.current = new Set();
