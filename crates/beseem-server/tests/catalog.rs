@@ -17,7 +17,7 @@ async fn every_preset_parses_and_imports() {
     let h = harness().await;
     let (ws, _) = h.setup_workspace("Travail").await;
     let presets = catalog::presets();
-    assert_eq!(presets.len(), 6, "a preset file does not parse");
+    assert_eq!(presets.len(), 7, "a preset file does not parse");
     for (i, preset) in presets.iter().enumerate() {
         let meta = preset.export.meta.as_ref().expect("presets carry a description");
         assert!(!meta.description.is_empty(), "{}", preset.id);

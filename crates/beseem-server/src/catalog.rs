@@ -14,6 +14,7 @@ const PRESETS: &[(&str, &str)] = &[
     ("one-on-ones", include_str!("../../../presets/one-on-ones.json")),
     ("onboarding", include_str!("../../../presets/onboarding.json")),
     ("executive-week", include_str!("../../../presets/executive-week.json")),
+    ("priority-inbox", include_str!("../../../presets/priority-inbox.json")),
 ];
 
 /// The catalog's presets. A preset that does not parse is left out (and logged).

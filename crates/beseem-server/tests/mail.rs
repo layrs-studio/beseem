@@ -20,6 +20,7 @@ struct Fake {
     password: String,
     gmail: bool,
     searches: Vec<String>,
+    examined: Vec<String>,
     appended: Vec<(String, String)>,
     smtp_auth: Vec<String>,
     recipients: Vec<String>,
@@ -85,6 +86,7 @@ async fn imap_server(fake: Shared) -> u16 {
                         out.push_str("* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n* LIST (\\HasNoChildren \\Drafts) \"/\" \"Brouillons\"\r\n* LIST (\\HasNoChildren \\Sent) \"/\" \"Envoyes\"\r\n");
                         out.push_str(&format!("{tag} OK done\r\n"));
                     } else if upper.starts_with("EXAMINE") {
+                        fake.lock().unwrap().examined.push(command["EXAMINE ".len()..].trim_matches('"').to_string());
                         let next = fake.lock().unwrap().arrived.iter().max().copied().unwrap_or(42) + 1;
                         out.push_str(&format!("* 2 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\n* OK [UIDNEXT {next}] ok\r\n{tag} OK [READ-ONLY] done\r\n"));
                     } else if upper.starts_with("UID SEARCH") {
@@ -271,6 +273,13 @@ async fn a_mailbox_connects_with_an_app_password_and_runs_its_actions_without_sh
     // Accents go as a literal; a refused search is an error, not "nothing found".
     call("mail_search", json!({ "query": "subject:réunion" })).await.unwrap();
     assert_eq!(fake.lock().unwrap().searches[2], "CHARSET UTF-8 SUBJECT {8}|réunion");
+
+    // "in:sent": the sent folder, where the user's answers are.
+    call("mail_search", json!({ "query": "in:sent to:anne" })).await.unwrap();
+    {
+        let seen = fake.lock().unwrap();
+        assert_eq!((seen.examined.last().unwrap().as_str(), seen.searches[3].as_str()), ("Envoyes", "TO \"anne\""));
+    }
     let refused_search = call("mail_search", json!({ "query": "REFUSE" })).await.unwrap();
     assert!(refused_search.error.unwrap_or_default().contains("refused"));
 

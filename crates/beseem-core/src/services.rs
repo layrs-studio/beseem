@@ -219,7 +219,7 @@ pub const MAIL_ACTIONS: &[BuiltinAction] = &[
         product: MAIL_PRODUCT,
         scope: "",
         label: "Search e-mails",
-        description: "Input {query: e.g. \"from:anne newer_than:7d\", \"is:unread\", \"subject:facture\" or words (empty: latest; Gmail mailboxes accept all of Gmail's search), max?: up to 50, default 20}. Returns id, messageId, from, to, subject, date, snippet, unread (latest first).",
+        description: "Input {query: e.g. \"from:anne newer_than:7d\", \"is:unread\", \"subject:facture\", \"in:sent to:anne\" (the user's sent e-mails) or words (empty: latest; Gmail mailboxes accept all of Gmail's search), max?: up to 50, default 20}. Returns id, messageId, from, to, subject, date, snippet, unread (latest first).",
     },
     BuiltinAction {
         id: "mail_read",
