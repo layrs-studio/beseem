@@ -512,3 +512,32 @@ async fn a_source_refreshes_a_connector_into_shared_data() {
     assert_eq!(h.app.orch.read(|s| s.source_data(&ws, "courrier")), None);
     h.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_app_password_copied_by_the_user_connects_the_mailbox() {
+    let fake: Shared = Arc::new(Mutex::new(Fake { password: PASSWORD.into(), ..Default::default() }));
+    let (imap, smtp) = (imap_server(fake.clone()).await, smtp_server(fake.clone()).await);
+    let h = harness().await;
+    let (ws, _) = h.setup_workspace("Compta").await;
+    let service = h.app.connectors.clone();
+    let clip = Arc::new(Mutex::new(String::from("abcd efgh ijkl mnop")));
+    let read = clip.clone();
+    service.clipboard.fake(move || Some(read.lock().unwrap().clone()));
+    let input = MailInput { password: String::new(), ..mailbox("", imap, smtp) };
+    let watch = |start: bool| service.mail_connect_from_clipboard(&ws, &input, None, start);
+
+    // What was copied before the dialog opened is not used, even shaped like a password.
+    assert!(watch(true).await.unwrap().is_none());
+    assert!(watch(false).await.unwrap().is_none());
+
+    // A wrong one is refused once, then never tried again.
+    *clip.lock().unwrap() = "wxyz wxyz wxyz wxyz".into();
+    assert_eq!(watch(false).await.unwrap_err().to_string(), "mail_refused");
+    assert!(watch(false).await.unwrap().is_none());
+    assert!(service.for_workspace(&ws).is_empty());
+
+    *clip.lock().unwrap() = format!(" {PASSWORD}\n");
+    let connector = watch(false).await.unwrap().expect("connected");
+    assert_eq!(connector.service.unwrap().account, ADDRESS);
+    h.close().await;
+}

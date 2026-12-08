@@ -586,6 +586,21 @@ async fn handle(app: &Arc<App>, conn: &Conn, method: &str, params: Value) -> Res
             json!({ "removed": true })
         }
         "google.status" => json!({ "configured": app.connectors.google.configured(), "products": app.connectors.google.products() }),
+        "mail.clipboard" => {
+            let input: crate::services::mail::MailInput =
+                serde_json::from_value(params.get("mailbox").cloned().unwrap_or_default()).map_err(|_| rpc_error("invalid_params", "Invalid mailbox."))?;
+            let connector_id = params.get("connectorId").and_then(Value::as_str).map(str::to_string);
+            let start = params.get("start").and_then(Value::as_bool).unwrap_or(false);
+            let connector = app.connectors.mail_connect_from_clipboard(id_param(&params, "workspaceId")?, &input, connector_id, start).await.map_err(|e| {
+                let code = e.to_string();
+                if code.starts_with("mail_") {
+                    rpc_error(&code, &code)
+                } else {
+                    rpc_error("refused", &code)
+                }
+            })?;
+            json!({ "connector": connector })
+        }
         "mail.connect" => {
             let input: crate::services::mail::MailInput =
                 serde_json::from_value(params.get("mailbox").cloned().unwrap_or_default()).map_err(|_| rpc_error("invalid_params", "Invalid mailbox."))?;

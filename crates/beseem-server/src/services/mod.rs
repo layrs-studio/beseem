@@ -2,6 +2,7 @@
 
 pub mod google;
 pub mod mail;
+pub mod clipboard;
 
 use serde_json::Value;
 

@@ -97,6 +97,16 @@ export interface RpcMethods {
     };
     result: Connector;
   };
+  /** Watches the clipboard for the app password the user copies (`start` first), then connects with it. */
+  "mail.clipboard": {
+    params: {
+      workspaceId: string;
+      connectorId: string | null;
+      mailbox: { address: string; password: string; imapHost: string | null; smtpHost: string | null };
+      start: boolean;
+    };
+    result: { connector: Connector | null };
+  };
   "google.connect": { params: { workspaceId: string; products: string[]; connectorId: string | null }; result: { url: string } };
   "connectors.repair": { params: { connectorId: string; viewId: string | null }; result: Connector };
   "connectors.journal": { params: { connectorId: string }; result: ConnectorRun[] };

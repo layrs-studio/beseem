@@ -139,6 +139,8 @@ pub struct ConnectorService {
     profiles: std::path::PathBuf,
     pub google: GoogleClient,
     pub mail: MailClient,
+    /// The app password the user copies while connecting a mailbox.
+    pub clipboard: crate::services::clipboard::ClipboardWatch,
 }
 
 /// Holds a key's turn; on drop, forgets the key once nobody else waits for it.
@@ -208,7 +210,7 @@ fn day_start() -> String {
 
 impl ConnectorService {
     pub fn new(orch: Arc<Orchestrator>, logins: Arc<LoginService>, profiles: std::path::PathBuf, google: Option<GoogleConfig>) -> Self {
-        Self { orch, logins, locks: Mutex::new(HashMap::new()), keyed: Mutex::new(HashMap::new()), answers: Arc::default(), checking: Default::default(), watched: Mutex::new(HashMap::new()), script_checks: Mutex::new(HashMap::new()), profiles, google: GoogleClient::new(google), mail: MailClient }
+        Self { orch, logins, locks: Mutex::new(HashMap::new()), keyed: Mutex::new(HashMap::new()), answers: Arc::default(), checking: Default::default(), watched: Mutex::new(HashMap::new()), script_checks: Mutex::new(HashMap::new()), profiles, google: GoogleClient::new(google), mail: MailClient, clipboard: Default::default() }
     }
 
     /// The Google consent page for a workspace (or to sign in again for a connector).
@@ -353,6 +355,25 @@ impl ConnectorService {
             return Err(error);
         }
         published.ok_or_else(|| anyhow!("not_found"))
+    }
+
+    /// Connects a mailbox with the app password the user just copied (see
+    /// `ClipboardWatch`): `start` begins watching, each later call connects once a new
+    /// app password is in the clipboard. None while there is none yet.
+    pub async fn mail_connect_from_clipboard(&self, workspace_id: &str, input: &MailInput, connector_id: Option<String>, start: bool) -> Result<Option<Connector>> {
+        if start {
+            self.clipboard.start().await;
+            return Ok(None);
+        }
+        // Without a valid address yet, the password waits in the clipboard.
+        if !crate::services::is_address(input.address.trim()) {
+            return Ok(None);
+        }
+        let Some(password) = self.clipboard.new_password().await else { return Ok(None) };
+        let input = MailInput { password: password.to_string(), ..input.clone() };
+        let connector = self.mail_connect(workspace_id, &input, connector_id).await?;
+        self.clipboard.clear(&password).await;
+        Ok(Some(connector))
     }
 
     /// Runs an action of a built-in connector.
