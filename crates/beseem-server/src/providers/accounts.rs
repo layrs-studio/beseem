@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::ChildStdin;
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
@@ -378,31 +378,39 @@ impl AccountService {
         {
             let (service, handle, code_re, ansi_re) = (self.clone(), handle.clone(), code_re.clone(), ansi_re.clone());
             tokio::spawn(async move {
-                // Reads raw chunks: a prompt without a trailing newline must still be seen.
-                let mut reader = BufReader::new(reader);
-                let mut buf = Vec::new();
+                // Reads raw chunks: a prompt without a trailing newline ("Paste code here
+                // if prompted > ") must still be seen, so the pending text is checked too.
+                let mut reader = reader;
+                let mut chunk = [0u8; 4096];
+                let mut pending: Vec<u8> = Vec::new();
                 loop {
-                    buf.clear();
-                    match reader.read_until(b'\n', &mut buf).await {
+                    let n = match reader.read(&mut chunk).await {
                         Ok(0) | Err(_) => break,
-                        Ok(_) => {
-                            let raw = String::from_utf8_lossy(&buf).to_string();
-                            let line = ansi_re.replace_all(&raw, "").trim().to_string();
-                            {
-                                let mut state = handle.state.lock().unwrap_or_else(|p| p.into_inner());
-                                if !line.is_empty() {
-                                    state.output.push(line.clone());
-                                }
-                                if let Some(url) = better_login_url(state.url.as_deref(), &line) {
-                                    state.url = Some(url);
-                                }
-                                if code_re.is_match(&line) {
-                                    state.awaiting_code = true;
-                                }
+                        Ok(n) => n,
+                    };
+                    pending.extend_from_slice(&chunk[..n]);
+                    let mut lines = Vec::new();
+                    while let Some(end) = pending.iter().position(|b| *b == b'\n') {
+                        let raw: Vec<u8> = pending.drain(..=end).collect();
+                        lines.push(ansi_re.replace_all(&String::from_utf8_lossy(&raw), "").trim().to_string());
+                    }
+                    let partial = ansi_re.replace_all(&String::from_utf8_lossy(&pending), "").trim().to_string();
+                    {
+                        let mut state = handle.state.lock().unwrap_or_else(|p| p.into_inner());
+                        for line in lines.iter().filter(|l| !l.is_empty()) {
+                            state.output.push(line.clone());
+                            if let Some(url) = better_login_url(state.url.as_deref(), line) {
+                                state.url = Some(url);
                             }
-                            service.publish(&handle);
+                            if code_re.is_match(line) {
+                                state.awaiting_code = true;
+                            }
+                        }
+                        if code_re.is_match(&partial) {
+                            state.awaiting_code = true;
                         }
                     }
+                    service.publish(&handle);
                 }
             });
         }

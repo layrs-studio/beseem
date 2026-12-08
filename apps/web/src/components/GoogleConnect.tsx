@@ -2,6 +2,7 @@ import type { Connector, Item } from "@beseem/contracts";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { isKey, t } from "../i18n/index.ts";
 import { store, useStore } from "../state/store.ts";
+import { openExternal, reserveTab } from "../state/external.ts";
 import { Icon } from "./icons.tsx";
 import { ConnectMailDialog } from "./MailConnect.tsx";
 import { ConnectOutlookDialog, useMicrosoftConfigured } from "./OutlookConnect.tsx";
@@ -96,12 +97,14 @@ export function ConnectGoogleDialog({
   }, [url, done, onClose]);
   const start = async () => {
     setError(null);
+    const tab = reserveTab();
     try {
       opened.current = new Date().toISOString();
       const result = await store.rpc.call("google.connect", { workspaceId, products, connectorId });
       setUrl(result.url);
-      await store.rpc.call("system.openExternal", { url: result.url });
+      await openExternal(result.url, tab);
     } catch (e) {
+      tab?.close();
       setError(errorMessage(e));
     }
   };
