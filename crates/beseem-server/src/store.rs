@@ -73,6 +73,18 @@ impl<'c> Store<'c> {
         list
     }
 
+    /// Connector calls waiting for the user's confirmation, oldest first.
+    pub fn pending_confirmations(&self) -> Vec<ConnectorConfirmation> {
+        self.many(
+            "SELECT data FROM connector_confirmations WHERE status = ?1 ORDER BY created_at",
+            params![json(&ConfirmationStatus::Pending)],
+        )
+    }
+
+    pub fn confirmation(&self, id: &str) -> Option<ConnectorConfirmation> {
+        self.one("SELECT data FROM connector_confirmations WHERE id = ?1", id)
+    }
+
     pub fn connectors(&self) -> Vec<Connector> {
         self.many("SELECT data FROM connectors ORDER BY id", [])
     }
@@ -241,6 +253,13 @@ impl<'c> Store<'c> {
                 self.conn.execute("DELETE FROM connectors WHERE id = ?1", [connector_id])?;
                 self.conn.execute("DELETE FROM connector_versions WHERE connector_id = ?1", [connector_id])?;
                 self.conn.execute("DELETE FROM connector_runs WHERE connector_id = ?1", [connector_id])?;
+            }
+            DomainEvent::ConnectorConfirmationUpserted { confirmation } => {
+                self.conn.execute(
+                    "INSERT INTO connector_confirmations (id, status, created_at, data) VALUES (?1, ?2, ?3, ?4) \
+                     ON CONFLICT(id) DO UPDATE SET status = excluded.status, data = excluded.data",
+                    params![confirmation.id, json(&confirmation.status), confirmation.created_at, json(confirmation)],
+                )?;
             }
             DomainEvent::ConnectorRunRecorded { run } => {
                 self.conn.execute(

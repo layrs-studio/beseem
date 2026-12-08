@@ -168,6 +168,13 @@ const MIGRATIONS: &[(u32, &str, &str)] = &[
     CREATE INDEX connector_runs_by_action ON connector_runs(connector_id, action_id, started_at);
     "#,
     ),
+    (
+        6,
+        "connector_confirmations",
+        r#"
+    CREATE TABLE connector_confirmations (id TEXT PRIMARY KEY, status TEXT NOT NULL, created_at TEXT NOT NULL, data TEXT NOT NULL);
+    "#,
+    ),
 ];
 
 /// One connection behind a mutex: every state change is a short synchronous

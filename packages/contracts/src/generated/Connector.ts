@@ -43,4 +43,8 @@ autoRepairSpent: boolean,
 /**
  * Built-in connectors (Google…): the service account. None for a website script.
  */
-service: ConnectedService | null, createdAt: string, updatedAt: string, };
+service: ConnectedService | null, 
+/**
+ * Writing actions the user wants to confirm at every call (a card outside the canvas).
+ */
+confirmEach: Array<string>, createdAt: string, updatedAt: string, };

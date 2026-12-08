@@ -199,8 +199,48 @@ async fn google_signs_in_once_and_runs_its_actions_without_showing_tokens() {
     let refused = call("gmail_send", json!({ "to": "anne@exemple.fr", "subject": "Règlement", "body": "Bonjour" })).await.unwrap();
     assert_eq!(refused.code.as_deref(), Some("needs_approval"));
     service.approve(&google.id, &[], &["gmail_send".into(), "calendar_create".into()]).unwrap();
-    let sent = call("gmail_send", json!({ "to": "anne@exemple.fr", "subject": "Règlement", "body": "Bonjour" })).await.unwrap();
-    assert_eq!(sent.output.unwrap()["sent"], json!(true));
+
+    // Sending a mail is confirmed every time by default: the call waits for the card.
+    assert_eq!(service.connector(&google.id).unwrap().confirm_each, vec!["gmail_send".to_string()]);
+    let (svc, app) = (&service, &h.app);
+    let answer = |accept: bool| async move {
+        let pending = loop {
+            if let Some(c) = app.orch.read(|s| s.pending_confirmations()).into_iter().next() {
+                break c;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        };
+        assert_eq!((pending.action_id.as_str(), pending.input["to"].as_str()), ("gmail_send", Some("anne@exemple.fr")));
+        svc.answer_confirmation(&pending.id, accept).unwrap();
+        pending.id
+    };
+    let (sent, card) = tokio::join!(call("gmail_send", json!({ "to": "anne@exemple.fr", "subject": "Règlement", "body": "Bonjour" })), answer(true));
+    assert_eq!(sent.unwrap().output.unwrap()["sent"], json!(true));
+    assert_eq!(h.app.orch.read(|s| s.confirmation(&card)).unwrap().status, ConfirmationStatus::Confirmed);
+    let (no, _) = tokio::join!(call("gmail_send", json!({ "to": "anne@exemple.fr", "subject": "Encore", "body": "x" })), answer(false));
+    assert_eq!(no.unwrap().code.as_deref(), Some("confirmation_refused"));
+    assert_eq!(fake.lock().unwrap().sent.len(), 1, "a refused mail does not go");
+
+    // A caller that gives up (the AI's tool call timed out) withdraws its card.
+    let seen = async {
+        loop {
+            if let Some(c) = h.app.orch.read(|s| s.pending_confirmations()).into_iter().next() {
+                break c.id;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    let (gave_up, late) =
+        tokio::join!(tokio::time::timeout(std::time::Duration::from_millis(300), call("gmail_send", json!({ "to": "anne@exemple.fr", "subject": "x", "body": "x" }))), seen);
+    assert!(gave_up.is_err());
+    assert!(h.app.orch.read(|s| s.pending_confirmations()).is_empty());
+    assert_eq!(h.app.orch.read(|s| s.confirmation(&late)).unwrap().status, ConfirmationStatus::Expired);
+    assert!(service.answer_confirmation(&late, true).is_err(), "too late: nothing runs");
+    assert_eq!(fake.lock().unwrap().sent.len(), 1);
+
+    // The user turns it off: sending goes at once.
+    service.set_confirm_each(&google.id, "gmail_send", false).unwrap();
+    assert!(service.set_confirm_each(&google.id, "gmail_search", true).is_err(), "only writing actions");
     let injected = call("gmail_send", json!({ "to": "anne@exemple.fr\r\nBcc: espion@exemple.fr", "subject": "x", "body": "x" })).await.unwrap();
     assert_eq!(injected.status, ConnectorRunStatus::Failed);
     {

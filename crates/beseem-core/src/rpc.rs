@@ -19,6 +19,8 @@ pub struct ShellSnapshot {
     /// Logins to websites (records only: secrets never leave the server).
     pub logins: Vec<crate::logins::SiteLogin>,
     pub connectors: Vec<crate::connectors::Connector>,
+    /// Connector calls waiting for the user's confirmation.
+    pub pending_confirmations: Vec<crate::connectors::ConnectorConfirmation>,
     /// Runs that are queued or running.
     pub active_runs: Vec<Run>,
 }

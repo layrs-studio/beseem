@@ -377,6 +377,7 @@ async fn handle(app: &Arc<App>, conn: &Conn, method: &str, params: Value) -> Res
                 accounts: s.accounts(),
                 logins: s.logins(),
                 connectors: s.connectors(),
+                pending_confirmations: s.pending_confirmations(),
                 active_runs: s.active_runs(),
             });
             serde_json::to_value(snapshot)?
@@ -526,6 +527,19 @@ async fn handle(app: &Arc<App>, conn: &Conn, method: &str, params: Value) -> Res
             let connector = app
                 .connectors
                 .approve(id_param(&params, "connectorId")?, &strings("hosts"), &strings("writes"))
+                .map_err(|e| rpc_error("refused", &e.to_string()))?;
+            serde_json::to_value(connector)?
+        }
+        "connectors.confirm" => {
+            let accept = params.get("accept").and_then(Value::as_bool).unwrap_or(false);
+            app.connectors.answer_confirmation(id_param(&params, "confirmationId")?, accept).map_err(|e| rpc_error("refused", &e.to_string()))?;
+            json!({ "ok": true })
+        }
+        "connectors.confirmEach" => {
+            let on = params.get("on").and_then(Value::as_bool).unwrap_or(false);
+            let connector = app
+                .connectors
+                .set_confirm_each(id_param(&params, "connectorId")?, id_param(&params, "actionId")?, on)
                 .map_err(|e| rpc_error("refused", &e.to_string()))?;
             serde_json::to_value(connector)?
         }

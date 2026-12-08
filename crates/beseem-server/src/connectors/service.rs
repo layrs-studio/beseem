@@ -19,6 +19,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const RUN_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long a call waits for the user to confirm it.
+pub const CONFIRM_TIMEOUT: Duration = Duration::from_secs(300);
 /// Keep the journal light: what a writing call sent and got back, up to this size.
 const MAX_JOURNAL_VALUE_BYTES: usize = 64_000;
 
@@ -124,6 +126,8 @@ pub struct ConnectorService {
     /// Calls in flight per idempotency key: a repeated call waits for the first one, then
     /// finds its result in the journal instead of acting a second time.
     keyed: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Calls waiting for the user's confirmation, by confirmation id.
+    answers: Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<bool>>>>,
     /// Profiles of the running browsers (see `browser::sweep_orphans`).
     profiles: std::path::PathBuf,
     pub google: GoogleClient,
@@ -148,6 +152,41 @@ impl Drop for KeyGuard<'_> {
     }
 }
 
+/// The user's answer to a confirmation.
+enum Answer {
+    Yes,
+    No,
+    Late,
+}
+
+/// While a call waits for the user: if the call goes away first (the AI's tool call timed
+/// out, the canvas closed), its card is withdrawn.
+struct Waiting {
+    orch: Arc<Orchestrator>,
+    answers: Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<bool>>>>,
+    id: String,
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        if self.answers.lock().unwrap_or_else(|p| p.into_inner()).remove(&self.id).is_some() {
+            let _ = settle(&self.orch, &self.id, ConfirmationStatus::Expired);
+        }
+    }
+}
+
+/// Records an answer to a pending confirmation; false if it was no longer pending.
+fn settle(orch: &Orchestrator, id: &str, status: ConfirmationStatus) -> Result<bool> {
+    let mut changed = false;
+    orch.commit(|s| {
+        let Some(confirmation) = s.confirmation(id).filter(|c| c.status == ConfirmationStatus::Pending) else { return Ok(None) };
+        changed = true;
+        let confirmation = ConnectorConfirmation { status, answered_at: Some(now_iso()), ..confirmation };
+        Ok(Some(Commit::events(vec![DomainEvent::ConnectorConfirmationUpserted { confirmation }])))
+    })?;
+    Ok(changed)
+}
+
 fn capped(value: &Value) -> Value {
     if value.to_string().len() <= MAX_JOURNAL_VALUE_BYTES {
         value.clone()
@@ -162,7 +201,7 @@ fn day_start() -> String {
 
 impl ConnectorService {
     pub fn new(orch: Arc<Orchestrator>, logins: Arc<LoginService>, profiles: std::path::PathBuf, google: Option<GoogleConfig>) -> Self {
-        Self { orch, logins, locks: Mutex::new(HashMap::new()), keyed: Mutex::new(HashMap::new()), profiles, google: GoogleClient::new(google), mail: MailClient }
+        Self { orch, logins, locks: Mutex::new(HashMap::new()), keyed: Mutex::new(HashMap::new()), answers: Arc::default(), profiles, google: GoogleClient::new(google), mail: MailClient }
     }
 
     /// The Google consent page for a workspace (or to sign in again for a connector).
@@ -217,6 +256,7 @@ impl ConnectorService {
             repair_run_id: None,
             auto_repair_spent: false,
             service: Some(ConnectedService { provider: ServiceProvider::Google, account: signed_in.account.clone(), products, needs_reconnect: false }),
+            confirm_each: existing.as_ref().map(|c| c.confirm_each.clone()).unwrap_or_else(|| vec!["gmail_send".into()]),
             created_at: existing.as_ref().map(|c| c.created_at.clone()).unwrap_or_else(|| now.clone()),
             updated_at: now,
         };
@@ -291,6 +331,7 @@ impl ConnectorService {
                     products: vec![beseem_core::services::MAIL_PRODUCT.into()],
                     needs_reconnect: false,
                 }),
+                confirm_each: latest.as_ref().map(|c| c.confirm_each.clone()).unwrap_or_else(|| vec!["mail_send".into()]),
                 created_at: latest.as_ref().map(|c| c.created_at.clone()).unwrap_or_else(|| now.clone()),
                 updated_at: now,
             };
@@ -419,6 +460,7 @@ impl ConnectorService {
             repair_run_id: existing.as_ref().and_then(|c| c.repair_run_id.clone()),
             auto_repair_spent: existing.as_ref().is_some_and(|c| c.auto_repair_spent),
             service: None,
+            confirm_each: existing.as_ref().map(|c| c.confirm_each.clone()).unwrap_or_default(),
             created_at: existing.as_ref().map(|c| c.created_at.clone()).unwrap_or_else(|| now.clone()),
             updated_at: now.clone(),
         };
@@ -559,6 +601,13 @@ impl ConnectorService {
         if self.orch.read(|s| s.connector_runs_since(&connector.id, &action.id, &day_start())) >= limit {
             return refuse("daily_limit", format!("{} ran {limit} times today: that is the daily limit.", action.id));
         }
+        if connector.confirm_each.contains(&action.id) {
+            match self.ask_confirmation(&connector, &action, &request).await? {
+                Answer::Yes => {}
+                Answer::No => return refuse("confirmation_refused", "The user refused this action.".into()),
+                Answer::Late => return refuse("confirmation_expired", "The user did not confirm this action in time.".into()),
+            }
+        }
         let report = if connector.service.is_some() {
             self.run_service(&connector, &action.id, &request.input).await
         } else {
@@ -568,6 +617,89 @@ impl ConnectorService {
             }
         };
         self.finish_call(request, connector, action, base, report).await
+    }
+
+    /// Shows the user a card with what the action would send, and waits for their answer.
+    async fn ask_confirmation(&self, connector: &Connector, action: &ConnectorAction, request: &CallRequest) -> Result<Answer> {
+        let now = chrono::Utc::now();
+        let expires = now + chrono::Duration::from_std(CONFIRM_TIMEOUT)?;
+        let confirmation = ConnectorConfirmation {
+            id: format!("confirm_{}", uuid::Uuid::new_v4().simple()),
+            connector_id: connector.id.clone(),
+            workspace_id: connector.workspace_id.clone(),
+            action_id: action.id.clone(),
+            caller: request.caller.clone(),
+            input: capped(&request.input),
+            status: ConfirmationStatus::Pending,
+            created_at: now_iso(),
+            expires_at: expires.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            answered_at: None,
+        };
+        let id = confirmation.id.clone();
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        self.answers.lock().unwrap_or_else(|p| p.into_inner()).insert(id.clone(), tx);
+        // Withdraws the card if this call goes away before an answer.
+        let _waiting = Waiting { orch: self.orch.clone(), answers: self.answers.clone(), id: id.clone() };
+        self.orch.commit(|_| Ok(Some(Commit::events(vec![DomainEvent::ConnectorConfirmationUpserted { confirmation }]))))?;
+        let answer = match tokio::time::timeout(CONFIRM_TIMEOUT, &mut rx).await {
+            Ok(answer) => answer.ok(),
+            Err(_) => {
+                let unanswered = self.answers.lock().unwrap_or_else(|p| p.into_inner()).remove(&id).is_some();
+                if unanswered {
+                    settle(&self.orch, &id, ConfirmationStatus::Expired)?;
+                    None
+                } else {
+                    // The user answered just as time ran out: their answer stands.
+                    rx.await.ok()
+                }
+            }
+        };
+        Ok(match answer {
+            Some(true) => Answer::Yes,
+            Some(false) => Answer::No,
+            None => Answer::Late,
+        })
+    }
+
+    /// The user's answer to a confirmation card.
+    pub fn answer_confirmation(&self, id: &str, accept: bool) -> Result<()> {
+        let waiter = self.answers.lock().unwrap_or_else(|p| p.into_inner()).remove(id);
+        let Some(waiter) = waiter else {
+            // Beseem restarted, or the call gave up: the card only needs closing.
+            settle(&self.orch, id, ConfirmationStatus::Expired)?;
+            bail!("expired");
+        };
+        settle(&self.orch, id, if accept { ConfirmationStatus::Confirmed } else { ConfirmationStatus::Refused })?;
+        let _ = waiter.send(accept);
+        Ok(())
+    }
+
+    /// Cards left pending by a previous launch: nobody waits for them any more.
+    pub fn expire_stale_confirmations(&self) -> Result<()> {
+        for confirmation in self.orch.read(|s| s.pending_confirmations()) {
+            settle(&self.orch, &confirmation.id, ConfirmationStatus::Expired)?;
+        }
+        Ok(())
+    }
+
+    /// Turns "confirm every time" on or off for a writing action.
+    pub fn set_confirm_each(&self, id: &str, action_id: &str, on: bool) -> Result<Connector> {
+        let mut updated = None;
+        self.orch.commit(|s| {
+            let connector = s.connector(id).ok_or_else(|| anyhow!("not_found"))?;
+            let action = connector.manifest.actions.iter().find(|a| a.id == action_id).ok_or_else(|| anyhow!("not_found"))?;
+            if action.kind != ConnectorActionKind::Write {
+                bail!("not_a_write");
+            }
+            let mut confirm_each: Vec<String> = connector.confirm_each.iter().filter(|a| a.as_str() != action_id).cloned().collect();
+            if on {
+                confirm_each.push(action_id.into());
+            }
+            let connector = Connector { confirm_each, updated_at: now_iso(), ..connector };
+            updated = Some(connector.clone());
+            Ok(Some(Commit::events(vec![DomainEvent::ConnectorUpserted { connector }])))
+        })?;
+        updated.ok_or_else(|| anyhow!("not_found"))
     }
 
     /// A website connector's run: its login, then the script in the invisible browser.
@@ -739,6 +871,7 @@ impl ConnectorService {
             repair_run_id: None,
             auto_repair_spent: false,
             service: None,
+            confirm_each: vec![],
             created_at: String::new(),
             updated_at: String::new(),
         };

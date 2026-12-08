@@ -46,6 +46,9 @@ pub enum DomainEvent {
     /// A run was added to a connector's journal.
     #[serde(rename = "connector.run.recorded")]
     ConnectorRunRecorded { run: crate::connectors::ConnectorRun },
+    /// A call waiting for the user's confirmation, or its answer.
+    #[serde(rename = "connector.confirmation.upserted")]
+    ConnectorConfirmationUpserted { confirmation: crate::connectors::ConnectorConfirmation },
 }
 
 impl DomainEvent {
@@ -67,6 +70,7 @@ impl DomainEvent {
             DomainEvent::ConnectorUpserted { .. } => "connector.upserted",
             DomainEvent::ConnectorRemoved { .. } => "connector.removed",
             DomainEvent::ConnectorRunRecorded { .. } => "connector.run.recorded",
+            DomainEvent::ConnectorConfirmationUpserted { .. } => "connector.confirmation.upserted",
             DomainEvent::MemoryEdgeRemoved { .. } => "memory.edge.removed",
         }
     }

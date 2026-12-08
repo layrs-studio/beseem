@@ -119,6 +119,7 @@ impl App {
         let vault = if config.in_memory { crate::vault::Vault::in_memory()? } else { crate::vault::Vault::open(&config.data_dir)? };
         let logins = Arc::new(crate::logins::LoginService::new(orch.clone(), vault));
         let connectors = Arc::new(crate::connectors::service::ConnectorService::new(orch.clone(), logins.clone(), config.data_dir.join("browsers"), config.google.clone()));
+        connectors.expire_stale_confirmations()?;
         let base_url = Arc::new(Mutex::new("http://127.0.0.1:0".to_string()));
         let executor = Arc::new(RunExecutor::new(
             orch.clone(),

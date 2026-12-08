@@ -289,7 +289,7 @@ fn builder_definitions() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "connector_run",
-            description: "Run an action of a saved connector, as the canvas would (approval, daily limits and journal apply). For a writing action, pass an idempotency_key so a repeated call never acts twice.",
+            description: "Run an action of a saved connector, as the canvas would (approval, daily limits and journal apply). For a writing action, pass an idempotency_key so a repeated call never acts twice. If the user chose to confirm the action every time, the call waits for their answer on a card (up to 5 minutes); when they refuse, do not call it again unless they ask.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
