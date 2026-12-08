@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { SettingsDialog } from "./components/Accounts.tsx";
 import { CatalogPage } from "./components/CatalogPage.tsx";
+import { PendingConfirmations } from "./components/Confirmations.tsx";
 import { LoginsPage } from "./components/LoginsPage.tsx";
 import { MemoryPage } from "./components/MemoryPage.tsx";
 import { NewView } from "./components/NewView.tsx";
@@ -100,6 +101,7 @@ export function App() {
         )}
       </main>
       {settingsOpen && <SettingsDialog workspace={workspace} onClose={() => setSettingsOpen(false)} />}
+      <PendingConfirmations />
     </div>
   );
 }

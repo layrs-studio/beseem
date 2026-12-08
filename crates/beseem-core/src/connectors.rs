@@ -108,6 +108,9 @@ pub struct Connector {
     /// Built-in connectors (Google…): the service account. None for a website script.
     #[serde(default)]
     pub service: Option<crate::services::ConnectedService>,
+    /// Writing actions the user wants to confirm at every call (a card outside the canvas).
+    #[serde(default)]
+    pub confirm_each: Vec<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -168,6 +171,37 @@ pub struct ConnectorRun {
     pub error: Option<String>,
     pub started_at: String,
     pub finished_at: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ConfirmationStatus {
+    Pending,
+    Confirmed,
+    Refused,
+    /// Nobody answered in time, or the caller went away.
+    Expired,
+}
+
+/// A call to an action the user confirms every time, waiting for their answer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ConnectorConfirmation {
+    pub id: String,
+    pub connector_id: String,
+    pub workspace_id: String,
+    pub action_id: String,
+    /// Who asked: "view:<id>", "ai:<run id>" or "user".
+    pub caller: String,
+    /// What the action would send, as the user must see it before saying yes.
+    #[ts(type = "unknown")]
+    pub input: serde_json::Value,
+    pub status: ConfirmationStatus,
+    pub created_at: String,
+    pub expires_at: String,
+    pub answered_at: Option<String>,
 }
 
 #[cfg(test)]

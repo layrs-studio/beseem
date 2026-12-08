@@ -2632,6 +2632,39 @@ input[type="checkbox"] {
   background: var(--clay-soft);
 }
 
+.kind-chip .icon {
+  margin-left: 4px;
+  vertical-align: -1px;
+}
+
+.confirm-fields {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+
+.confirm-field {
+  display: grid;
+  grid-template-columns: minmax(70px, max-content) 1fr;
+  gap: 12px;
+}
+
+.confirm-field dt {
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.confirm-field dd {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 240px;
+  overflow: auto;
+}
+
 .kind-chip.waiting {
   outline: 1.5px dashed var(--honey);
   outline-offset: -1.5px;

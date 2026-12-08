@@ -4,6 +4,7 @@ import { dateTimeFormat, t } from "../i18n/index.ts";
 import { navigate } from "../router.ts";
 import { store, useStore } from "../state/store.ts";
 import { ConnectGoogleCard, ConnectGoogleDialog, actionHelp, actionLabel, isGoogle, isMail, productsLabel } from "./GoogleConnect.tsx";
+import { ConfirmEachDialog } from "./Confirmations.tsx";
 import { ConnectMailCard, ConnectMailDialog } from "./MailConnect.tsx";
 import { Icon } from "./icons.tsx";
 import { Button, Dialog, ErrorNote, Spinner, errorMessage } from "./ui.tsx";
@@ -152,7 +153,8 @@ function ConnectorCard({ connector, index }: { connector: Connector; index: numb
   const repairRun = useStore((s) => (connector.repairRunId ? s.runs[connector.repairRunId] : undefined));
   const repairing = !!repairRun && (repairRun.status === "queued" || repairRun.status === "running");
   const state = status(connector, waiting, repairing);
-  const [dialog, setDialog] = useState<"approve" | "journal" | "remove" | "access" | null>(null);
+  const [dialog, setDialog] = useState<"approve" | "journal" | "remove" | "access" | "confirm" | null>(null);
+  const hasWrites = connector.manifest.actions.some((a) => a.kind === "write");
   // A built-in connector (Google, a mailbox): fixed actions, nothing to repair.
   const google = !!connector.service;
   const [error, setError] = useState<string | null>(null);
@@ -189,6 +191,7 @@ function ConnectorCard({ connector, index }: { connector: Connector; index: numb
             return (
               <span key={a.id} className={`kind-chip kind-${a.kind} ${approved ? "" : "waiting"}`} title={google ? undefined : a.description}>
                 {actionLabel(connector, a)}
+                {connector.confirmEach.includes(a.id) && <Icon name="lock" size={11} />}
               </span>
             );
           })}
@@ -222,6 +225,11 @@ function ConnectorCard({ connector, index }: { connector: Connector; index: numb
             {t("connectors.review")}
           </Button>
         )}
+        {hasWrites && (
+          <Button size="sm" icon="lock" onClick={() => setDialog("confirm")}>
+            {t("confirm.settings")}
+          </Button>
+        )}
         <Button size="sm" icon="history" onClick={() => setDialog("journal")}>
           {t("connectors.journal")}
         </Button>
@@ -238,6 +246,7 @@ function ConnectorCard({ connector, index }: { connector: Connector; index: numb
         </button>
       </div>
       {dialog === "approve" && <ApproveDialog connector={connector} onClose={() => setDialog(null)} />}
+      {dialog === "confirm" && <ConfirmEachDialog connector={connector} onClose={() => setDialog(null)} />}
       {dialog === "journal" && <JournalDialog connector={connector} onClose={() => setDialog(null)} />}
       {dialog === "access" && isMail(connector) && (
         <ConnectMailDialog

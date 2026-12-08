@@ -3,6 +3,7 @@ import type {
   Command,
   CommandResult,
   Connector,
+  ConnectorConfirmation,
   DomainEvent,
   Item,
   LoginState,
@@ -50,6 +51,8 @@ export interface State {
   siteLogins: Record<string, SiteLogin>;
   /** Website connectors (their scripts stay on the server). */
   connectors: Record<string, Connector>;
+  /** Connector calls waiting for the user's confirmation. */
+  confirmations: Record<string, ConnectorConfirmation>;
   /** Provider CLIs being downloaded or updated. */
   runtimes: Partial<Record<RuntimeProgress["provider"], RuntimeProgress>>;
   memory: Record<string, MemoryData>;
@@ -67,6 +70,7 @@ const initial: State = {
   logins: {},
   siteLogins: {},
   connectors: {},
+  confirmations: {},
   runtimes: {},
   memory: {},
 };
@@ -146,6 +150,7 @@ class AppStore {
       accounts: byId(snapshot.accounts),
       siteLogins: byId(snapshot.logins),
       connectors: byId(snapshot.connectors),
+      confirmations: byId(snapshot.pendingConfirmations),
       runs,
     });
     await this.rpc.call("events.subscribe", { afterSequence: snapshot.sequence });
@@ -276,6 +281,11 @@ class AppStore {
       }
       case "connector.run.recorded":
         return;
+      case "connector.confirmation.upserted": {
+        const { [event.confirmation.id]: _gone, ...rest } = s.confirmations;
+        this.set({ confirmations: event.confirmation.status === "pending" ? { ...rest, [event.confirmation.id]: event.confirmation } : rest });
+        return;
+      }
       case "login.upserted":
         this.set({ siteLogins: { ...s.siteLogins, [event.login.id]: event.login } });
         return;

@@ -99,7 +99,8 @@ fn args_for(mcp_url: &str, user_servers: &[String]) -> Vec<String> {
     };
     config(format!("{server}.url"), toml_string(mcp_url));
     config(format!("{server}.bearer_token_env_var"), toml_string(TOKEN_ENV));
-    config(format!("{server}.tool_timeout_sec"), "120".into());
+    // Long enough for a connector call that waits for the user's confirmation, then runs.
+    config(format!("{server}.tool_timeout_sec"), "450".into());
     config(format!("{server}.default_tools_approval_mode"), toml_string("approve"));
     config("web_search".into(), toml_string("disabled"));
     // The ChatGPT apps and plugins of the user's account (Gmail, Drive, GitHub…) would

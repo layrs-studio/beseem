@@ -254,6 +254,9 @@ async fn a_mailbox_connects_with_an_app_password_and_runs_its_actions_without_sh
     let waiting = call("mail_draft", json!({ "to": "anne@fournisseur.fr", "body": "Bien reçu.", "replyTo": id })).await.unwrap();
     assert_eq!(waiting.code.as_deref(), Some("needs_approval"));
     service.approve(&connector.id, &[], &["mail_draft".into(), "mail_send".into()]).unwrap();
+    // Sending is confirmed every time by default (checked in google.rs); off here.
+    assert_eq!(service.connector(&connector.id).unwrap().confirm_each, vec!["mail_send".to_string()]);
+    service.set_confirm_each(&connector.id, "mail_send", false).unwrap();
     let draft = call("mail_draft", json!({ "to": "anne@fournisseur.fr", "body": "Bien reçu.", "replyTo": id })).await.unwrap();
     assert_eq!(draft.output.unwrap()["draft"], json!(true));
     {
