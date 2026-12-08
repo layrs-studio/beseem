@@ -77,6 +77,7 @@ export interface RpcMethods {
     result: CallReply;
   };
   "connectors.approve": { params: { connectorId: string; hosts: string[]; writes: string[] }; result: Connector };
+  "connectors.watch": { params: { viewId: string; connectorId: string; event: string }; result: { ok: boolean } };
   "connectors.confirm": { params: { confirmationId: string; accept: boolean }; result: { ok: boolean } };
   "connectors.confirmEach": { params: { connectorId: string; actionId: string; on: boolean }; result: Connector };
   "connectors.revoke": { params: { connectorId: string; actionId: string }; result: Connector };

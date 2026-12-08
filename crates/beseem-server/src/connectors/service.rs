@@ -126,6 +126,9 @@ pub struct ConnectorService {
     /// Calls in flight per idempotency key: a repeated call waits for the first one, then
     /// finds its result in the journal instead of acting a second time.
     keyed: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Events open canvases listen to: (connector, event) → until when (renewed by the
+    /// canvas every minute while it is open).
+    pub(super) watched: Mutex<HashMap<(String, String), std::time::Instant>>,
     /// A check for connector events is running (one at a time).
     pub(super) checking: std::sync::atomic::AtomicBool,
     /// Calls waiting for the user's confirmation, by confirmation id.
@@ -203,7 +206,7 @@ fn day_start() -> String {
 
 impl ConnectorService {
     pub fn new(orch: Arc<Orchestrator>, logins: Arc<LoginService>, profiles: std::path::PathBuf, google: Option<GoogleConfig>) -> Self {
-        Self { orch, logins, locks: Mutex::new(HashMap::new()), keyed: Mutex::new(HashMap::new()), answers: Arc::default(), checking: Default::default(), profiles, google: GoogleClient::new(google), mail: MailClient }
+        Self { orch, logins, locks: Mutex::new(HashMap::new()), keyed: Mutex::new(HashMap::new()), answers: Arc::default(), checking: Default::default(), watched: Mutex::new(HashMap::new()), profiles, google: GoogleClient::new(google), mail: MailClient }
     }
 
     /// The Google consent page for a workspace (or to sign in again for a connector).

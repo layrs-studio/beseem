@@ -425,3 +425,35 @@ async fn a_new_email_starts_the_tasks_listening_to_it_once() {
     assert!(fake.lock().unwrap().sent.is_empty());
     h.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_open_canvas_gets_new_emails_without_any_task() {
+    let fake: Shared = Arc::new(Mutex::new(Fake { password: PASSWORD.into(), ..Default::default() }));
+    let (imap, smtp) = (imap_server(fake.clone()).await, smtp_server(fake.clone()).await);
+    let h = harness().await;
+    let (ws, _) = h.setup_workspace("Compta").await;
+    let (other, _) = h.setup_workspace("Perso").await;
+    let service = h.app.connectors.clone();
+    let connector = service.mail_connect(&ws, &mailbox(PASSWORD, imap, smtp), None).await.unwrap();
+
+    assert!(service.watch(&other, &connector.id, "mail.new").is_err(), "another workspace's connector");
+    assert!(service.watch(&ws, &connector.id, "calendar.changed").is_err(), "an event it cannot report");
+    service.watch(&ws, &connector.id, "mail.new").unwrap();
+    let mut events = h.app.orch.subscribe();
+
+    assert_eq!(service.check_events().await, 0);
+    assert_eq!(h.app.orch.read(|s| s.connector_cursor(&connector.id, "mail.new")).as_deref(), Some("7:43"));
+    fake.lock().unwrap().arrived = vec![43];
+    assert_eq!(service.check_events().await, 0, "no task to start");
+    // What the web app forwards to the canvas.
+    let found = loop {
+        let envelope = events.recv().await.unwrap();
+        if let DomainEvent::ConnectorEventsDetected { events, .. } = envelope.event {
+            if !events.is_empty() {
+                break events;
+            }
+        }
+    };
+    assert_eq!(found[0].data["subject"].as_str(), Some("Facture F-119"));
+    h.close().await;
+}

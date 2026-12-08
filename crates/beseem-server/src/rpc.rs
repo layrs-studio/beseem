@@ -530,6 +530,15 @@ async fn handle(app: &Arc<App>, conn: &Conn, method: &str, params: Value) -> Res
                 .map_err(|e| rpc_error("refused", &e.to_string()))?;
             serde_json::to_value(connector)?
         }
+        // An open canvas listens to a connector event (renewed every minute).
+        "connectors.watch" => {
+            let view_id = id_param(&params, "viewId")?;
+            let view = app.orch.read(|s| s.view(view_id)).ok_or_else(|| rpc_error("not_found", "View not found."))?;
+            app.connectors
+                .watch(&view.workspace_id, id_param(&params, "connectorId")?, str_param(&params, "event")?)
+                .map_err(|e| rpc_error("refused", &e.to_string()))?;
+            json!({ "ok": true })
+        }
         "connectors.confirm" => {
             let accept = params.get("accept").and_then(Value::as_bool).unwrap_or(false);
             app.connectors.answer_confirmation(id_param(&params, "confirmationId")?, accept).map_err(|e| rpc_error("refused", &e.to_string()))?;
