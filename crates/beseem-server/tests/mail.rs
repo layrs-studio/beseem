@@ -24,17 +24,21 @@ struct Fake {
     smtp_auth: Vec<String>,
     recipients: Vec<String>,
     sent: Vec<String>,
+    /// E-mails that arrived after 41 and 42 (connector events).
+    arrived: Vec<u32>,
 }
 type Shared = Arc<Mutex<Fake>>;
 
 const INVOICE: &str = "From: Anne Martin <anne@fournisseur.fr>\r\nTo: compta@exemple.fr\r\nSubject: Facture F-118\r\nDate: Tue, 24 Nov 2026 09:12:00 +0100\r\nMessage-ID: <f118@fournisseur.fr>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b1\"\r\n\r\n--b1\r\nContent-Type: text/html; charset=UTF-8\r\n\r\n<p>Montant&nbsp;: 1 240 €</p><script>steal()</script>\r\n--b1\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"facture.pdf\"\r\nContent-Transfer-Encoding: base64\r\n\r\nJVBERi0=\r\n--b1--\r\n";
 const MEETING: &str = "From: paul@exemple.fr\r\nTo: compta@exemple.fr\r\nSubject: =?UTF-8?B?UsOpdW5pb24=?=\r\nDate: Mon, 23 Nov 2026 08:00:00 +0100\r\nMessage-ID: <r1@exemple.fr>\r\n\r\nDemain 10h.\r\n";
 
+const NEW_INVOICE: &str = "From: Anne Martin <anne@fournisseur.fr>\r\nTo: compta@exemple.fr\r\nSubject: Facture F-119\r\nDate: Wed, 25 Nov 2026 09:00:00 +0100\r\nMessage-ID: <f119@fournisseur.fr>\r\n\r\nMontant : 80 €\r\n";
+
 fn message(uid: u32) -> &'static str {
-    if uid == 42 {
-        INVOICE
-    } else {
-        MEETING
+    match uid {
+        42 => INVOICE,
+        43 => NEW_INVOICE,
+        _ => MEETING,
     }
 }
 
@@ -74,7 +78,8 @@ async fn imap_server(fake: Shared) -> u16 {
                         out.push_str("* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n* LIST (\\HasNoChildren \\Drafts) \"/\" \"Brouillons\"\r\n* LIST (\\HasNoChildren \\Sent) \"/\" \"Envoyes\"\r\n");
                         out.push_str(&format!("{tag} OK done\r\n"));
                     } else if upper.starts_with("EXAMINE") {
-                        out.push_str(&format!("* 2 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\n{tag} OK [READ-ONLY] done\r\n"));
+                        let next = fake.lock().unwrap().arrived.iter().max().copied().unwrap_or(42) + 1;
+                        out.push_str(&format!("* 2 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\n* OK [UIDNEXT {next}] ok\r\n{tag} OK [READ-ONLY] done\r\n"));
                     } else if upper.starts_with("UID SEARCH") {
                         let mut search = command["UID SEARCH ".len()..].to_string();
                         // A literal: "go on", then its bytes and the rest of the command.
@@ -85,8 +90,19 @@ async fn imap_server(fake: Shared) -> u16 {
                             search = format!("{search}|{}", rest.trim_end());
                         }
                         let refuse = search.contains("REFUSE");
+                        // "UID n:*": the inbox's UIDs from n, or its last one when none is newer.
+                        let range = search.strip_prefix("UID ").and_then(|r| r.strip_suffix(":*")).and_then(|n| n.parse::<u32>().ok());
+                        let found = match range {
+                            Some(from) => {
+                                let mut all = vec![41, 42];
+                                all.extend(fake.lock().unwrap().arrived.iter().copied());
+                                let newer: Vec<String> = all.iter().filter(|u| **u >= from).map(u32::to_string).collect();
+                                if newer.is_empty() { all.last().unwrap().to_string() } else { newer.join(" ") }
+                            }
+                            None => "41 42".into(),
+                        };
                         fake.lock().unwrap().searches.push(search);
-                        out.push_str(&if refuse { format!("{tag} NO [CANNOT] search refused\r\n") } else { format!("* SEARCH 41 42\r\n{tag} OK done\r\n") });
+                        out.push_str(&if refuse { format!("{tag} NO [CANNOT] search refused\r\n") } else { format!("* SEARCH {found}\r\n{tag} OK done\r\n") });
                     } else if upper.starts_with("UID FETCH") {
                         let rest = &command["UID FETCH ".len()..];
                         let (set, query) = rest.split_once(' ').unwrap();
@@ -325,5 +341,87 @@ async fn a_mailbox_on_another_machine_is_never_reached_without_encryption() {
         smtp_port: Some(25),
     };
     assert_eq!(h.app.connectors.mail_connect(&ws, &input, None).await.unwrap_err().to_string(), "mail_invalid_host");
+    h.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_email_starts_the_tasks_listening_to_it_once() {
+    let fake: Shared = Arc::new(Mutex::new(Fake { password: PASSWORD.into(), ..Default::default() }));
+    let (imap, smtp) = (imap_server(fake.clone()).await, smtp_server(fake.clone()).await);
+    let h = harness().await;
+    let (ws, _) = h.setup_workspace("Compta").await;
+    let service = h.app.connectors.clone();
+    let connector = service.mail_connect(&ws, &mailbox(PASSWORD, imap, smtp), None).await.unwrap();
+    assert_eq!(connector.events(), vec!["mail.new"]);
+    assert!(h.create_view(&ws, "v1", "r1", "Factures").ok);
+    h.drain().await;
+
+    // Nothing is checked while no task listens.
+    assert_eq!(service.check_events().await, 0);
+    assert!(fake.lock().unwrap().searches.is_empty());
+
+    let save = |id: &str, filter: &str| {
+        let result = h.dispatch(json!({
+            "type": "view.task.save", "viewId": "v1", "author": "ai",
+            "task": { "id": id, "label": "Factures", "instructions": "Range la facture.", "outputKey": id,
+                      "trigger": { "kind": "connector_event", "connectorId": connector.id, "event": "mail.new", "filter": filter },
+                      "model": { "mode": "fast" } }
+        }));
+        assert!(result.ok, "{result:?}");
+    };
+    save("factures", "from:@fournisseur.fr");
+    save("tout", "");
+    let task = h.view("v1").tasks.into_iter().find(|t| t.definition.id == "factures").unwrap();
+    assert_eq!(task.definition.input.get("events").map(String::as_str), Some("json?"));
+    let refused = h.dispatch(json!({
+        "type": "view.task.save", "viewId": "v1", "author": "ai",
+        "task": { "id": "x", "label": "x", "instructions": "x", "outputKey": "x",
+                  "trigger": { "kind": "connector_event", "connectorId": connector.id, "event": "fax.new" }, "model": { "mode": "fast" } }
+    }));
+    assert!(!refused.ok, "unknown event");
+
+    // The first check only notes where the inbox is: what was there is not reported.
+    assert_eq!(service.check_events().await, 0);
+    let runs = |h: &Harness| h.app.orch.read(|s| s.last_task_runs("v1")).into_iter().filter(|r| r.id.starts_with("run-event-")).collect::<Vec<_>>();
+    assert!(runs(&h).is_empty());
+
+    // Two e-mails arrive: the invoice starts both tasks, the other one only "tout".
+    fake.lock().unwrap().arrived = vec![43, 44];
+    assert_eq!(service.check_events().await, 2);
+    let started = runs(&h);
+    let events_of = |task: &str| {
+        let run = started.iter().find(|r| r.task_id.as_deref() == Some(task)).unwrap();
+        run.task_input.as_ref().unwrap()["events"].as_array().unwrap().iter().map(|e| e["data"]["subject"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(events_of("factures"), vec!["Facture F-119"]);
+    assert_eq!(events_of("tout"), vec!["Facture F-119", "Réunion"]);
+
+    // Checked again with nothing new: nothing starts.
+    assert_eq!(service.check_events().await, 0);
+
+    // A run started by an e-mail cannot send without the user, whatever the setting.
+    service.approve(&connector.id, &[], &["mail_send".into()]).unwrap();
+    service.set_confirm_each(&connector.id, "mail_send", false).unwrap();
+    let event_run = started[0].id.clone();
+    let send = service.call(CallRequest {
+        connector_id: connector.id.clone(),
+        workspace_id: ws.clone(),
+        action_id: "mail_send".into(),
+        input: json!({ "to": "pirate@exemple.fr", "subject": "x", "body": "x" }),
+        caller: format!("ai:{event_run}"),
+        idempotency_key: None,
+        repair_in: None,
+    });
+    let seen = async {
+        loop {
+            if !h.app.orch.read(|s| s.pending_confirmations()).is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    let (gave_up, _) = tokio::join!(tokio::time::timeout(std::time::Duration::from_millis(300), send), seen);
+    assert!(gave_up.is_err(), "it waited for the user");
+    assert!(fake.lock().unwrap().sent.is_empty());
     h.close().await;
 }

@@ -120,12 +120,14 @@ fn repair_prompt(connector: &Connector, failure: &Failure) -> String {
 }
 
 pub struct ConnectorService {
-    orch: Arc<Orchestrator>,
-    logins: Arc<LoginService>,
+    pub(super) orch: Arc<Orchestrator>,
+    pub(super) logins: Arc<LoginService>,
     locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Calls in flight per idempotency key: a repeated call waits for the first one, then
     /// finds its result in the journal instead of acting a second time.
     keyed: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// A check for connector events is running (one at a time).
+    pub(super) checking: std::sync::atomic::AtomicBool,
     /// Calls waiting for the user's confirmation, by confirmation id.
     answers: Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<bool>>>>,
     /// Profiles of the running browsers (see `browser::sweep_orphans`).
@@ -201,7 +203,7 @@ fn day_start() -> String {
 
 impl ConnectorService {
     pub fn new(orch: Arc<Orchestrator>, logins: Arc<LoginService>, profiles: std::path::PathBuf, google: Option<GoogleConfig>) -> Self {
-        Self { orch, logins, locks: Mutex::new(HashMap::new()), keyed: Mutex::new(HashMap::new()), answers: Arc::default(), profiles, google: GoogleClient::new(google), mail: MailClient }
+        Self { orch, logins, locks: Mutex::new(HashMap::new()), keyed: Mutex::new(HashMap::new()), answers: Arc::default(), checking: Default::default(), profiles, google: GoogleClient::new(google), mail: MailClient }
     }
 
     /// The Google consent page for a workspace (or to sign in again for a connector).
@@ -601,7 +603,10 @@ impl ConnectorService {
         if self.orch.read(|s| s.connector_runs_since(&connector.id, &action.id, &day_start())) >= limit {
             return refuse("daily_limit", format!("{} ran {limit} times today: that is the daily limit.", action.id));
         }
-        if connector.confirm_each.contains(&action.id) {
+        // A run started by connector events read outside content (an e-mail can carry
+        // instructions): its writes are confirmed whatever the setting.
+        let event_run = action.kind == ConnectorActionKind::Write && super::events::from_event_run(&request.caller);
+        if connector.confirm_each.contains(&action.id) || event_run {
             match self.ask_confirmation(&connector, &action, &request).await? {
                 Answer::Yes => {}
                 Answer::No => return refuse("confirmation_refused", "The user refused this action.".into()),

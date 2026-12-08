@@ -23,6 +23,8 @@ pub const MAX_LINKS_PER_VIEW: usize = 50;
 /// Task runs a view may start per day, whatever triggers them.
 pub const MAX_TASK_RUNS_PER_DAY: u32 = 200;
 pub const MIN_INTERVAL_MINUTES: u32 = 15;
+/// Input field of a run started by connector events: the new items.
+pub const EVENTS_INPUT: &str = "events";
 
 /// Who last changed a task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -44,6 +46,16 @@ pub enum TaskTrigger {
     Interval { minutes: u32 },
     /// Once a day at `time` ("08:30", the PC's local time), or as soon as Beseem opens after it.
     Daily { time: String },
+    /// When something happens in a connector of the workspace (`event`: "mail.new"…),
+    /// checked every minute while Beseem is open. The run gets the new items in its
+    /// `events` input; `filter` keeps only matching ones, without any AI.
+    #[serde(rename_all = "camelCase")]
+    ConnectorEvent {
+        connector_id: String,
+        event: String,
+        #[serde(default)]
+        filter: String,
+    },
 }
 
 impl TaskTrigger {
@@ -215,7 +227,7 @@ impl TaskDefinition {
         self.instructions = text(&self.instructions, 4000, "rejection.invalid_instructions")?;
         schema(&self.input)?;
         self.output_key = key_template(&self.output_key)?;
-        match &self.trigger {
+        match &mut self.trigger {
             TaskTrigger::Manual => {}
             TaskTrigger::Interval { minutes } => {
                 if !(MIN_INTERVAL_MINUTES..=7 * 24 * 60).contains(minutes) {
@@ -226,6 +238,17 @@ impl TaskDefinition {
                 if parse_time(time).is_none() {
                     return Err(invalid("rejection.invalid_time"));
                 }
+            }
+            TaskTrigger::ConnectorEvent { connector_id, event, filter } => {
+                if !is_valid_id(connector_id) || !crate::connectors::CONNECTOR_EVENTS.iter().any(|(kind, _)| kind == event) {
+                    return Err(invalid("rejection.invalid_event"));
+                }
+                if filter.chars().count() > 300 {
+                    return Err(invalid("rejection.invalid_event"));
+                }
+                *filter = filter.trim().to_string();
+                // The run gets the new items here.
+                self.input.entry(EVENTS_INPUT.into()).or_insert_with(|| "json?".into());
             }
         }
         // Nothing provides an input to a scheduled run.

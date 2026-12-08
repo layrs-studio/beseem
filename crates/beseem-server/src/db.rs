@@ -175,6 +175,22 @@ const MIGRATIONS: &[(u32, &str, &str)] = &[
     CREATE TABLE connector_confirmations (id TEXT PRIMARY KEY, status TEXT NOT NULL, created_at TEXT NOT NULL, data TEXT NOT NULL);
     "#,
     ),
+    (
+        7,
+        "connector_events",
+        r#"
+    CREATE TABLE connector_cursors (connector_id TEXT NOT NULL, kind TEXT NOT NULL, cursor TEXT NOT NULL, PRIMARY KEY (connector_id, kind));
+    CREATE TABLE connector_events (
+        id TEXT PRIMARY KEY,
+        connector_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        key TEXT NOT NULL,
+        at TEXT NOT NULL,
+        data TEXT NOT NULL,
+        UNIQUE (connector_id, kind, key)
+    );
+    "#,
+    ),
 ];
 
 /// One connection behind a mutex: every state change is a short synchronous

@@ -558,6 +558,39 @@ impl MailClient {
         }
     }
 
+    /// New e-mails in the inbox since `cursor` ("UIDVALIDITY:UIDNEXT"), newest last, at
+    /// most `MAX_NEW`. Without a cursor, or if the inbox was rebuilt, it only says where
+    /// the inbox is now: nothing already there is reported.
+    pub async fn poll_new(&self, settings: &MailSettings, cursor: Option<&str>) -> GResult<(String, Vec<Value>)> {
+        const MAX_NEW: usize = 20;
+        let mut session = sign_in(settings).await?;
+        let result = async {
+            let mailbox = timed(session.examine("INBOX")).await?;
+            let validity = mailbox.uid_validity.filter(|v| *v != 0).ok_or_else(|| ServiceError::Failed("this mailbox gives its e-mails no lasting ids (no UIDVALIDITY)".into()))?;
+            let next = mailbox.uid_next.unwrap_or(1);
+            let now = format!("{validity}:{next}");
+            let from = cursor.and_then(|c| c.split_once(':')).and_then(|(v, n)| Some((v.parse::<u32>().ok()?, n.parse::<u32>().ok()?)));
+            let Some((_, from)) = from.filter(|(v, from)| *v == validity && *from < next) else { return Ok((now, vec![])) };
+            // "from:*" also returns the last e-mail when none is newer: keep only new UIDs.
+            let mut uids: Vec<u32> = uid_search(&mut session, &[atom("UID"), atom(format!("{from}:*"))]).await?.into_iter().filter(|u| *u >= from).collect();
+            uids.sort_unstable();
+            let skip = uids.len().saturating_sub(MAX_NEW);
+            let uids = &uids[skip..];
+            if uids.is_empty() {
+                return Ok((now, vec![]));
+            }
+            let set = uids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+            let query = format!("(UID FLAGS BODY.PEEK[]<0.{SEARCH_BYTES}>)");
+            let fetches: Vec<Fetch> = timed(async { session.uid_fetch(&set, &query).await?.try_collect::<Vec<_>>().await }).await?;
+            let mut found: Vec<(u32, Value)> = fetches.iter().filter_map(|f| Some((f.uid?, summary(f, "INBOX", validity)?))).collect();
+            found.sort_by_key(|(uid, _)| *uid);
+            Ok((now, found.into_iter().map(|(_, v)| v).collect()))
+        }
+        .await;
+        close(session).await;
+        result
+    }
+
     pub async fn run(&self, settings: &MailSettings, action: &str, input: &Value) -> GResult<Value> {
         match action {
             "mail_search" => self.search(settings, input).await,

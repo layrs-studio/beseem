@@ -1,4 +1,4 @@
-import type { ActionImpl, Run, TaskDefinition, TaskTrigger, View, ViewTask, Workspace } from "@beseem/contracts";
+import type { ActionImpl, Connector, Run, TaskDefinition, TaskTrigger, View, ViewTask, Workspace } from "@beseem/contracts";
 import { useState } from "react";
 import { dateTimeFormat, t, tm, tn, type Key } from "../i18n/index.ts";
 import { newId, run, store, useStore } from "../state/store.ts";
@@ -17,7 +17,29 @@ export function triggerLabel(trigger: TaskTrigger): string {
         : t("trigger.everyMinutes", { minutes: trigger.minutes });
     case "daily":
       return t("trigger.daily", { time: trigger.time });
+    case "connector_event":
+      return trigger.filter
+        ? t("trigger.eventFiltered", { event: t(`event.${trigger.event}` as Key), filter: trigger.filter })
+        : t(`event.${trigger.event}` as Key);
   }
+}
+
+/** Events built-in connectors report, and the product each one needs (as on the server). */
+const CONNECTOR_EVENTS: [string, string][] = [
+  ["mail.new", "mail"],
+  ["calendar.changed", "calendar"],
+  ["drive.changed", "drive"],
+];
+
+const eventsOf = (connector: Connector) =>
+  CONNECTOR_EVENTS.filter(([, product]) => connector.service?.products.includes(product)).map(([kind]) => kind);
+
+/** The workspace's (connector, event) pairs a task can listen to. */
+function useEventSources(workspaceId: string) {
+  const connectors = useStore((s) => s.connectors);
+  return Object.values(connectors)
+    .filter((c) => c.workspaceId === workspaceId)
+    .flatMap((c) => eventsOf(c).map((event) => ({ connector: c, event })));
 }
 
 const definitionOf = ({ updatedBy: _by, updatedAt: _at, ...definition }: ViewTask): TaskDefinition => definition;
@@ -40,7 +62,9 @@ function LastRun({ last }: { last: Run | undefined }) {
   );
 }
 
-function TriggerFields({ value, onChange }: { value: TaskTrigger; onChange: (value: TaskTrigger) => void }) {
+function TriggerFields({ value, onChange, workspaceId }: { value: TaskTrigger; onChange: (value: TaskTrigger) => void; workspaceId: string }) {
+  const sources = useEventSources(workspaceId);
+  const sourceKey = (connectorId: string, event: string) => `${connectorId}|${event}`;
   return (
     <div className="row wrap">
       <Select
@@ -51,12 +75,45 @@ function TriggerFields({ value, onChange }: { value: TaskTrigger; onChange: (val
           { value: "manual", label: t("trigger.manual") },
           { value: "interval", label: t("trigger.interval") },
           { value: "daily", label: t("trigger.dailyOption") },
+          ...(sources.length > 0 || value.kind === "connector_event" ? [{ value: "connector_event", label: t("trigger.eventOption") }] : []),
         ]}
         onChange={(next) => {
           const kind = next as TaskTrigger["kind"];
-          onChange(kind === "manual" ? { kind } : kind === "interval" ? { kind, minutes: 60 } : { kind, time: "08:00" });
+          const first = sources[0];
+          onChange(
+            kind === "manual"
+              ? { kind }
+              : kind === "interval"
+                ? { kind, minutes: 60 }
+                : kind === "daily"
+                  ? { kind, time: "08:00" }
+                  : { kind: "connector_event", connectorId: first?.connector.id ?? "", event: first?.event ?? "mail.new", filter: "" },
+          );
         }}
       />
+      {value.kind === "connector_event" && (
+        <>
+          <Select
+            label={t("trigger.eventSource")}
+            icon="bolt"
+            value={sourceKey(value.connectorId, value.event)}
+            options={sources.map(({ connector, event }) => ({
+              value: sourceKey(connector.id, event),
+              label: `${t(`event.${event}` as Key)} · ${connector.service?.account ?? connector.name}`,
+            }))}
+            onChange={(next) => {
+              const [connectorId = "", event = ""] = next.split("|");
+              onChange({ ...value, connectorId, event });
+            }}
+          />
+          <input
+            className="input"
+            placeholder={t("trigger.filterPlaceholder")}
+            value={value.filter}
+            onChange={(e) => onChange({ ...value, filter: e.target.value })}
+          />
+        </>
+      )}
       {value.kind === "interval" && (
         <label className="row small">
           <input
@@ -85,10 +142,12 @@ function TriggerFields({ value, onChange }: { value: TaskTrigger; onChange: (val
 /** Label, instructions and trigger of a task, edited by hand. */
 function TaskForm({
   initial,
+  workspaceId,
   onSave,
   onCancel,
 }: {
   initial: TaskDefinition;
+  workspaceId: string;
   onSave: (task: TaskDefinition) => Promise<void>;
   onCancel: () => void;
 }) {
@@ -129,7 +188,7 @@ function TaskForm({
       </label>
       <div className="field">
         <span>{t("task.trigger")}</span>
-        <TriggerFields value={task.trigger} onChange={(trigger) => setTask({ ...task, trigger })} />
+        <TriggerFields value={task.trigger} workspaceId={workspaceId} onChange={(trigger) => setTask({ ...task, trigger })} />
       </div>
       <ErrorNote error={error} />
       <div className="row end">
@@ -215,6 +274,7 @@ function TaskCard({ view, workspace, task, last }: { view: View; workspace: Work
       {editing && (
         <TaskForm
           initial={definition}
+          workspaceId={view.workspaceId}
           onCancel={() => setEditing(false)}
           onSave={async (next) => {
             await saveTask(view.id, next);
@@ -259,6 +319,7 @@ function TasksTab({ view, workspace }: { view: View; workspace: Workspace }) {
       {adding ? (
         <TaskForm
           initial={blank()}
+          workspaceId={view.workspaceId}
           onCancel={() => setAdding(false)}
           onSave={async (task) => {
             await saveTask(view.id, task);

@@ -168,7 +168,7 @@ fn builder_definitions() -> Vec<ToolDef> {
                     "input": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Input fields: name → \"string\" | \"number\" | \"boolean\" | \"json\" (add \"?\" when optional). Scheduled tasks take no required input." },
                     "output_key": { "type": "string", "description": "Store key of the result; {field} placeholders come from the input, e.g. \"summaries/{documentId}\"." },
                     "trigger": {
-                        "description": "When it runs: {\"kind\":\"manual\"} (canvas or settings), {\"kind\":\"interval\",\"minutes\":60} (at least 15), {\"kind\":\"daily\",\"time\":\"08:30\"}.",
+                        "description": "When it runs: {\"kind\":\"manual\"} (canvas or settings), {\"kind\":\"interval\",\"minutes\":60} (at least 15), {\"kind\":\"daily\",\"time\":\"08:30\"}, or when something happens in a connector: {\"kind\":\"connector_event\",\"connectorId\":\"…\",\"event\":\"mail.new\",\"filter\":\"from:@fournisseur.fr facture\"} (events a connector reports are in connector_list; the filter is optional, every word must match, field:value looks in one field). Such a run gets the new items in its `events` input; its connector writes always wait for the user's confirmation.",
                         "type": "object",
                     },
                     "model": {
@@ -763,6 +763,7 @@ impl ViewToolkit {
                             Some(service) => json!({
                                 "id": c.id, "name": c.name, "builtIn": service.provider, "account": service.account, "products": service.products,
                                 "needsReconnect": service.needs_reconnect, "paused": c.paused, "lastError": c.last_error, "actions": actions,
+                                "events": c.events(),
                             }),
                             None => json!({
                                 "id": c.id, "name": c.name, "loginId": c.login_id, "version": c.version, "paused": c.paused, "lastError": c.last_error,

@@ -3,4 +3,4 @@
 /**
  * When a task runs.
  */
-export type TaskTrigger = { "kind": "manual" } | { "kind": "interval", minutes: number, } | { "kind": "daily", time: string, };
+export type TaskTrigger = { "kind": "manual" } | { "kind": "interval", minutes: number, } | { "kind": "daily", time: string, } | { "kind": "connector_event", connectorId: string, event: string, filter: string, };

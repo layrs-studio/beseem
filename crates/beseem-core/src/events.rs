@@ -49,6 +49,9 @@ pub enum DomainEvent {
     /// A call waiting for the user's confirmation, or its answer.
     #[serde(rename = "connector.confirmation.upserted")]
     ConnectorConfirmationUpserted { confirmation: crate::connectors::ConnectorConfirmation },
+    /// A connector was checked for an event: where it is now (`cursor`), and what is new.
+    #[serde(rename = "connector.events.detected", rename_all = "camelCase")]
+    ConnectorEventsDetected { connector_id: String, kind: String, cursor: String, events: Vec<crate::connectors::ConnectorEvent> },
 }
 
 impl DomainEvent {
@@ -71,6 +74,7 @@ impl DomainEvent {
             DomainEvent::ConnectorRemoved { .. } => "connector.removed",
             DomainEvent::ConnectorRunRecorded { .. } => "connector.run.recorded",
             DomainEvent::ConnectorConfirmationUpserted { .. } => "connector.confirmation.upserted",
+            DomainEvent::ConnectorEventsDetected { .. } => "connector.events.detected",
             DomainEvent::MemoryEdgeRemoved { .. } => "memory.edge.removed",
         }
     }
