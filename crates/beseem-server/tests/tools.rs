@@ -227,3 +227,34 @@ async fn a_declined_site_is_not_asked_again_in_its_view() {
     assert_eq!(h.app.orch.read(|s| s.login(&login.id)).unwrap().status, SiteLoginStatus::Requested);
     h.close().await;
 }
+
+#[tokio::test]
+async fn a_task_keeps_its_own_records_under_its_result_key() {
+    let define = json!({
+        "id": "trier", "label": "Trier", "instructions": "Trie les messages.",
+        "output_key": "inbox", "trigger": { "kind": "manual" }
+    });
+    let (adapters, results, _) = scripted(vec![
+        ("task_define", define),
+        ("store_set", json!({ "key": "inbox/msg/1", "value": { "priority": 1 } })),
+        ("store_set", json!({ "key": "other", "value": 1 })),
+        ("store_list", json!({ "prefix": "inbox/", "keys_only": true })),
+        ("task_result", json!({ "value": { "new": 1 } })),
+    ]);
+    let h = harness_with(Some(adapters)).await;
+    let (ws, _) = h.setup_workspace("Travail").await;
+    h.create_view(&ws, "v1", "r1", "Messages");
+    h.drain().await;
+    assert!(h.dispatch(json!({ "type": "view.task.run", "viewId": "v1", "taskId": "trier", "runId": "t1" })).ok);
+    h.drain().await;
+    let task_turn = results.lock().unwrap()[5..].to_vec();
+    assert!(task_turn[1].starts_with("OK"), "{}", task_turn[1]);
+    assert!(task_turn[2].starts_with("ERR") && task_turn[2].contains("under \"inbox/\""), "{}", task_turn[2]);
+    let listed: Value = serde_json::from_str(task_turn[3].trim_start_matches("OK ")).unwrap();
+    assert_eq!(listed.as_array().unwrap().iter().map(|e| e["key"].as_str().unwrap()).collect::<Vec<_>>(), vec!["inbox/msg/1"]);
+    assert!(listed[0].get("value").is_none(), "keys only");
+    assert!(task_turn[4].starts_with("OK"), "{}", task_turn[4]);
+    let stored: Vec<String> = h.app.orch.read(|s| s.store_entries("v1")).into_iter().map(|e| e.key).collect();
+    assert!(stored.contains(&"inbox".to_string()) && stored.contains(&"inbox/msg/1".to_string()));
+    h.close().await;
+}

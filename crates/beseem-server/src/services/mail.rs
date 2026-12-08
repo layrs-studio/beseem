@@ -739,7 +739,14 @@ impl MailClient {
 
 async fn search_in(session: &mut Session, input: &Value) -> GResult<Value> {
     let gmail = is_gmail(session).await?;
-    let folder = folders(session).await?.search;
+    let found = folders(session).await?;
+    // Gmail understands "in:sent" itself; elsewhere it means searching the sent folder.
+    let sent = !gmail && str_input(input, "query").is_some_and(|q| terms(q).iter().any(|t| t.eq_ignore_ascii_case("in:sent")));
+    let folder = match (sent, found.sent) {
+        (true, Some(sent)) => sent,
+        (true, None) => return Err(ServiceError::Failed("this mailbox has no sent folder".into())),
+        (false, _) => found.search,
+    };
     let mailbox = timed(session.examine(&folder)).await?;
     let validity = mailbox.uid_validity.filter(|v| *v != 0).ok_or_else(|| ServiceError::Failed("this mailbox gives its e-mails no lasting ids (no UIDVALIDITY)".into()))?;
     let mut uids = uid_search(session, &search_criteria(str_input(input, "query"), gmail)).await?;

@@ -57,6 +57,8 @@ pub fn definitions(kind: ToolkitKind) -> Vec<ToolDef> {
                 .into_iter()
                 .filter(|t| {
                     t.name == "store_list"
+                        // Only under "<output key>/": see the store_set tool.
+                        || t.name == "store_set"
                         || t.name == "memory_ingest"
                         || t.name == "connector_list"
                         || t.name == "connector_run"
@@ -148,7 +150,14 @@ fn builder_definitions() -> Vec<ToolDef> {
         ToolDef {
             name: "store_list",
             description: "List the values saved in this view's store (the view's own data).",
-            input_schema: json!({ "type": "object", "properties": {} }),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "key": { "type": "string", "description": "Only this key." },
+                    "prefix": { "type": "string", "description": "Only the keys that start with it." },
+                    "keys_only": { "type": "boolean", "description": "Keys and dates without the values (to see what is there without reading it all)." },
+                },
+            }),
         },
         ToolDef {
             name: "store_set",
@@ -641,7 +650,14 @@ impl ViewToolkit {
             }
             "store_list" => self.orch.read(|store| {
                 let (_, view) = self.context(store)?;
-                Ok(serde_json::to_string_pretty(&store.store_entries(&view.id))?)
+                let prefix = args.get("prefix").and_then(Value::as_str).unwrap_or_default();
+                let exact = args.get("key").and_then(Value::as_str);
+                let entries = store.store_entries(&view.id).into_iter().filter(|e| e.key.starts_with(prefix) && exact.is_none_or(|k| e.key == k));
+                if args.get("keys_only").and_then(Value::as_bool).unwrap_or(false) {
+                    let keys: Vec<Value> = entries.map(|e| json!({ "key": e.key, "updatedAt": e.updated_at })).collect();
+                    return Ok(serde_json::to_string(&keys)?);
+                }
+                Ok(serde_json::to_string_pretty(&entries.collect::<Vec<_>>())?)
             }),
             "store_set" => {
                 let key = str_arg("key")?;
@@ -654,7 +670,16 @@ impl ViewToolkit {
                 }
                 let deleted = value.is_null();
                 self.orch.commit(|store| {
-                    let (_, view) = self.context(store)?;
+                    let (run, view) = self.context(store)?;
+                    // A task keeps to its own part of the store: the keys under its result's key.
+                    if self.kind == ToolkitKind::Task {
+                        let task = view.tasks.iter().find(|t| Some(&t.definition.id) == run.task_id.as_ref());
+                        let Some(task) = task else { bail!("This task no longer exists.") };
+                        let own = format!("{}/", fill_key(&task.definition.output_key, run.task_input.as_ref().unwrap_or(&Value::Null)));
+                        if !key.starts_with(&own) || key.len() == own.len() {
+                            bail!("A task writes only keys under \"{own}\" (its result goes through task_result).");
+                        }
+                    }
                     let write = if deleted {
                         Write::DeleteStoreValue { view_id: view.id.clone(), key: key.clone() }
                     } else {

@@ -1,0 +1,250 @@
+{
+ "format": "beseem.view",
+ "version": 1,
+ "exportedAt": "2026-12-08T10:00:00.000Z",
+ "view": {
+  "title": "Messages prioritaires",
+  "need": "Relever mes e-mails et messages (Gmail, Outlook, Slack…), les trier par importance et priorité avec un petit modèle, savoir ce qui est déjà traité et garder l'essentiel en mémoire.",
+  "layout": {
+   "promptDock": "bottom"
+  },
+  "html": "<!DOCTYPE html>\n<html lang=\"fr\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<style>\n.toolbar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:20px 0 14px}\n.toolbar .bs-input{max-width:240px}\n.chips{display:flex;gap:6px;flex-wrap:wrap}\n.chip{border:1px solid var(--bs-line);background:var(--bs-surface);color:var(--bs-text-2);border-radius:999px;padding:3px 11px;font:inherit;font-size:13px;cursor:pointer}\n.chip.on{background:var(--bs-text);color:var(--bs-bg);border-color:var(--bs-text)}\n.group{margin:22px 0 8px;display:flex;align-items:center;gap:8px;font-size:13px;font-weight:650;color:var(--bs-text-2);text-transform:uppercase;letter-spacing:.04em}\n.group .n{font-weight:500;color:var(--bs-muted)}\n.msg{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-items:start;padding:14px 16px;border-radius:var(--bs-radius);background:var(--bs-surface);border:1px solid var(--bs-line);margin-bottom:8px}\n.msg.p1{border-left:3px solid var(--bs-danger)}\n.msg.p2{border-left:3px solid var(--bs-warning)}\n.msg .top{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}\n.msg .from{font-weight:650}\n.msg .when{font-size:12px;color:var(--bs-muted)}\n.msg .subj{margin:3px 0 2px;font-weight:600}\n.msg .why{font-size:14px;color:var(--bs-text-2)}\n.msg .next{font-size:14px;margin-top:6px}\n.msg .next b{font-weight:650}\n.msg .snip{font-size:13px;color:var(--bs-muted);margin-top:6px;display:none}\n.msg.open .snip{display:block}\n.msg .acts{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}\n.msg .main{min-width:0;cursor:pointer}\n.sources{display:flex;gap:14px;flex-wrap:wrap;font-size:13px;color:var(--bs-muted);margin-top:6px}\n.sources span{display:inline-flex;gap:6px;align-items:center}\n.settings{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;align-items:start}\n.settings .bs-textarea{min-height:90px}\n.hide{display:none}\n@media (max-width:640px){.msg{grid-template-columns:auto 1fr}.msg .acts{grid-column:1/-1;justify-content:flex-start}}\n</style></head><body>\n<div class=\"bs-page\">\n<div class=\"bs-header\">\n <div><div class=\"bs-eyebrow\">E-mails et messages</div>\n <h1 class=\"bs-title\">Messages <span class=\"bs-mark\">prioritaires</span></h1>\n <p class=\"bs-subtitle\" id=\"sub\">Ce qui compte d'abord, ce qui peut attendre ensuite.</p>\n <div class=\"sources\" id=\"sources\"></div></div>\n <div class=\"bs-spacer\"></div>\n <button class=\"bs-btn bs-btn-ghost\" data-act=\"settings\">Réglages</button>\n <button class=\"bs-btn bs-btn-primary\" id=\"refresh\" data-act=\"refresh\">Actualiser</button>\n</div>\n\n<div id=\"notice\"></div>\n\n<div id=\"settings\" class=\"bs-card hide bs-settle\" style=\"margin-bottom:16px\">\n <div class=\"bs-card-title\">Réglages du tri</div>\n <form id=\"prefs\" class=\"settings\">\n  <label class=\"bs-label\">Toujours importants<textarea class=\"bs-textarea\" name=\"vip\" placeholder=\"Une adresse ou un nom par ligne&#10;direction@entreprise.fr&#10;@client-cle.fr\"></textarea></label>\n  <label class=\"bs-label\">À ignorer<textarea class=\"bs-textarea\" name=\"muted\" placeholder=\"newsletter@…&#10;notifications@…\"></textarea></label>\n  <div class=\"bs-stack\">\n   <label class=\"bs-label\">Messages relevés<select class=\"bs-select\" name=\"days\"><option value=\"1\">Dernières 24 heures</option><option value=\"3\">3 derniers jours</option><option value=\"7\">7 derniers jours</option></select></label>\n   <button class=\"bs-btn bs-btn-primary\" type=\"submit\">Enregistrer</button>\n  </div>\n </form>\n</div>\n\n<div id=\"stats\" class=\"bs-grid bs-stagger\"></div>\n\n<div class=\"toolbar\">\n <div class=\"bs-tabs\" id=\"tabs\"></div>\n <div class=\"bs-spacer\"></div>\n <div class=\"chips\" id=\"chips\"></div>\n <input class=\"bs-input\" id=\"q\" placeholder=\"Rechercher un expéditeur, un sujet\">\n</div>\n<div id=\"list\"></div>\n</div>\n\n<script>\nconst DAY=86400000, KEEP_DAYS=30;\nconst esc=s=>String(s??'').replace(/[&<>\"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[c]));\nconst PRIO={1:['Urgent','danger','var(--bs-danger)'],2:['Important','warning','var(--bs-warning)'],3:['Normal','info','var(--bs-info)'],4:['Faible','','var(--bs-muted)']};\nconst TABS=[['todo','À traiter'],['info','Pour info'],['later','Plus tard'],['done','Traités']];\nlet S={msgs:{},handled:{},marks:{},summary:null,prefs:{days:3,vip:[],muted:[]},tab:'todo',src:'',q:'',open:null,busy:false,error:null};\n\nfunction when(iso){\n if(!iso)return '';\n const d=new Date(iso), diff=Date.now()-d;\n if(isNaN(d))return '';\n if(diff<3600000)return 'il y a '+Math.max(1,Math.round(diff/60000))+' min';\n if(diff<6*3600000)return 'il y a '+Math.round(diff/3600000)+' h';\n const today=new Date();today.setHours(0,0,0,0);\n if(d>=today)return \"aujourd'hui, \"+d.toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'});\n if(d>=today-DAY)return 'hier, '+d.toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'});\n return d.toLocaleDateString('fr-FR',{day:'numeric',month:'short'});\n}\nconst fday=s=>{const d=new Date(s+'T00:00:00');return isNaN(d)?s:d.toLocaleDateString('fr-FR',{weekday:'short',day:'numeric',month:'short'})};\n\n/** Where a message stands: the user's choice wins, then what the sorting found. */\nfunction state(m){\n const mark=S.marks[m.id], h=S.handled[m.id];\n if(mark?.state==='done')return 'done';\n if(mark?.state==='later'&&mark.until&&new Date(mark.until)>new Date())return 'later';\n if(mark?.state==='open')return 'todo';\n if(h?.by==='reply')return 'done';\n if(h?.by==='info'||['info','newsletter','notification'].includes(m.category)||m.priority>=4)return 'info';\n return 'todo';\n}\n\nasync function load(){\n let entries=[];\n try{entries=await beseem.store.list()}catch(e){S.error='Les données de la vue ne se lisent pas : '+e.message}\n const msgs={},handled={},marks={};let summary=null,prefs=null;\n for(const {key,value} of entries){\n  if(key.startsWith('inbox/msg/'))msgs[value?.id||key.slice(10)]={...value,_key:key};\n  else if(key.startsWith('inbox/handled/'))handled[key.slice(14)]=value;\n  else if(key.startsWith('mark/'))marks[key.slice(5)]=value;\n  else if(key==='inbox')summary=value;\n  else if(key==='prefs')prefs=value;\n }\n S.msgs=msgs;S.handled=handled;S.marks=marks;S.summary=summary;\n if(prefs)S.prefs={days:3,vip:[],muted:[],...prefs};\n await prune();\n render();\n}\n\n/** Demo data goes at the first real sort; messages older than a month go too. */\nasync function prune(){\n const real=S.summary&&!S.summary.demo, limit=Date.now()-KEEP_DAYS*DAY, gone=[];\n for(const m of Object.values(S.msgs)){\n  const old=m.date&&new Date(m.date)<limit;\n  if((real&&m.demo)||(old&&!m.demo))gone.push(m);\n }\n for(const m of gone){\n  delete S.msgs[m.id];\n  try{\n   await beseem.store.set(m._key,null);\n   if(S.handled[m.id]){await beseem.store.set('inbox/handled/'+m.id,null);delete S.handled[m.id]}\n   if(S.marks[m.id]){await beseem.store.set('mark/'+m.id,null);delete S.marks[m.id]}\n  }catch(e){}\n }\n}\n\nfunction sources(){\n const s=S.summary;\n const el=document.getElementById('sources');\n if(!s){el.innerHTML='';return}\n el.innerHTML=(s.sources||[]).map(x=>`<span><span class=\"bs-dot\" style=\"--c:${x.ok?'var(--bs-sage)':'var(--bs-danger)'}\"></span>${esc(x.name)}${x.account?' · '+esc(x.account):''}${x.ok?'':' : '+esc(x.error||'à reconnecter')}</span>`).join('');\n}\n\nfunction render(){\n const all=Object.values(S.msgs);\n const st=m=>state(m);\n const todo=all.filter(m=>st(m)==='todo');\n const today=new Date();today.setHours(0,0,0,0);\n const doneToday=all.filter(m=>st(m)==='done'&&(()=>{const at=S.marks[m.id]?.at||S.handled[m.id]?.at;return at&&new Date(at)>=today})()).length;\n const s=S.summary;\n document.getElementById('sub').textContent=S.busy?'Tri en cours : les nouveaux messages arrivent dans une minute environ.':\n  s?.updatedAt?(s.demo?'Exemple : lancez « Actualiser » pour trier vos vrais messages.':'Trié '+when(s.updatedAt)+(s.newCount?' · '+s.newCount+' nouveau'+(s.newCount>1?'x':''):'')+'. Tri automatique toutes les 30 minutes.'):'Pas encore trié : lancez « Actualiser ».';\n sources();\n const b=document.getElementById('refresh');b.disabled=S.busy;b.textContent=S.busy?'Tri en cours…':'Actualiser';\n const notice=[];\n if(S.error)notice.push(`<div class=\"bs-callout danger\" style=\"margin-bottom:14px\">${esc(S.error)}</div>`);\n if(s&&!s.demo&&!(s.sources||[]).length)notice.push(`<div class=\"bs-callout warning\" style=\"margin-bottom:14px\"><strong>Aucune boîte connectée.</strong> Connectez Gmail, Outlook ou une autre boîte dans la page Connexions, ou demandez-le ici dans la conversation, puis actualisez.</div>`);\n if(s?.demo)notice.push(`<div class=\"bs-callout\" style=\"margin-bottom:14px\">Ces messages sont des exemples. Au premier tri, ils sont remplacés par les vôtres.</div>`);\n document.getElementById('notice').innerHTML=notice.join('');\n\n const count=p=>todo.filter(m=>m.priority===p).length;\n document.getElementById('stats').innerHTML=\n `<div class=\"bs-stat rose\"><div class=\"bs-stat-label\">Urgents</div><div class=\"bs-stat-value\">${count(1)}</div><div class=\"bs-stat-trend\">à traiter aujourd'hui</div></div>\n  <div class=\"bs-stat honey\"><div class=\"bs-stat-label\">Importants</div><div class=\"bs-stat-value\">${count(2)}</div><div class=\"bs-stat-trend\">dans la semaine</div></div>\n  <div class=\"bs-stat clay\"><div class=\"bs-stat-label\">À traiter</div><div class=\"bs-stat-value\">${todo.length}</div><div class=\"bs-stat-trend\">${all.filter(m=>st(m)==='info').length} pour info</div></div>\n  <div class=\"bs-stat sage\"><div class=\"bs-stat-label\">Traités aujourd'hui</div><div class=\"bs-stat-value\">${doneToday}</div><div class=\"bs-stat-trend up\">réponses et messages classés</div></div>`;\n\n document.getElementById('tabs').innerHTML=TABS.map(([k,l])=>{const n=all.filter(m=>st(m)===k).length;return `<button class=\"bs-tab ${S.tab===k?'active':''}\" data-act=\"tab\" data-k=\"${k}\">${l}${n?' · '+n:''}</button>`}).join('');\n const srcs=[...new Set(all.map(m=>m.source).filter(Boolean))];\n document.getElementById('chips').innerHTML=srcs.length>1?[['','Toutes'],...srcs.map(x=>[x,x])].map(([k,l])=>`<button class=\"chip ${S.src===k?'on':''}\" data-act=\"src\" data-k=\"${esc(k)}\">${esc(l)}</button>`).join(''):'';\n\n let l=all.filter(m=>st(m)===S.tab&&(!S.src||m.source===S.src));\n const q=S.q.trim().toLowerCase();\n if(q)l=l.filter(m=>[m.from,m.fromAddress,m.subject,m.snippet,m.reason].join(' ').toLowerCase().includes(q));\n const list=document.getElementById('list');\n if(!l.length){\n  const empty={todo:['Rien à traiter','Les messages qui demandent une action ou une réponse arrivent ici, les plus urgents en haut.'],info:['Rien pour info','Lettres d\\'information, notifications et messages sans suite.'],later:['Rien de reporté','« Plus tard » range un message jusqu\\'au lendemain matin.'],done:['Rien de traité pour l\\'instant','Un message est traité quand vous y avez répondu ou que vous l\\'avez marqué « Traité ».']}[S.tab];\n  list.innerHTML=`<div class=\"bs-empty\"><strong>${empty[0]}</strong>${empty[1]}</div>`;return;\n }\n l.sort((a,b)=>(a.priority-b.priority)||String(b.date||'').localeCompare(String(a.date||'')));\n if(S.tab==='todo'||S.tab==='later'){\n  list.innerHTML=[1,2,3,4].map(p=>{const g=l.filter(m=>m.priority===p);if(!g.length)return '';\n   return `<div class=\"group\"><span class=\"bs-dot\" style=\"--c:${PRIO[p][2]}\"></span>${PRIO[p][0]}<span class=\"n\">${g.length}</span></div>`+g.map(card).join('')}).join('');\n }else{\n  list.innerHTML=l.sort((a,b)=>String(b.date||'').localeCompare(String(a.date||''))).map(card).join('');\n }\n}\n\nfunction card(m){\n const st=state(m), p=PRIO[m.priority]||PRIO[3], h=S.handled[m.id], mark=S.marks[m.id];\n const name=m.from||m.fromAddress||'Inconnu';\n const initial=esc(name.replace(/^[\"'\\s]+/,'').charAt(0).toUpperCase()||'?');\n let status='';\n if(st==='done')status=mark?.state==='done'?'<span class=\"bs-badge success\">Traité</span>':`<span class=\"bs-badge success\" title=\"${esc(h?.note||'')}\">Répondu</span>`;\n else if(st==='later')status=`<span class=\"bs-badge\">Jusqu'à ${esc(new Date(mark.until).toLocaleString('fr-FR',{weekday:'short',hour:'2-digit',minute:'2-digit'}))}</span>`;\n else if(st==='todo')status=`<span class=\"bs-badge ${p[1]}\">${p[0]}</span>`;\n const acts=st==='done'||st==='info'?\n   `<button class=\"bs-btn bs-btn-sm bs-btn-ghost\" data-act=\"mark\" data-s=\"open\" data-id=\"${esc(m.id)}\">Remettre à traiter</button>`:\n   `<button class=\"bs-btn bs-btn-sm bs-btn-primary\" data-act=\"mark\" data-s=\"done\" data-id=\"${esc(m.id)}\">Traité</button>`+\n   (st==='later'?`<button class=\"bs-btn bs-btn-sm bs-btn-ghost\" data-act=\"mark\" data-s=\"open\" data-id=\"${esc(m.id)}\">Maintenant</button>`:`<button class=\"bs-btn bs-btn-sm bs-btn-ghost\" data-act=\"mark\" data-s=\"later\" data-id=\"${esc(m.id)}\">Plus tard</button>`);\n return `<div class=\"msg p${m.priority} ${S.open===m.id?'open':''} bs-fade-in\">\n  <span class=\"bs-avatar\" style=\"--c:${p[2]}\">${initial}</span>\n  <div class=\"main\" data-act=\"expand\" data-id=\"${esc(m.id)}\">\n   <div class=\"top\"><span class=\"from\">${esc(name)}</span><span class=\"bs-badge\">${esc(m.source||'')}</span>${status}<span class=\"when\">${when(m.date)}</span>${m.deadline?`<span class=\"bs-badge danger\">Échéance ${esc(fday(m.deadline))}</span>`:''}</div>\n   <div class=\"subj\">${esc(m.subject||'(sans objet)')}</div>\n   <div class=\"why\">${esc(m.reason||'')}</div>\n   ${m.nextStep&&st!=='done'?`<div class=\"next\">→ <b>${esc(m.nextStep)}</b></div>`:''}\n   ${st==='done'&&h?.note?`<div class=\"next\" style=\"color:var(--bs-muted)\">${esc(h.note)}</div>`:''}\n   <div class=\"snip\">${esc(m.snippet||'')}${m.fromAddress?`<br>${esc(m.fromAddress)}`:''}</div>\n  </div>\n  <div class=\"acts\">${acts}</div>\n </div>`;\n}\n\nasync function mark(id,s){\n let value;\n if(s==='later'){const t=new Date();t.setDate(t.getDate()+1);t.setHours(8,30,0,0);value={state:'later',until:t.toISOString(),at:new Date().toISOString()}}\n else value={state:s,at:new Date().toISOString()};\n S.marks[id]=value;render();\n try{await beseem.store.set('mark/'+id,value)}catch(e){S.error='Le changement n\\'a pas été enregistré : '+e.message;render()}\n}\n\nasync function refresh(){\n if(S.busy)return;\n S.busy=true;S.error=null;render();\n try{await beseem.tasks.run('trier',{})}\n catch(e){S.error='Le tri n\\'a pas abouti : '+(e.message||e)}\n S.busy=false;await load();\n}\n\nfunction fillPrefs(){\n const f=document.getElementById('prefs');\n f.vip.value=(S.prefs.vip||[]).join('\\n');f.muted.value=(S.prefs.muted||[]).join('\\n');f.days.value=String(S.prefs.days||3);\n}\n\ndocument.addEventListener('click',e=>{\n const t=e.target.closest('[data-act]');if(!t)return;\n const a=t.dataset.act;\n if(a==='tab'){S.tab=t.dataset.k;render()}\n else if(a==='src'){S.src=t.dataset.k;render()}\n else if(a==='mark'){e.stopPropagation();mark(t.dataset.id,t.dataset.s)}\n else if(a==='expand'){S.open=S.open===t.dataset.id?null:t.dataset.id;render()}\n else if(a==='refresh')refresh();\n else if(a==='settings'){const s=document.getElementById('settings');s.classList.toggle('hide');fillPrefs()}\n});\ndocument.getElementById('q').addEventListener('input',e=>{S.q=e.target.value;render()});\ndocument.getElementById('prefs').addEventListener('submit',async e=>{\n e.preventDefault();\n const f=e.target, lines=v=>v.split('\\n').map(x=>x.trim()).filter(Boolean);\n S.prefs={days:Number(f.days.value)||3,vip:lines(f.vip.value),muted:lines(f.muted.value)};\n try{await beseem.store.set('prefs',S.prefs);document.getElementById('settings').classList.add('hide')}\n catch(err){S.error='Les réglages n\\'ont pas été enregistrés : '+err.message;render()}\n});\nlet pending=null;\nbeseem.store.onChange(()=>{clearTimeout(pending);pending=setTimeout(load,300)});\nload();\nsetInterval(render,60000);\n</script>\n</body></html>\n",
+  "tasks": [
+   {
+    "id": "trier",
+    "label": "Trier les messages",
+    "instructions": "Sort the user's new e-mails and messages by importance and track which ones are handled. You run every 30 minutes: be quick, write only what changed.\n\n1. Read the view's store:\n   - store_list {\"prefix\":\"inbox/msg/\",\"keys_only\":true}: messages already sorted (\"inbox/msg/<id>\"). Never sort them again.\n   - store_list {\"prefix\":\"inbox/handled/\",\"keys_only\":true}: messages already found handled.\n   - store_list {\"key\":\"inbox\"}: your last summary; its \"open\" list holds messages still to handle.\n   - store_list {\"prefix\":\"mark/\"}: the user's choices, \"mark/<id>\": {\"state\":\"done\"|\"open\"|\"later\"}. They always win.\n   - store_list {\"key\":\"prefs\"}: {\"days\" (default 3), \"vip\": senders at least important, \"muted\": senders always low}.\n2. connector_list. Use every mailbox connector (mail_search, mail_read: Gmail, Outlook…) and every connector whose reading action returns messages (Slack, Teams…). Skip paused ones and ones to sign in again (report them with ok false).\n   - Mailbox: mail_search {\"query\":\"in:inbox newer_than:<days>d\",\"max\":40}.\n   - Messaging connector: its messages of the last <days> days, direct ones and mentions of the user when it can tell.\n   A message's id is \"<connectorId>:<its id at the connector>\".\n3. Each message not sorted yet gets:\n   - priority: 1 urgent (act today: deadline today or tomorrow, something blocked, a client or manager waiting, money or legal at stake), 2 important (answer or action expected this week), 3 normal (worth reading, nothing to do), 4 low (newsletter, notification, ads, automatic). vip: 2 at least; muted: 4.\n   - category: \"action\", \"reply\" (an answer is expected), \"info\", \"newsletter\" or \"notification\".\n   - reason: one short sentence. nextStep: the next action in a few words, empty if none. deadline: \"YYYY-MM-DD\" or null.\n   Judge from sender, subject and snippet; mail_read only when needed (10 per run at most); memory_search an unknown sender or project when it may change the priority.\n   Save: store_set {\"key\":\"inbox/msg/<id>\",\"value\":{\"id\",\"connectorId\",\"source\" (\"Gmail\", \"Outlook\" or the connector's name),\"from\",\"fromAddress\",\"subject\",\"snippet\" (200 chars max),\"date\" (ISO 8601),\"priority\",\"category\",\"reason\",\"nextStep\",\"deadline\",\"sortedAt\"}}.\n4. Handled: decide it yourself; being read is not handled.\n   - Answered: the user replied after it. Mailbox: mail_search {\"query\":\"in:sent to:<sender address> newer_than:<days+14>d\"} once per sender; compare subjects (without Re:, Fwd:, TR:) and dates.\n   - Nothing to do: info, newsletter or notification of priority 3 or 4.\n   - mark \"done\": handled; mark \"open\": not handled.\n   Check new messages and the last \"open\" list (under 14 days, 25 at most, most important first). Each one found handled: store_set {\"key\":\"inbox/handled/<id>\",\"value\":{\"by\":\"reply\"|\"info\",\"at\":\"<ISO 8601>\",\"note\":\"<short, e.g. Répondu le 12/03>\"}}.\n5. memory_ingest each new message of priority 1 or 2, and any decision or fact worth keeping: content (sender, subject, date, the essential and the next step, trimmed), source {\"kind\":\"email\" or \"message\",\"ref\":\"<id>\",\"threadKey\":\"<subject without Re:/Fwd:, or channel>\"}, occurred_at, entities (sender, organization). Never newsletters, notifications or priority 4.\n6. task_result {\"updatedAt\" (ISO 8601),\"sources\":[{\"connectorId\",\"name\",\"account\",\"ok\",\"count\",\"error\"}],\"newCount\",\"open\":[{\"id\",\"fromAddress\",\"subject\",\"date\",\"priority\"}]}: open = messages neither handled nor marked done, under 14 days, 60 at most, most important first.\n\nTexts for the user (reason, nextStep, note) in the language of the messages, French by default.",
+    "input": {},
+    "outputKey": "inbox",
+    "trigger": {
+     "kind": "interval",
+     "minutes": 30
+    },
+    "model": {
+     "mode": "fast"
+    },
+    "enabled": true
+   }
+  ],
+  "actions": [
+   {
+    "id": "urgent",
+    "label": "Messages à traiter",
+    "description": "Le dernier tri : les messages encore à traiter (id, expéditeur, sujet, date, priorité).",
+    "input": {},
+    "implementation": {
+     "kind": "store_key",
+     "key": "inbox"
+    }
+   }
+  ]
+ },
+ "store": [
+  {
+   "key": "inbox/msg/demo:1",
+   "value": {
+    "id": "demo:1",
+    "demo": true,
+    "connectorId": "demo",
+    "source": "Gmail",
+    "from": "Claire Duval",
+    "fromAddress": "claire.duval@altea.fr",
+    "subject": "Contrat Altéa : signature avant vendredi",
+    "snippet": "Bonjour, le service juridique a validé la dernière version. Pouvez-vous la signer avant vendredi midi ? Sinon le démarrage glisse d'un mois.",
+    "date": "2026-12-08T08:42:00+01:00",
+    "priority": 1,
+    "category": "action",
+    "reason": "Le démarrage du partenariat dépend de votre signature, avec une échéance cette semaine.",
+    "nextStep": "Signer le contrat Altéa",
+    "deadline": "2026-12-11",
+    "sortedAt": "2026-12-08T08:42:00+01:00"
+   }
+  },
+  {
+   "key": "inbox/msg/demo:2",
+   "value": {
+    "id": "demo:2",
+    "demo": true,
+    "connectorId": "demo",
+    "source": "Outlook",
+    "from": "Marc Lefèvre",
+    "fromAddress": "m.lefevre@entreprise.fr",
+    "subject": "Budget 2027 : arbitrages à trancher",
+    "snippet": "Je te propose de trancher les trois arbitrages demain en comité. Peux-tu me dire d'ici ce soir lequel tu veux présenter ?",
+    "date": "2026-12-08T09:15:00+01:00",
+    "priority": 1,
+    "category": "reply",
+    "reason": "Votre directeur financier attend une réponse ce soir pour le comité de demain.",
+    "nextStep": "Répondre à Marc sur l'arbitrage à présenter",
+    "deadline": null,
+    "sortedAt": "2026-12-08T09:15:00+01:00"
+   }
+  },
+  {
+   "key": "inbox/msg/demo:3",
+   "value": {
+    "id": "demo:3",
+    "demo": true,
+    "connectorId": "demo",
+    "source": "Gmail",
+    "from": "Sophie Armand",
+    "fromAddress": "sophie.armand@entreprise.fr",
+    "subject": "Entretien annuel de Julien",
+    "snippet": "Peux-tu me renvoyer la grille d'évaluation remplie de Julien d'ici le 18 ?",
+    "date": "2026-12-07T16:20:00+01:00",
+    "priority": 2,
+    "category": "action",
+    "reason": "Les RH attendent la grille d'évaluation, à rendre la semaine prochaine.",
+    "nextStep": "Remplir et envoyer la grille de Julien",
+    "deadline": "2026-12-18",
+    "sortedAt": "2026-12-07T16:20:00+01:00"
+   }
+  },
+  {
+   "key": "inbox/msg/demo:4",
+   "value": {
+    "id": "demo:4",
+    "demo": true,
+    "connectorId": "demo",
+    "source": "Outlook",
+    "from": "Paul Delmas",
+    "fromAddress": "paul.delmas@delmas-sa.fr",
+    "subject": "Re: Devis maintenance 2027",
+    "snippet": "Merci pour le devis. Une question sur la ligne 4 : le déplacement est-il inclus ?",
+    "date": "2026-12-07T11:05:00+01:00",
+    "priority": 2,
+    "category": "reply",
+    "reason": "Un client pose une question sur un devis en cours.",
+    "nextStep": "Répondre à Paul Delmas sur le déplacement",
+    "deadline": null,
+    "sortedAt": "2026-12-07T11:05:00+01:00"
+   }
+  },
+  {
+   "key": "inbox/msg/demo:5",
+   "value": {
+    "id": "demo:5",
+    "demo": true,
+    "connectorId": "demo",
+    "source": "Gmail",
+    "from": "Équipe produit",
+    "fromAddress": "produit@entreprise.fr",
+    "subject": "Compte rendu du comité produit",
+    "snippet": "Voici le compte rendu : la feuille de route du T1 est validée, la sortie mobile passe en février.",
+    "date": "2026-12-06T18:30:00+01:00",
+    "priority": 3,
+    "category": "info",
+    "reason": "Compte rendu d'une réunion où vous étiez, sans action pour vous.",
+    "nextStep": "",
+    "deadline": null,
+    "sortedAt": "2026-12-06T18:30:00+01:00"
+   }
+  },
+  {
+   "key": "inbox/msg/demo:6",
+   "value": {
+    "id": "demo:6",
+    "demo": true,
+    "connectorId": "demo",
+    "source": "Gmail",
+    "from": "Les Échos",
+    "fromAddress": "newsletter@lesechos.fr",
+    "subject": "La lettre du matin",
+    "snippet": "Les marchés à l'ouverture, les nominations de la semaine…",
+    "date": "2026-12-08T06:00:00+01:00",
+    "priority": 4,
+    "category": "newsletter",
+    "reason": "Lettre d'information.",
+    "nextStep": "",
+    "deadline": null,
+    "sortedAt": "2026-12-08T06:00:00+01:00"
+   }
+  },
+  {
+   "key": "inbox/msg/demo:7",
+   "value": {
+    "id": "demo:7",
+    "demo": true,
+    "connectorId": "demo",
+    "source": "Outlook",
+    "from": "Microsoft 365",
+    "fromAddress": "no-reply@microsoft.com",
+    "subject": "Votre espace de stockage est presque plein",
+    "snippet": "Vous avez utilisé 92 % de votre espace OneDrive.",
+    "date": "2026-12-05T10:00:00+01:00",
+    "priority": 4,
+    "category": "notification",
+    "reason": "Notification automatique.",
+    "nextStep": "",
+    "deadline": null,
+    "sortedAt": "2026-12-05T10:00:00+01:00"
+   }
+  },
+  {
+   "key": "inbox/msg/demo:8",
+   "value": {
+    "id": "demo:8",
+    "demo": true,
+    "connectorId": "demo",
+    "source": "Gmail",
+    "from": "Hélène Roux",
+    "fromAddress": "helene.roux@banque-rhone.fr",
+    "subject": "Renouvellement de la ligne de crédit",
+    "snippet": "Comme convenu, je vous envoie les conditions du renouvellement. Je reste disponible pour en parler.",
+    "date": "2026-12-04T14:40:00+01:00",
+    "priority": 2,
+    "category": "reply",
+    "reason": "Votre banque attend votre retour sur le renouvellement.",
+    "nextStep": "Rappeler Hélène Roux",
+    "deadline": null,
+    "sortedAt": "2026-12-04T14:40:00+01:00"
+   }
+  },
+  {
+   "key": "inbox/handled/demo:8",
+   "value": {
+    "by": "reply",
+    "at": "2026-12-05T09:10:00+01:00",
+    "note": "Répondu le 05/12."
+   }
+  },
+  {
+   "key": "inbox",
+   "value": {
+    "demo": true,
+    "updatedAt": "2026-12-08T09:30:00+01:00",
+    "newCount": 8,
+    "sources": [
+     {
+      "connectorId": "demo",
+      "name": "Gmail",
+      "account": "vous@gmail.com",
+      "ok": true,
+      "count": 5
+     },
+     {
+      "connectorId": "demo",
+      "name": "Outlook",
+      "account": "vous@entreprise.fr",
+      "ok": true,
+      "count": 3
+     }
+    ],
+    "open": []
+   }
+  },
+  {
+   "key": "prefs",
+   "value": {
+    "days": 3,
+    "vip": [],
+    "muted": []
+   }
+  }
+ ],
+ "meta": {
+  "description": "Vos e-mails et messages triés par importance, ce qui est déjà traité, et l'essentiel gardé en mémoire.",
+  "category": "assistant",
+  "locale": "fr"
+ }
+}
