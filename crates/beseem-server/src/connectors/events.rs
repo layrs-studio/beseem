@@ -15,9 +15,7 @@ use sha2::Digest;
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 
-/// Runs of one task that connector events may start per day.
-pub const MAX_EVENT_RUNS_PER_TASK_PER_DAY: u32 = 50;
-/// Items given to one run (the newest ones).
+/// Items given to one run: more new items start more runs, none is dropped.
 const MAX_EVENTS_PER_RUN: usize = 20;
 /// How long an open canvas' interest lasts without being renewed.
 const WATCH_FOR: std::time::Duration = std::time::Duration::from_secs(180);
@@ -110,7 +108,7 @@ impl ConnectorService {
         let mut queued = 0;
         for ((connector_id, kind), listeners) in self.listeners() {
             match self.check_one(&connector_id, &kind).await {
-                Ok(events) if !events.is_empty() => queued += self.start_listeners(&kind, &events, &listeners),
+                Ok(events) if !events.is_empty() => queued += self.start_listeners(&events, &listeners),
                 Ok(_) => {}
                 Err(error) => tracing::warn!(connector = connector_id, kind, "event check failed: {error:#}"),
             }
@@ -220,36 +218,31 @@ impl ConnectorService {
         Ok(events)
     }
 
-    /// One run per listening task whose filter keeps something, with the newest items.
-    fn start_listeners(&self, kind: &str, events: &[ConnectorEvent], listeners: &[Listener]) -> usize {
-        let today = now_iso().get(..10).unwrap_or_default().to_string();
+    /// For each listening task whose filter keeps something, one run per batch of items.
+    fn start_listeners(&self, events: &[ConnectorEvent], listeners: &[Listener]) -> usize {
         let mut queued = 0;
         for listener in listeners {
             let matching: Vec<&ConnectorEvent> = events.iter().filter(|e| event_matches(&listener.filter, &e.data)).collect();
             if matching.is_empty() {
                 continue;
             }
-            if self.orch.read(|s| s.event_runs_since(&listener.view_id, &listener.task_id, &today)) >= MAX_EVENT_RUNS_PER_TASK_PER_DAY {
-                tracing::warn!(view = listener.view_id, task = listener.task_id, kind, "event runs: daily limit reached");
-                continue;
-            }
-            let skip = matching.len().saturating_sub(MAX_EVENTS_PER_RUN);
-            let batch: Vec<&ConnectorEvent> = matching[skip..].to_vec();
-            // One fixed id per (task, batch): the same batch never starts two runs.
-            let ids: Vec<&str> = batch.iter().map(|e| e.id.as_str()).collect();
-            let digest = sha2::Sha256::digest(format!("{}:{}:{}", listener.view_id, listener.task_id, ids.join(",")));
-            let hash: String = digest.iter().take(16).map(|b| format!("{b:02x}")).collect();
-            // The connector comes with each item: a task listening to every connector
-            // needs it to read or answer the item.
-            let input = json!({ beseem_core::tasks::EVENTS_INPUT: batch.iter().map(|e| json!({ "kind": e.kind, "connectorId": e.connector_id, "data": e.data })).collect::<Vec<_>>() });
-            let result = self.orch.dispatch(json!({
-                "type": "view.task.run", "commandId": format!("event-{hash}"),
-                "viewId": listener.view_id, "taskId": listener.task_id, "runId": format!("run-event-{hash}"), "input": input,
-            }));
-            if result.ok && !result.replayed {
-                queued += 1;
-            } else if !result.ok {
-                tracing::warn!(view = listener.view_id, task = listener.task_id, code = ?result.code, "event run refused");
+            for batch in matching.chunks(MAX_EVENTS_PER_RUN) {
+                // One fixed id per (task, batch): the same batch never starts two runs.
+                let ids: Vec<&str> = batch.iter().map(|e| e.id.as_str()).collect();
+                let digest = sha2::Sha256::digest(format!("{}:{}:{}", listener.view_id, listener.task_id, ids.join(",")));
+                let hash: String = digest.iter().take(16).map(|b| format!("{b:02x}")).collect();
+                // The connector comes with each item: a task listening to every connector
+                // needs it to read or answer the item.
+                let input = json!({ beseem_core::tasks::EVENTS_INPUT: batch.iter().map(|e| json!({ "kind": e.kind, "connectorId": e.connector_id, "data": e.data })).collect::<Vec<_>>() });
+                let result = self.orch.dispatch(json!({
+                    "type": "view.task.run", "commandId": format!("event-{hash}"),
+                    "viewId": listener.view_id, "taskId": listener.task_id, "runId": format!("run-event-{hash}"), "input": input,
+                }));
+                if result.ok && !result.replayed {
+                    queued += 1;
+                } else if !result.ok {
+                    tracing::warn!(view = listener.view_id, task = listener.task_id, code = ?result.code, "event run refused");
+                }
             }
         }
         queued

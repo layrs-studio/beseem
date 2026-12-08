@@ -425,6 +425,18 @@ async fn a_new_email_starts_the_tasks_listening_to_it_once() {
     // Checked again with nothing new: nothing starts.
     assert_eq!(service.check_events().await, 0);
 
+    // Seventy arrive at once: none is dropped. A check takes 50 (runs of 20, 20 and 10),
+    // the next one goes on with the 20 left; there is no daily limit.
+    fake.lock().unwrap().arrived = (43..=114).collect();
+    assert_eq!(service.check_events().await, 3);
+    assert_eq!(service.check_events().await, 1);
+    assert_eq!(service.check_events().await, 0);
+    // The last run got the 20 left, up to the newest e-mail.
+    let last = runs(&h).into_iter().find(|r| r.task_id.as_deref() == Some("tout")).unwrap();
+    let ids: Vec<String> = last.task_input.unwrap()["events"].as_array().unwrap().iter().map(|e| e["data"]["id"].as_str().unwrap().to_string()).collect();
+    assert_eq!(ids.len(), 20);
+    assert!(ids.first().unwrap().ends_with(".7.95") && ids.last().unwrap().ends_with(".7.114"), "{ids:?}");
+
     // A run started by an e-mail cannot send without the user, whatever the setting.
     service.approve(&connector.id, &[], &["mail_send".into()]).unwrap();
     service.set_confirm_each(&connector.id, "mail_send", false).unwrap();

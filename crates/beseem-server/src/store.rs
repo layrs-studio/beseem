@@ -89,17 +89,6 @@ impl<'c> Store<'c> {
             .and_then(|raw| serde_json::from_str(&raw).ok())
     }
 
-    /// Runs a task started today because of connector events.
-    pub fn event_runs_since(&self, view_id: &str, task_id: &str, since: &str) -> u32 {
-        self.conn
-            .query_row(
-                "SELECT COUNT(*) FROM runs WHERE view_id = ?1 AND created_at >= ?2 AND id LIKE 'run-event-%' AND json_extract(data, '$.taskId') = ?3",
-                params![view_id, since, task_id],
-                |r| r.get(0),
-            )
-            .unwrap_or(0)
-    }
-
     /// Where a connector's check for an event stopped last time.
     pub fn connector_cursor(&self, connector_id: &str, kind: &str) -> Option<String> {
         self.conn

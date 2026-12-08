@@ -615,11 +615,13 @@ impl MailClient {
         }
     }
 
-    /// New e-mails in the inbox since `cursor` ("UIDVALIDITY:UIDNEXT"), newest last, at
-    /// most `MAX_NEW`. Without a cursor, or if the inbox was rebuilt, it only says where
-    /// the inbox is now: nothing already there is reported.
+    /// New e-mails in the inbox since `cursor` ("UIDVALIDITY:UIDNEXT"), oldest first, at
+    /// most `MAX_NEW`: when more arrived, the cursor stops after the last one returned and
+    /// the next check goes on from there, so none is skipped. Without a cursor, or if the
+    /// inbox was rebuilt, it only says where the inbox is now: nothing already there is
+    /// reported.
     pub async fn poll_new(&self, settings: &mut MailSettings, cursor: Option<&str>) -> GResult<(String, Vec<Value>)> {
-        const MAX_NEW: usize = 20;
+        const MAX_NEW: usize = 50;
         let settings = &self.signed(settings).await?;
         let mut session = sign_in(settings).await?;
         let result = async {
@@ -632,11 +634,11 @@ impl MailClient {
             // "from:*" also returns the last e-mail when none is newer: keep only new UIDs.
             let mut uids: Vec<u32> = uid_search(&mut session, &[atom("UID"), atom(format!("{from}:*"))]).await?.into_iter().filter(|u| *u >= from).collect();
             uids.sort_unstable();
-            let skip = uids.len().saturating_sub(MAX_NEW);
-            let uids = &uids[skip..];
-            if uids.is_empty() {
-                return Ok((now, vec![]));
-            }
+            let more = uids.len() > MAX_NEW;
+            let uids = &uids[..uids.len().min(MAX_NEW)];
+            let Some(last) = uids.last() else { return Ok((now, vec![])) };
+            // More than fit in one check: the next one starts right after this batch.
+            let now = if more { format!("{validity}:{}", last + 1) } else { now };
             let set = uids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
             let query = format!("(UID FLAGS BODY.PEEK[]<0.{SEARCH_BYTES}>)");
             let fetches: Vec<Fetch> = timed(async { session.uid_fetch(&set, &query).await?.try_collect::<Vec<_>>().await }).await?;
