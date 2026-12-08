@@ -17,4 +17,9 @@ products: Array<string>,
 /**
  * The token was refused (revoked, password changed): the user must sign in again.
  */
-needsReconnect: boolean, };
+needsReconnect: boolean, 
+/**
+ * A mailbox signed in with Microsoft (Outlook.com, Hotmail, Microsoft 365) instead of
+ * an app password: Microsoft refuses passwords over IMAP and SMTP.
+ */
+microsoft: boolean, };

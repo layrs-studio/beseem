@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { t } from "../i18n/index.ts";
 import { store } from "../state/store.ts";
 import { Icon } from "./icons.tsx";
+import { ConnectOutlookDialog, isMicrosoftAddress, useMicrosoftConfigured } from "./OutlookConnect.tsx";
 import { Button, Dialog, ErrorNote, Spinner, errorMessage } from "./ui.tsx";
 
 /** Google's page to create an app password (needs two-step verification). */
@@ -45,6 +46,8 @@ export function ConnectMailDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const help = helpFor(domainOf(address));
+  const microsoftReady = useMicrosoftConfigured();
+  const [outlook, setOutlook] = useState(false);
 
   const connect = async () => {
     setError(null);
@@ -87,7 +90,7 @@ export function ConnectMailDialog({
     const started = store.rpc.call("mail.clipboard", { workspaceId, connectorId, mailbox: mailbox(), start: true }).catch(() => undefined);
     const timer = window.setInterval(() => {
       const v = latest.current;
-      if (stopped || polling || v.busy || v.password.trim()) return;
+      if (stopped || polling || v.busy || v.password.trim() || isMicrosoftAddress(v.address)) return;
       polling = true;
       void started
         .then(() => store.rpc.call("mail.clipboard", { workspaceId, connectorId, mailbox: mailbox(), start: false }))
@@ -119,6 +122,8 @@ export function ConnectMailDialog({
     setSmtpHost("smtp.gmail.com");
   };
 
+  if (outlook) return <ConnectOutlookDialog workspaceId={workspaceId} connectorId={null} onClose={onClose} />;
+
   return (
     <Dialog title={t("mail.dialogTitle")} onClose={onClose}>
       <form
@@ -141,6 +146,14 @@ export function ConnectMailDialog({
             disabled={!!connectorId && !!initialAddress}
           />
         </label>
+        {isMicrosoftAddress(address) && microsoftReady && (
+          <div className="stack tight">
+            <span className="muted small">{t("mail.useMicrosoft")}</span>
+            <Button type="button" variant="primary" icon="globe" onClick={() => setOutlook(true)}>
+              {t("outlook.connect")}
+            </Button>
+          </div>
+        )}
         <label className="field">
           <span className="field-label">{t("mail.password")}</span>
           <input

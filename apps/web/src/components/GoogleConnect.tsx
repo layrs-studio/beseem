@@ -4,6 +4,7 @@ import { isKey, t } from "../i18n/index.ts";
 import { store, useStore } from "../state/store.ts";
 import { Icon } from "./icons.tsx";
 import { ConnectMailDialog } from "./MailConnect.tsx";
+import { ConnectOutlookDialog, useMicrosoftConfigured } from "./OutlookConnect.tsx";
 import { Button, Dialog, ErrorNote, Spinner, errorMessage } from "./ui.tsx";
 
 const GOOGLE_PRODUCTS = ["gmail", "drive", "calendar"] as const;
@@ -192,7 +193,8 @@ function MailRequestCard({ item }: { item: Item }) {
   const workspaceId = useStore((s) => s.views[item.viewId]?.workspaceId ?? "");
   const connected = useStore((s) => Object.values(s.connectors).find((c) => c.workspaceId === workspaceId && isMail(c) && !c.service?.needsReconnect));
   const renewing = useStore((s) => (params.connectorId ? s.connectors[params.connectorId] : undefined));
-  const [open, setOpen] = useState(false);
+  const microsoft = useMicrosoftConfigured();
+  const [open, setOpen] = useState<"mail" | "outlook" | null>(null);
   return (
     <div className={`login-request service-request ${connected ? "done" : ""}`}>
       <div className="row gap">
@@ -203,19 +205,30 @@ function MailRequestCard({ item }: { item: Item }) {
           <strong>{connected ? t("service.request.mail.done", { account: connected.service?.account ?? "" }) : t("service.request.mail.title")}</strong>
           {!connected && <span className="muted small">{t("service.request.mail.how")}</span>}
         </div>
+        {!connected && microsoft && !renewing && (
+          <Button size="sm" icon="globe" onClick={() => setOpen("outlook")}>
+            {t("outlook.name")}
+          </Button>
+        )}
         {!connected && (
-          <Button size="sm" variant="primary" icon="key" onClick={() => setOpen(true)}>
+          <Button
+            size="sm"
+            variant="primary"
+            icon="key"
+            onClick={() => setOpen(renewing?.service?.microsoft ? "outlook" : "mail")}
+          >
             {t("mail.connect")}
           </Button>
         )}
       </div>
       {!connected && params.reason && <p className="login-reason">{params.reason}</p>}
-      {open && (
+      {open === "outlook" && <ConnectOutlookDialog workspaceId={workspaceId} connectorId={renewing ? renewing.id : null} onClose={() => setOpen(null)} />}
+      {open === "mail" && (
         <ConnectMailDialog
           workspaceId={workspaceId}
           connectorId={renewing ? renewing.id : null}
           initialAddress={renewing?.service?.account ?? ""}
-          onClose={() => setOpen(false)}
+          onClose={() => setOpen(null)}
         />
       )}
     </div>

@@ -74,6 +74,7 @@ pub async fn serve(app: Arc<App>, options: ServeOptions) -> Result<RunningServer
         .route("/mcp", post(mcp).get(|| async { StatusCode::METHOD_NOT_ALLOWED }))
         .route("/health", get(|| async { axum::Json(json!({ "ok": true })) }))
         .route("/oauth/google", get(google_callback))
+        .route("/oauth/microsoft", get(microsoft_callback))
         .fallback(static_files)
         .with_state(ctx);
     let shutdown = CancellationToken::new();
@@ -90,24 +91,41 @@ pub async fn serve(app: Arc<App>, options: ServeOptions) -> Result<RunningServer
 /// Where Google's consent page sends the user back. The `state` (random, single use,
 /// 15 minutes) is what ties the answer to a sign-in Beseem started.
 async fn google_callback(State(ctx): State<Ctx>, headers: HeaderMap, Query(query): Query<HashMap<String, String>>) -> Response {
-    let french = headers.get(header::ACCEPT_LANGUAGE).and_then(|v| v.to_str().ok()).is_some_and(|l| l.trim_start().starts_with("fr"));
     let outcome = match (query.get("state"), query.get("code"), query.get("error")) {
         (Some(state), Some(code), None) => ctx.app.connectors.google_callback(state, code).await.map(|c| c.service.map(|s| s.account).unwrap_or_default()),
         (_, _, Some(error)) if error == "access_denied" => Err(anyhow!("denied")),
         _ => Err(anyhow!("invalid")),
     };
+    signed_in_page("Google", &headers, outcome)
+}
+
+/// Where Microsoft's sign-in page sends the user back (an Outlook mailbox).
+async fn microsoft_callback(State(ctx): State<Ctx>, headers: HeaderMap, Query(query): Query<HashMap<String, String>>) -> Response {
+    let outcome = match (query.get("state"), query.get("code"), query.get("error")) {
+        (Some(state), Some(code), None) => ctx.app.connectors.microsoft_callback(state, code).await.map(|c| c.service.map(|s| s.account).unwrap_or_default()),
+        (_, _, Some(error)) if error == "access_denied" => Err(anyhow!("denied")),
+        _ => Err(anyhow!("invalid")),
+    };
+    signed_in_page("Outlook", &headers, outcome)
+}
+
+/// The page the browser shows once a sign-in came back to Beseem.
+fn signed_in_page(service: &str, headers: &HeaderMap, outcome: anyhow::Result<String>) -> Response {
+    let french = headers.get(header::ACCEPT_LANGUAGE).and_then(|v| v.to_str().ok()).is_some_and(|l| l.trim_start().starts_with("fr"));
     let (title, text) = match (&outcome, french) {
-        (Ok(account), true) => ("Google est connecté".to_string(), format!("Beseem peut maintenant utiliser {account}. Vous pouvez fermer cet onglet et revenir dans Beseem.")),
-        (Ok(account), false) => ("Google is connected".to_string(), format!("Beseem can now use {account}. You can close this tab and go back to Beseem.")),
+        (Ok(account), true) => (format!("{service} est connecté"), format!("Beseem peut maintenant utiliser {account}. Vous pouvez fermer cet onglet et revenir dans Beseem.")),
+        (Ok(account), false) => (format!("{service} is connected"), format!("Beseem can now use {account}. You can close this tab and go back to Beseem.")),
         (Err(e), true) if e.to_string() == "denied" => ("Connexion annulée".into(), "Rien n'a été connecté. Vous pouvez fermer cet onglet.".into()),
         (Err(e), false) if e.to_string() == "denied" => ("Connection cancelled".into(), "Nothing was connected. You can close this tab.".into()),
+        (Err(e), true) if e.to_string() == "mail_refused" => ("La boîte a refusé la connexion".into(), "Pour un compte professionnel, l'administrateur doit autoriser IMAP et SMTP pour cette boîte. Recommencez ensuite depuis Beseem.".into()),
+        (Err(e), false) if e.to_string() == "mail_refused" => ("The mailbox refused the connection".into(), "For a work account, the administrator must allow IMAP and SMTP for this mailbox. Then start again from Beseem.".into()),
         (Err(e), true) if e.to_string() == "no_product" => ("Aucun accès donné".into(), "Cochez au moins un service sur la page de Google, puis recommencez depuis Beseem.".into()),
         (Err(e), false) if e.to_string() == "no_product" => ("No access given".into(), "Tick at least one service on Google's page, then start again from Beseem.".into()),
         (Err(_), true) => ("La connexion n'a pas abouti".into(), "Recommencez depuis la page Connexions de Beseem.".into()),
         (Err(_), false) => ("The connection did not go through".into(), "Start again from Beseem's Connections page.".into()),
     };
     if let Err(error) = &outcome {
-        tracing::warn!("Google sign-in: {error:#}");
+        tracing::warn!("{service} sign-in: {error:#}");
     }
     let escape = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     let page = format!(
@@ -614,6 +632,18 @@ async fn handle(app: &Arc<App>, conn: &Conn, method: &str, params: Value) -> Res
                 }
             })?;
             serde_json::to_value(connector)?
+        }
+        "microsoft.status" => json!({ "configured": app.connectors.mail.microsoft.configured() }),
+        "microsoft.connect" => {
+            // Microsoft takes any port on localhost for an installed app's answer.
+            let base = reqwest::Url::parse(&app.base_url()).map_err(|e| rpc_error("refused", &e.to_string()))?;
+            let redirect = format!("http://localhost:{}/oauth/microsoft", base.port_or_known_default().unwrap_or(80));
+            let connector_id = params.get("connectorId").and_then(Value::as_str).map(str::to_string);
+            let url = app
+                .connectors
+                .microsoft_authorize(id_param(&params, "workspaceId")?, connector_id, &redirect)
+                .map_err(|e| rpc_error("refused", &e.to_string()))?;
+            json!({ "url": url })
         }
         "google.connect" => {
             // Google sends the user back to this local server once they have answered.

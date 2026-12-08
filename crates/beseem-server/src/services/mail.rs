@@ -46,9 +46,16 @@ pub struct Server {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct MailSettings {
     pub address: String,
+    /// The app password, or Microsoft's refresh token for a mailbox signed in with Microsoft.
     pub password: String,
     pub imap: Server,
     pub smtp: Server,
+    /// Signed in with Microsoft: sign-ins use an access token (XOAUTH2).
+    #[serde(default)]
+    pub microsoft: bool,
+    /// `password` holds an access token now (never kept).
+    #[serde(skip)]
+    bearer: bool,
 }
 
 impl Drop for MailSettings {
@@ -161,7 +168,27 @@ pub fn settings_for(input: &MailInput) -> Result<MailSettings> {
         _ if is_microsoft(domain) => bail!("mail_microsoft_unsupported"),
         _ => bail!("mail_hosts_needed"),
     };
-    Ok(MailSettings { address, password, imap, smtp })
+    Ok(MailSettings { address, password, imap, smtp, microsoft: false, bearer: false })
+}
+
+impl MailSettings {
+    /// A mailbox signed in with Microsoft: `refresh_token` is kept as its password.
+    pub fn microsoft(address: String, refresh_token: &str, (imap, smtp): (Server, Server)) -> Self {
+        Self { address, password: refresh_token.to_string(), imap, smtp, microsoft: true, bearer: false }
+    }
+}
+
+/// XOAUTH2 for IMAP's AUTHENTICATE (async-imap encodes it in base64).
+struct XOAuth2<'a> {
+    user: &'a str,
+    token: &'a str,
+}
+
+impl async_imap::Authenticator for XOAuth2<'_> {
+    type Response = String;
+    fn process(&mut self, _challenge: &[u8]) -> String {
+        format!("user={}\x01auth=Bearer {}\x01\x01", self.user, self.token)
+    }
 }
 
 // ---- connections ---------------------------------------------------------------------
@@ -238,7 +265,13 @@ async fn sign_in(settings: &MailSettings) -> GResult<Session> {
     if !matches!(greeting, Ok(Some(_))) {
         return Err(unreachable(&settings.imap, "no greeting"));
     }
-    match tokio::time::timeout(COMMAND_TIMEOUT, client.login(&settings.address, &settings.password)).await {
+    let signed_in = if settings.bearer {
+        let auth = XOAuth2 { user: &settings.address, token: &settings.password };
+        tokio::time::timeout(COMMAND_TIMEOUT, client.authenticate("XOAUTH2", auth)).await
+    } else {
+        tokio::time::timeout(COMMAND_TIMEOUT, client.login(&settings.address, &settings.password)).await
+    };
+    match signed_in {
         Err(_) => Err(unreachable(&settings.imap, "no answer to the sign-in")),
         Ok(Ok(session)) => Ok(session),
         // A refusal means the password, unless the server says it is only unavailable now (RFC 5530).
@@ -537,14 +570,38 @@ fn summary(fetch: &Fetch, folder: &str, validity: u32) -> Option<Value> {
 
 // ---- the client ----------------------------------------------------------------------
 
-/// Runs the mailbox actions. Stateless: the settings come from the vault for each call.
+/// Runs the mailbox actions: the settings come from the vault for each call. A call may
+/// change them (Microsoft's new refresh token): the caller keeps them back in the vault.
 #[derive(Default)]
-pub struct MailClient;
+pub struct MailClient {
+    pub microsoft: super::microsoft::MicrosoftAuth,
+}
 
 impl MailClient {
+    pub fn new(microsoft: Option<super::microsoft::MicrosoftConfig>) -> Self {
+        Self { microsoft: super::microsoft::MicrosoftAuth::new(microsoft) }
+    }
+
+    /// The settings to sign in with now: for Microsoft, an access token instead of the
+    /// refresh token (and `settings` takes the new refresh token, if one came).
+    async fn signed(&self, settings: &mut MailSettings) -> GResult<MailSettings> {
+        if !settings.microsoft {
+            return Ok(settings.clone());
+        }
+        let (token, renewed) = self.microsoft.access_token(&settings.password).await?;
+        if let Some(renewed) = renewed {
+            settings.password = renewed.to_string();
+        }
+        let mut signed = settings.clone();
+        signed.password = token.to_string();
+        signed.bearer = true;
+        Ok(signed)
+    }
+
     /// Signs in once to IMAP and to SMTP, to check the servers and the app password
     /// (when connecting): a mailbox that can read but not send is not connected.
-    pub async fn check(&self, settings: &MailSettings) -> GResult<()> {
+    pub async fn check(&self, settings: &mut MailSettings) -> GResult<()> {
+        let settings = &self.signed(settings).await?;
         let mut session = sign_in(settings).await?;
         let found = folders(&mut session).await;
         close(session).await;
@@ -561,8 +618,9 @@ impl MailClient {
     /// New e-mails in the inbox since `cursor` ("UIDVALIDITY:UIDNEXT"), newest last, at
     /// most `MAX_NEW`. Without a cursor, or if the inbox was rebuilt, it only says where
     /// the inbox is now: nothing already there is reported.
-    pub async fn poll_new(&self, settings: &MailSettings, cursor: Option<&str>) -> GResult<(String, Vec<Value>)> {
+    pub async fn poll_new(&self, settings: &mut MailSettings, cursor: Option<&str>) -> GResult<(String, Vec<Value>)> {
         const MAX_NEW: usize = 20;
+        let settings = &self.signed(settings).await?;
         let mut session = sign_in(settings).await?;
         let result = async {
             let mailbox = timed(session.examine("INBOX")).await?;
@@ -591,7 +649,8 @@ impl MailClient {
         result
     }
 
-    pub async fn run(&self, settings: &MailSettings, action: &str, input: &Value) -> GResult<Value> {
+    pub async fn run(&self, settings: &mut MailSettings, action: &str, input: &Value) -> GResult<Value> {
+        let settings = &self.signed(settings).await?;
         match action {
             "mail_search" => self.search(settings, input).await,
             "mail_read" => self.read(settings, input).await,
@@ -754,7 +813,9 @@ fn smtp_transport(settings: &MailSettings) -> GResult<Smtp> {
         .tls(tls)
         .timeout(Some(COMMAND_TIMEOUT))
         .credentials(Credentials::new(settings.address.clone(), settings.password.clone()));
-    if server.security == Security::Plain {
+    if settings.bearer {
+        builder = builder.authentication(vec![lettre::transport::smtp::authentication::Mechanism::Xoauth2]);
+    } else if server.security == Security::Plain {
         // lettre only offers a password over TLS unless told which mechanism to use.
         builder = builder.authentication(vec![lettre::transport::smtp::authentication::Mechanism::Plain]);
     }

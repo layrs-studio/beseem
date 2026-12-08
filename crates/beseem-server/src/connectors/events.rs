@@ -125,7 +125,12 @@ impl ConnectorService {
         let polled = match service.provider {
             ServiceProvider::Google => self.google.poll(connector_id, &token, kind, cursor.as_deref()).await,
             ServiceProvider::Mail => match MailSettings::from_secret(&token) {
-                Ok(settings) => self.mail.poll_new(&settings, cursor.as_deref()).await,
+                Ok(mut settings) => {
+                    let before = settings.password.clone();
+                    let polled = self.mail.poll_new(&mut settings, cursor.as_deref()).await;
+                    self.keep_mail_settings(connector_id, &before, &settings);
+                    polled
+                }
                 Err(error) => Err(ServiceError::Reconnect(error.to_string())),
             },
         };

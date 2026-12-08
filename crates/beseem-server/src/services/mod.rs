@@ -3,6 +3,7 @@
 pub mod google;
 pub mod mail;
 pub mod clipboard;
+pub mod microsoft;
 
 use serde_json::Value;
 
