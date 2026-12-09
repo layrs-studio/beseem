@@ -560,7 +560,14 @@ async fn handle(app: &Arc<App>, conn: &Conn, method: &str, params: Value) -> Res
         "catalog.upgrade" => {
             let view_id = id_param(&params, "viewId")?;
             let preset_id = id_param(&params, "presetId")?;
-            let version = crate::catalog::upgrade_view(&app.orch, view_id, preset_id).map_err(|e| rpc_error("refused", &e.to_string()))?;
+            let version = match params.get("export") {
+                Some(raw) => {
+                    let export: beseem_core::ViewExport = serde_json::from_value(raw.clone()).map_err(|_| rpc_error("invalid_params", "Not a view file."))?;
+                    crate::catalog::upgrade_view_from(&app.orch, view_id, preset_id, export)
+                }
+                None => crate::catalog::upgrade_view(&app.orch, view_id, preset_id),
+            }
+            .map_err(|e| rpc_error("refused", &e.to_string()))?;
             serde_json::json!({ "version": version })
         }
         "memory.snapshot" => {

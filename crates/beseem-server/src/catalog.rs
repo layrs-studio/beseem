@@ -66,7 +66,15 @@ pub fn export_view(store: &Store, view_id: &str, with_data: bool) -> Option<View
 /// Returns the new version number.
 pub fn upgrade_view(orch: &crate::orchestrator::Orchestrator, view_id: &str, preset_id: &str) -> anyhow::Result<u32> {
     let preset = presets().into_iter().find(|p| p.id == preset_id).ok_or_else(|| anyhow::anyhow!("Unknown preset."))?;
-    let source = preset.export.view;
+    upgrade_view_from(orch, view_id, preset_id, preset.export)
+}
+
+/// The same from a given export (a preset file newer than the running server, say).
+pub fn upgrade_view_from(orch: &crate::orchestrator::Orchestrator, view_id: &str, preset_id: &str, export: ViewExport) -> anyhow::Result<u32> {
+    if export.format != VIEW_EXPORT_FORMAT || export.view.html.trim().is_empty() {
+        anyhow::bail!("Not a view file.");
+    }
+    let source = export.view;
     orch.write(|store| {
         let view = store.view(view_id).filter(|v| v.archived_at.is_none()).ok_or_else(|| anyhow::anyhow!("View not found."))?;
         let now = now_iso();
