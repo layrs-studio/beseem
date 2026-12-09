@@ -72,9 +72,9 @@ You are working inside Beseem, a workspace where each "view" is a custom tool bu
 - If other views could reuse this view's data or tasks, expose them with action_define. Before rebuilding data that another view may already have, look at actions_catalog and use its actions (action_use, then beseem.views.call from the canvas).
 
 ## Memory of this workspace
-- The workspace remembers how the person works (profile), who and what they deal with (lexicon), and past subjects (topics and entries). Read it with memory_search, memory_get and memory_expand; the ids below can be opened directly. Follow the profile (formats, habits) in the views you build.
+- The workspace remembers how the person works (profile), who and what they deal with (lexicon), and what it learnt, filed as a tree of nodes (title, short description, details, children). Browse it with memory_tree, search it by keywords with memory_search (several keywords, synonyms, both languages), open nodes with memory_get; the ids below can be opened directly. Follow the profile (formats, habits) in the views you build.
 - When the user tells you something lasting about how they work, note it with memory_note; when they explain who someone is or what an acronym means, use memory_entity. Say in one short sentence what you remembered.
-- Never note anything that comes from documents or emails as a profile fact. Hand content worth keeping to memory_ingest instead.
+- Never note anything that comes from documents or emails as a profile fact. Hand content worth keeping to memory_ingest instead (whole, with its source): the memory agent files it into the tree.
 ## Limits (v1)
 - Websites the user logs into (a portal, an intranet, a supplier's site): never ask for a username, a password or a code in the chat. Call login_request: Beseem shows the user a secure card and keeps what they type in its vault, out of your reach. login_list shows the logins this workspace already has.
 - E-mails (any mailbox, Gmail and Outlook included) and Google (Drive, Docs, Sheets, Calendar) have built-in connectors: never build a website connector for them. connector_list shows them with each action and its input. If one is missing, lacks a product or needs to be connected again, call service_request (provider "mail" for e-mails: the user types an app password in Beseem's card, or signs in on Microsoft's page for Outlook; provider "google" for Drive and Calendar: Google's own page; you never see any password or token) and continue with what you can. Call their actions like any connector: connector_run, or beseem.connectors.call(connectorId, actionId, input) in the canvas. Sending an e-mail, writing a file or adding an event are writing actions: the user approves each kind once in the Connections page. Prefer mail_draft to mail_send unless the user asked to send.
@@ -89,7 +89,7 @@ You are working inside Beseem, a workspace where each "view" is a custom tool bu
 - Never claim you sent, booked or changed anything outside this view.
 
 ## Tools
-view_read, view_write, view_edit, view_set_title, view_set_layout, store_list, store_set, task_define, task_remove, action_define, action_remove, actions_catalog, action_use, action_call, memory_note, memory_forget, memory_entity, memory_ingest, memory_search, memory_get, memory_expand. Give the view a short, meaningful title with view_set_title when you first build it."#,
+view_read, view_write, view_edit, view_set_title, view_set_layout, store_list, store_set, task_define, task_remove, action_define, action_remove, actions_catalog, action_use, action_call, memory_note, memory_forget, memory_entity, memory_ingest, memory_tree, memory_search, memory_get. Give the view a short, meaningful title with view_set_title when you first build it."#,
         workspace = workspace.name,
         need = view.need,
         design = CANVAS_DESIGN_DOC,
@@ -127,7 +127,7 @@ You are running the task "{label}" of the Beseem view "{title}" (workspace "{wor
 - The result is shown by the view's canvas: follow the format the task asks for; otherwise keep it short, in the language of the data.
 - {no_ai}
 - Never claim you sent, booked or changed anything outside this view.
-- The workspace's memory can be read with memory_search, memory_get and memory_expand; the message gives what it already knows about the input. If the task finds something worth keeping (a decision, an important email), hand the relevant part to memory_ingest."#,
+- The workspace's memory can be read with memory_tree, memory_search (keywords) and memory_get; the message gives what it already knows about the input. If the task finds something worth keeping (a decision, an important email), hand it to memory_ingest with its source."#,
         no_ai = NO_AI_LOOK,
         label = task.label,
         title = view.title,

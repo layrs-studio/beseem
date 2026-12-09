@@ -6,6 +6,7 @@ use crate::entities::*;
 use crate::events::DomainEvent;
 use crate::catalog::*;
 use crate::memory_graph::*;
+use crate::memory_tree::{TreeChange, TreeError, TreeTx};
 use crate::tasks::*;
 use crate::{Message, Rejection};
 use serde_json::json;
@@ -26,15 +27,15 @@ pub trait ReadModel {
     fn memory_edge(&self, id: &str) -> Option<MemoryEdge>;
     /// Links from or to a node, whatever their status.
     fn memory_edges(&self, node_id: &str) -> Vec<MemoryEdge>;
+    /// Tree nodes filed under `parent_id` (none: the top level), deleted ones included.
+    fn memory_children(&self, workspace_id: &str, parent_id: Option<&str>) -> Vec<MemoryNode>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EffectKind {
     RunStart,
-    /// Summarize and file one ingestion request.
+    /// File what was queued for a workspace's memory (the ingestion agent's turn).
     MemoryIngest,
-    /// Rewrite the summary of a topic.
-    MemorySummarize,
 }
 
 impl EffectKind {
@@ -42,7 +43,6 @@ impl EffectKind {
         match self {
             EffectKind::RunStart => "run.start",
             EffectKind::MemoryIngest => "memory.ingest",
-            EffectKind::MemorySummarize => "memory.summarize",
         }
     }
 
@@ -50,7 +50,6 @@ impl EffectKind {
         match value {
             "run.start" => Some(EffectKind::RunStart),
             "memory.ingest" => Some(EffectKind::MemoryIngest),
-            "memory.summarize" => Some(EffectKind::MemorySummarize),
             _ => None,
         }
     }
@@ -74,10 +73,20 @@ pub enum Write {
     InsertVersion(ViewVersion),
     SetStoreValue { view_id: String, key: String, value: serde_json::Value, at: String },
     DeleteStoreValue { view_id: String, key: String },
+    /// Empties a view's store.
+    ClearStore { view_id: String },
     /// Queues an ingestion request (its effect comes in the same commit).
     QueueIngest { id: String, workspace_id: String, request: IngestRequest, at: String },
+    /// The ingestion agent starts working on these requests.
+    StartIngestAttempt { ids: Vec<String>, at: String },
     /// Records how an ingestion ended.
-    SettleIngest { id: String, status: String, entry_id: Option<String>, error: Option<String>, at: String },
+    SettleIngest { id: String, status: String, error: Option<String>, at: String },
+    /// One change of a tree node, kept until the next cleanup.
+    RecordMemoryChange(MemoryChange),
+    /// The ingestion agent's conversation in a workspace (none: start a new one).
+    SetMemorySession { workspace_id: String, session: Option<MemorySession> },
+    /// Drops a workspace's pending ingestions and the agent's conversation.
+    ClearMemoryWork { workspace_id: String },
     /// A new version of a connector's script.
     InsertConnectorVersion { connector_id: String, version: u32, script: String, author: String, at: String },
     /// A source's data, after a refresh that changed it.
@@ -110,7 +119,7 @@ pub fn task_lane(view_id: &str) -> String {
     format!("view-tasks:{view_id}")
 }
 
-/// Ingestions and summaries of one workspace run one at a time: no topic is created twice.
+/// The ingestion agent of a workspace works one batch at a time: no node is created twice.
 pub fn memory_lane(workspace_id: &str) -> String {
     format!("memory:{workspace_id}")
 }
@@ -300,11 +309,17 @@ fn user_edge(workspace_id: &str, from: &str, to: &str, kind: EdgeKind, now: &str
         label: String::new(),
         confidence: 1.0,
         status: EdgeStatus::Active,
-        source_entry: None,
         created_by: MemoryAuthor::User,
-        valid_until: None,
         created_at: now.into(),
         updated_at: now.into(),
+    }
+}
+
+/// A refused tree change, as a rejection for the user.
+fn tree_rejection(error: TreeError) -> Rejection {
+    match error.code {
+        "memory_not_found" => Rejection::new("memory_not_found"),
+        _ => Rejection::with_message("invalid_memory_change", Message::new("rejection.invalid_memory_change").with("detail", error.message)),
     }
 }
 
@@ -314,13 +329,14 @@ pub fn new_node(workspace_id: &str, id: &str, kind: NodeKind, title: &str, now: 
         workspace_id: workspace_id.into(),
         kind,
         title: title.into(),
+        short: String::new(),
         body: String::new(),
         entity_kind: None,
         aliases: Vec::new(),
-        source: None,
-        occurred_at: None,
-        dates: Vec::new(),
-        summary_pending: false,
+        parent_id: None,
+        sources: Vec::new(),
+        changes: 0,
+        deleted_at: None,
         created_by: MemoryAuthor::User,
         created_at: now.into(),
         updated_at: now.into(),
@@ -782,16 +798,43 @@ pub fn decide(read: &impl ReadModel, command: &Command, now: &str) -> Result<Dec
         }
         Command::MemoryNodeEdit(c) => {
             let node = memory_node(read, &c.workspace_id, &c.node_id)?;
-            d.events.push(DomainEvent::MemoryNodeUpserted {
-                node: MemoryNode { title: c.title.clone(), body: c.body.clone(), updated_at: now.into(), ..node },
-            });
+            if node.kind != NodeKind::Topic {
+                return reject("memory_not_found");
+            }
+            let mut tx = TreeTx::new(read, &c.workspace_id, MemoryAuthor::User, now);
+            let change = TreeChange::Update { id: node.id, title: Some(c.title.clone()), short: Some(c.short.clone()), long: Some(c.body.clone()), items: vec![] };
+            tx.apply(change).map_err(tree_rejection)?;
+            let (events, writes) = tx.finish();
+            d.events.extend(events);
+            d.writes.extend(writes);
         }
         Command::MemoryNodeRemove(c) => {
             let node = memory_node(read, &c.workspace_id, &c.node_id)?;
-            for edge in read.memory_edges(&node.id) {
-                d.events.push(DomainEvent::MemoryEdgeRemoved { workspace_id: node.workspace_id.clone(), edge_id: edge.id });
+            if node.kind == NodeKind::Topic {
+                // Tree nodes are only hidden: the cleanup may still bring them back.
+                let mut tx = TreeTx::new(read, &c.workspace_id, MemoryAuthor::User, now);
+                tx.apply(TreeChange::Delete { id: node.id, reason: "removed by the user".into() }).map_err(tree_rejection)?;
+                let (events, writes) = tx.finish();
+                d.events.extend(events);
+                d.writes.extend(writes);
+            } else {
+                for edge in read.memory_edges(&node.id) {
+                    d.events.push(DomainEvent::MemoryEdgeRemoved { workspace_id: node.workspace_id.clone(), edge_id: edge.id });
+                }
+                d.events.push(DomainEvent::MemoryNodeRemoved { workspace_id: node.workspace_id, node_id: node.id });
             }
-            d.events.push(DomainEvent::MemoryNodeRemoved { workspace_id: node.workspace_id, node_id: node.id });
+        }
+        Command::MemoryClear(c) => {
+            live_workspace(read, &c.workspace_id)?;
+            let mut kinds = vec![NodeKind::Topic];
+            if c.profile {
+                kinds.push(NodeKind::Fact);
+            }
+            if c.lexicon {
+                kinds.push(NodeKind::Entity);
+            }
+            d.writes.push(Write::ClearMemoryWork { workspace_id: c.workspace_id.clone() });
+            d.events.push(DomainEvent::MemoryCleared { workspace_id: c.workspace_id.clone(), kinds });
         }
         Command::MemoryEdgeSet(c) => {
             live_workspace(read, &c.workspace_id)?;
@@ -809,32 +852,6 @@ pub fn decide(read: &impl ReadModel, command: &Command, now: &str) -> Result<Dec
                 return reject("invalid_memory_link");
             }
             d.events.push(DomainEvent::MemoryEdgeUpserted { edge: user_edge(&c.workspace_id, &from.id, &to.id, c.kind, now) });
-        }
-        Command::MemoryEntryMove(c) => {
-            let entry = memory_node(read, &c.workspace_id, &c.entry_id)?;
-            if entry.kind != NodeKind::Entry {
-                return reject("memory_not_found");
-            }
-            if let Some(topic_id) = &c.topic_id {
-                let topic = memory_node(read, &c.workspace_id, topic_id)?;
-                if topic.kind != NodeKind::Topic {
-                    return reject("memory_not_found");
-                }
-            }
-            // The old filing is refused, so nothing files the entry there again.
-            for edge in read.memory_edges(&entry.id) {
-                if edge.kind == EdgeKind::About && edge.from == entry.id && edge.status != EdgeStatus::Rejected && Some(&edge.to) != c.topic_id.as_ref() {
-                    d.events.push(DomainEvent::MemoryEdgeUpserted {
-                        edge: MemoryEdge { status: EdgeStatus::Rejected, created_by: MemoryAuthor::User, updated_at: now.into(), ..edge },
-                    });
-                }
-            }
-            if let Some(topic_id) = &c.topic_id {
-                d.events.push(DomainEvent::MemoryEdgeUpserted { edge: user_edge(&c.workspace_id, &entry.id, topic_id, EdgeKind::About, now) });
-                if let Some(topic) = read.memory_node(topic_id) {
-                    d.events.push(DomainEvent::MemoryNodeUpserted { node: MemoryNode { summary_pending: true, updated_at: now.into(), ..topic } });
-                }
-            }
         }
         Command::ViewLinkRemove(c) => {
             let view = live_view(read, &c.view_id)?;

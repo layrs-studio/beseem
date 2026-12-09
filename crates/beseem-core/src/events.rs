@@ -34,6 +34,9 @@ pub enum DomainEvent {
     MemoryEdgeUpserted { edge: MemoryEdge },
     #[serde(rename = "memory.edge.removed", rename_all = "camelCase")]
     MemoryEdgeRemoved { workspace_id: String, edge_id: String },
+    /// Every node of these kinds was removed from the workspace's memory, with its links.
+    #[serde(rename = "memory.cleared", rename_all = "camelCase")]
+    MemoryCleared { workspace_id: String, kinds: Vec<crate::memory_graph::NodeKind> },
     /// A login's record; never any secret.
     #[serde(rename = "login.upserted")]
     LoginUpserted { login: crate::logins::SiteLogin },
@@ -83,6 +86,7 @@ impl DomainEvent {
             DomainEvent::SourceUpserted { .. } => "source.upserted",
             DomainEvent::SourceRemoved { .. } => "source.removed",
             DomainEvent::MemoryEdgeRemoved { .. } => "memory.edge.removed",
+            DomainEvent::MemoryCleared { .. } => "memory.cleared",
         }
     }
 }

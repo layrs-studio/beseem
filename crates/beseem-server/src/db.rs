@@ -199,6 +199,63 @@ const MIGRATIONS: &[(u32, &str, &str)] = &[
     CREATE TABLE source_data (workspace_id TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, synced_at TEXT NOT NULL, PRIMARY KEY (workspace_id, id));
     "#,
     ),
+    (
+        9,
+        "memory_tree",
+        r#"
+    -- The tree replaces topics and entries: the memory of the tree starts from zero.
+    DELETE FROM memory_edges WHERE kind IN ('about', 'involves', 'refers_to', 'follows', 'supersedes', 'depends_on')
+        OR from_id IN (SELECT id FROM memory_nodes WHERE kind IN ('topic', 'entry'))
+        OR to_id IN (SELECT id FROM memory_nodes WHERE kind IN ('topic', 'entry'));
+    DELETE FROM memory_nodes WHERE kind IN ('topic', 'entry');
+    DROP INDEX memory_nodes_by_thread;
+    CREATE INDEX memory_nodes_by_parent ON memory_nodes(workspace_id, json_extract(data, '$.parentId'));
+    DELETE FROM outbox WHERE kind IN ('memory.ingest', 'memory.summarize');
+    -- A source can feed several nodes, and a node several sources.
+    DROP TABLE memory_sources;
+    CREATE TABLE memory_sources (
+        workspace_id TEXT NOT NULL,
+        source TEXT NOT NULL,
+        node_id TEXT NOT NULL,
+        PRIMARY KEY (workspace_id, source, node_id)
+    );
+    CREATE INDEX memory_sources_by_node ON memory_sources(node_id);
+    -- Title, short and long description apart, so a title match ranks first.
+    DROP TABLE memory_fts;
+    CREATE VIRTUAL TABLE memory_fts USING fts5(
+        node_id UNINDEXED, workspace_id UNINDEXED, kind UNINDEXED, title, short, body,
+        tokenize = 'unicode61 remove_diacritics 2'
+    );
+    INSERT INTO memory_fts (node_id, workspace_id, kind, title, short, body)
+        SELECT id, workspace_id, kind, json_extract(data, '$.title'), '',
+            coalesce(json_extract(data, '$.body'), '') || ' ' || coalesce((SELECT group_concat(value, ' ') FROM json_each(data, '$.aliases')), '')
+        FROM memory_nodes;
+    DROP TABLE memory_ingests;
+    CREATE TABLE memory_ingests (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        error TEXT,
+        request TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    CREATE INDEX memory_ingests_queued ON memory_ingests(workspace_id, status, created_at);
+    -- Changes of tree nodes since the last cleanup.
+    CREATE TABLE memory_history (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        workspace_id TEXT NOT NULL,
+        node_id TEXT NOT NULL,
+        at TEXT NOT NULL,
+        data TEXT NOT NULL
+    );
+    CREATE INDEX memory_history_by_node ON memory_history(node_id);
+    CREATE INDEX memory_history_by_workspace ON memory_history(workspace_id, seq);
+    -- The ingestion agent's ongoing conversation, per workspace.
+    CREATE TABLE memory_sessions (workspace_id TEXT PRIMARY KEY, data TEXT NOT NULL);
+    "#,
+    ),
 ];
 
 /// One connection behind a mutex: every state change is a short synchronous
@@ -267,4 +324,36 @@ pub fn next_counter(conn: &Connection, name: &str) -> rusqlite::Result<i64> {
         [name],
         |r| r.get(0),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tree_starts_from_zero_and_the_lexicon_stays() {
+        let conn = Connection::open_in_memory().unwrap();
+        for (version, _, sql) in MIGRATIONS.iter().filter(|m| m.0 < 9) {
+            conn.execute_batch(sql).unwrap_or_else(|e| panic!("migration {version}: {e}"));
+        }
+        conn.execute_batch(
+            r#"
+            INSERT INTO memory_nodes VALUES ('t', 'w', 'topic', 'x', '{"title":"Litige"}');
+            INSERT INTO memory_nodes VALUES ('e', 'w', 'entry', 'x', '{"title":"Mail","source":{"threadKey":"t1"}}');
+            INSERT INTO memory_nodes VALUES ('p', 'w', 'entity', 'x', '{"title":"Arcadia","body":"Client","aliases":["ARC"]}');
+            INSERT INTO memory_edges VALUES ('e1', 'w', 'e', 'p', 'involves', 'active', '{}');
+            INSERT INTO memory_edges VALUES ('e2', 'w', 'p', 'p2', 'works_for', 'active', '{}');
+            INSERT INTO memory_sources VALUES ('w', 'email:m1', 'e');
+            INSERT INTO memory_ingests VALUES ('i', 'w', 'done', 'e', NULL, '{}', 'x', 'x');
+            INSERT INTO outbox (lane, kind, payload, status, available_at, created_at) VALUES ('memory:w', 'memory.summarize', '{}', 'pending', 0, 'x');
+            "#,
+        )
+        .unwrap();
+        conn.execute_batch(MIGRATIONS.iter().find(|m| m.0 == 9).unwrap().2).unwrap();
+        let count = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(count("SELECT COUNT(*) FROM memory_nodes"), 1);
+        assert_eq!(count("SELECT COUNT(*) FROM memory_edges"), 1, "links between lexicon entries stay");
+        assert_eq!(count("SELECT COUNT(*) FROM memory_ingests") + count("SELECT COUNT(*) FROM outbox"), 0);
+        assert_eq!(count("SELECT COUNT(*) FROM memory_fts WHERE memory_fts MATCH 'arc'"), 1, "aliases are searchable");
+    }
 }

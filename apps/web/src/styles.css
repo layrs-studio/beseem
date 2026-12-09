@@ -2905,3 +2905,46 @@ input[type="checkbox"] {
   justify-content: flex-end;
   margin-left: auto;
 }
+
+/* ---- memory tree ------------------------------------------------------------- */
+
+.memory-tree {
+  position: sticky;
+  top: 0;
+  max-height: calc(100vh - 120px);
+  overflow: auto;
+}
+
+.tree-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tree-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.tree-row .side-item {
+  min-height: 34px;
+}
+
+.icon-btn.tree-toggle {
+  width: 24px;
+  height: 24px;
+  flex: none;
+}
+
+.tree-spacer {
+  width: 24px;
+  flex: none;
+}
+
+.node-path .link-btn {
+  padding: 0 2px;
+}

@@ -189,29 +189,34 @@ pub fn friendly_error(provider: ProviderKind, raw: &str) -> Message {
     Message::new(key).with("provider", provider.display_name()).with("detail", raw.trim())
 }
 
-/// The simulated provider's answer to memory work: files the item under the first
-/// candidate topic (or a new one named after its first words), summaries are the
-/// latest entry. Deterministic, for tests and demos.
-pub fn fake_memory_answer(instructions: &str, prompt: &str) -> String {
-    if instructions.contains("summarize a topic") {
-        let entry = prompt.split("## Entries, newest first\n").nth(1).and_then(|e| e.lines().next()).unwrap_or_default();
-        return format!("Latest: {}", entry.trim_start_matches("- "));
+/// The simulated memory agent: files each item of the prompt through the real tools,
+/// updating the nodes a known source fed, else creating one node per item named after
+/// its first words. Deterministic, for tests and demos.
+pub async fn fake_memory_turn(toolkit: &ViewToolkit, prompt: &str) -> String {
+    let mut filed = 0;
+    for part in prompt.split("\n## Item ").skip(1) {
+        let id = part.lines().next().unwrap_or_default().trim().to_string();
+        let begin = format!("----- begin item {id} -----\n");
+        let end = format!("\n----- end item {id} -----");
+        let content = part.split(&begin).nth(1).and_then(|rest| rest.split(&end).next()).unwrap_or_default();
+        let first_line = content.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().trim();
+        let short: String = first_line.chars().take(300).collect();
+        let fed: Vec<String> = part
+            .split("it fed these nodes")
+            .nth(1)
+            .map(|rest| rest.lines().skip(1).take_while(|l| l.starts_with("  - [")).filter_map(|l| l.trim_start_matches("  - [").split(']').next()).map(str::to_string).collect())
+            .unwrap_or_default();
+        let changes: Vec<serde_json::Value> = if fed.is_empty() {
+            let title: String = first_line.split_whitespace().take(4).collect::<Vec<_>>().join(" ");
+            vec![serde_json::json!({ "op": "create", "title": title, "short": short, "long": content, "items": [id] })]
+        } else {
+            fed.iter().map(|node| serde_json::json!({ "op": "update", "id": node, "short": short, "long": content, "items": [id] })).collect()
+        };
+        if !toolkit.call("memory_write", serde_json::json!({ "changes": changes })).await.is_error {
+            filed += 1;
+        }
     }
-    let item = prompt.split("## Item\n").nth(1).unwrap_or_default();
-    let first_line = item.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().trim();
-    let candidate = prompt.lines().find_map(|l| l.strip_prefix("- topic [").and_then(|r| r.split(']').next()));
-    let topic = match candidate {
-        Some(id) => serde_json::json!({ "id": id }),
-        None => serde_json::json!({ "new": { "title": first_line.split_whitespace().take(4).collect::<Vec<_>>().join(" ") } }),
-    };
-    serde_json::json!({
-        "topic": topic,
-        "topicConfidence": 0.9,
-        "entry": { "summary": first_line.chars().take(120).collect::<String>(), "facts": [], "dates": [] },
-        "entities": [],
-        "links": [],
-    })
-    .to_string()
+    format!("Filed {filed} items.")
 }
 
 #[cfg(test)]

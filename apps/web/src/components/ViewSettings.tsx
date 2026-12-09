@@ -1,11 +1,11 @@
 import type { ActionImpl, Connector, Run, TaskDefinition, TaskTrigger, View, ViewTask, Workspace } from "@beseem/contracts";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { dateTimeFormat, isKey, t, tm, tn, type Key } from "../i18n/index.ts";
 import { newId, run, store, useStore } from "../state/store.ts";
 import { TaskModelPicker } from "./ModelPicker.tsx";
 import { Button, Dialog, ErrorNote, Select, Spinner, Tabs, errorMessage } from "./ui.tsx";
 
-type Tab = "tasks" | "actions" | "links";
+type Tab = "tasks" | "actions" | "links" | "data";
 
 export function triggerLabel(trigger: TaskTrigger): string {
   switch (trigger.kind) {
@@ -466,13 +466,69 @@ function LinksTab({ view }: { view: View }) {
   );
 }
 
-/** Tasks, exposed actions and links of a view, editable by hand. */
+/** What the page saved (its store), and a way to empty it. */
+function DataTab({ view }: { view: View }) {
+  const [count, setCount] = useState<number | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    store.rpc
+      .call("store.list", { viewId: view.id })
+      .then((entries) => setCount(entries.length))
+      .catch((e) => setError(errorMessage(e)));
+  }, [view.id, done]);
+  const clear = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await store.rpc.call("store.clear", { viewId: view.id });
+      setDone(true);
+      setConfirming(false);
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="stack">
+      <p className="muted">{count === null ? <Spinner /> : t("viewSettings.dataHelp", { count })}</p>
+      {done && <p className="small">{t("viewSettings.clearDataDone")}</p>}
+      <div className="row">
+        <Button variant="danger" icon="trash" disabled={!count} onClick={() => setConfirming(true)}>
+          {t("viewSettings.clearData")}
+        </Button>
+      </div>
+      <ErrorNote error={error} />
+      {confirming && (
+        <Dialog title={t("viewSettings.clearDataTitle", { view: view.title })} onClose={() => setConfirming(false)}>
+          <div className="stack">
+            <p className="muted">{t("viewSettings.clearDataConfirm")}</p>
+            <div className="row end">
+              <Button variant="ghost" onClick={() => setConfirming(false)}>
+                {t("common.cancel")}
+              </Button>
+              <Button variant="danger" icon="trash" disabled={busy} onClick={() => void clear()}>
+                {t("viewSettings.clearData")}
+              </Button>
+            </div>
+          </div>
+        </Dialog>
+      )}
+    </div>
+  );
+}
+
+/** Tasks, exposed actions, links and data of a view, editable by hand. */
 export function ViewSettings({ view, workspace, onClose }: { view: View; workspace: Workspace; onClose: () => void }) {
   const [tab, setTab] = useState<Tab>("tasks");
   const tabs: { id: Tab; label: string }[] = [
     { id: "tasks", label: t("viewSettings.tasks", { count: view.tasks.length }) },
     { id: "actions", label: t("viewSettings.actions", { count: view.actions.length }) },
     { id: "links", label: t("viewSettings.links", { count: view.uses.length }) },
+    { id: "data", label: t("viewSettings.data") },
   ];
   return (
     <Dialog title={t("viewSettings.title", { view: view.title })} onClose={onClose} wide>
@@ -480,6 +536,7 @@ export function ViewSettings({ view, workspace, onClose }: { view: View; workspa
       {tab === "tasks" && <TasksTab view={view} workspace={workspace} />}
       {tab === "actions" && <ActionsTab view={view} />}
       {tab === "links" && <LinksTab view={view} />}
+      {tab === "data" && <DataTab view={view} />}
     </Dialog>
   );
 }

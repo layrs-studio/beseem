@@ -1,5 +1,5 @@
 //! Real-provider smoke test of the memory: three related emails ingested with the fast
-//! model of the Claude account logged in on this PC, then what was filed and linked.
+//! model of the Claude account logged in on this PC (the ingestion agent), then the tree.
 //! Uses your subscription (a handful of small calls).
 //!
 //!   cargo run -p beseem-server --example smoke_memory
@@ -35,7 +35,7 @@ async fn main() -> anyhow::Result<()> {
     app.orch.dispatch(json!({ "type": "workspace.create", "commandId": "c", "workspaceId": "ws", "name": "Travail" }));
     app.orch.dispatch(json!({ "type": "workspace.setAccounts", "commandId": "a", "workspaceId": "ws", "accountIds": [claude.id],
         "defaultModel": { "accountId": claude.id, "model": "" } }));
-    memory::note_entity(&app.orch, "ws", "Jean-Pierre Martin", EntityKind::Person, &["JPM".into(), "jp.martin@arcadia.fr".into()], "DAF d'Arcadia")?;
+    memory::note_entity(&app.orch, "ws", "Jean-Pierre Martin", EntityKind::Person, &["JPM".into(), "jp.martin@arcadia.fr".into()], "DAF d'Arcadia", MemoryAuthor::User)?;
 
     let started = Instant::now();
     let mails = [
@@ -47,7 +47,7 @@ async fn main() -> anyhow::Result<()> {
         app.memory.queue_ingest("ws", mail)?;
     }
     app.worker.drain(Duration::from_secs(600)).await?;
-    println!("ingested 3 emails (+ summaries) in {}s", started.elapsed().as_secs());
+    println!("ingested 3 emails in {}s", started.elapsed().as_secs());
 
     let failed: Vec<(String, Option<String>)> = {
         let conn = app.orch.db().lock();
@@ -56,26 +56,19 @@ async fn main() -> anyhow::Result<()> {
         rows
     };
     println!("failed ingestions: {failed:?}");
-    let (topics, entities, entries, edges) = app.orch.read(|s| {
+    let (tree, entities, edges, topics) = app.orch.read(|s| {
         (
-            s.memory_nodes("ws", NodeKind::Topic, 50),
+            memory::retrieval::render_tree(s, "ws", &[], 5),
             s.memory_nodes("ws", NodeKind::Entity, 50),
-            s.memory_nodes("ws", NodeKind::Entry, 50),
             s.memory_all_edges("ws", 500),
+            s.memory_nodes("ws", NodeKind::Topic, 500),
         )
     });
     let title = |id: &str| app.orch.read(|s| s.memory_node(id)).map(|n| n.title).unwrap_or_else(|| id.to_string());
-    println!("\nTOPICS");
-    for t in &topics {
-        println!("- {} (pending {})\n  {}", t.title, t.summary_pending, t.body.replace('\n', "\n  "));
-    }
+    println!("\nTREE\n{tree}");
     println!("\nENTITIES");
     for e in &entities {
         println!("- {} {:?} aliases={:?} note={:?}", e.title, e.entity_kind, e.aliases, e.body);
-    }
-    println!("\nENTRIES");
-    for e in &entries {
-        println!("- {} | facts={:?} dates={:?}", e.title, e.body, e.dates);
     }
     println!("\nLINKS");
     for e in &edges {
@@ -86,6 +79,6 @@ async fn main() -> anyhow::Result<()> {
 
     server.shutdown.cancel();
     app.stop().await;
-    let ok = failed.is_empty() && !topics.is_empty() && entries.len() == 3;
+    let ok = failed.is_empty() && !topics.is_empty();
     std::process::exit(if ok { 0 } else { 1 });
 }

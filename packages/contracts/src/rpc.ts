@@ -47,6 +47,8 @@ export interface RpcMethods {
   "accounts.login.cancel": { params: { loginId: string }; result: LoginState };
   "store.list": { params: { viewId: string }; result: StoreEntry[] };
   "store.set": { params: { viewId: string; key: string; value: unknown }; result: StoreEntry };
+  /** Empties a view's store (the view, its tasks and versions stay). */
+  "store.clear": { params: { viewId: string }; result: { cleared: number } };
   /** Runs a task of a view (or joins the identical run in progress) and waits for it, up to 5 minutes. */
   "tasks.run": { params: { viewId: string; taskId: string; input?: unknown }; result: CallReply };
   /** Calls an action another view exposes, on behalf of `callerViewId`. */

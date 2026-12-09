@@ -1,19 +1,24 @@
-import type { EdgeKind, EntityKind, MemoryEdge, MemoryNode, Workspace } from "@beseem/contracts";
+import type { EdgeKind, EntityKind, MemoryAuthor, MemoryEdge, MemoryNode, Workspace } from "@beseem/contracts";
 import { useEffect, useMemo, useState } from "react";
 import { dateTimeFormat, t, type Key } from "../i18n/index.ts";
 import { newId, run, store, useStore, type MemoryData } from "../state/store.ts";
 import { Icon } from "./icons.tsx";
-import { Button, ErrorNote, Spinner, Tabs, errorMessage } from "./ui.tsx";
+import { Button, Dialog, ErrorNote, IconButton, Spinner, Tabs, errorMessage } from "./ui.tsx";
 
-type Tab = "profile" | "lexicon" | "topics" | "review";
+type Tab = "profile" | "lexicon" | "tree" | "review";
 const ENTITY_KINDS: EntityKind[] = ["person", "organization", "project", "document", "term", "other"];
-const INBOX = "__inbox";
+/** Longest short description of a node of the tree (as on the server). */
+const MAX_SHORT = 1024;
 
-const byDate = (a: MemoryNode, b: MemoryNode) =>
-  (b.occurredAt ?? b.createdAt).localeCompare(a.occurredAt ?? a.createdAt);
-const authorKey = (node: MemoryNode): Key =>
-  node.createdBy === "user" ? "memory.byYou" : node.createdBy === "ai" ? "memory.byAi" : "memory.byIngest";
-const relation = (kind: EdgeKind) => t(`edge.${kind}` as Key);
+const AUTHOR_KEYS: Record<MemoryAuthor, Key> = {
+  user: "memory.byYou",
+  ai: "memory.byAi",
+  ingest: "memory.byIngest",
+  cleanup: "memory.byCleanup",
+};
+const authorKey = (by: MemoryAuthor): Key => AUTHOR_KEYS[by];
+const relation = (edge: MemoryEdge) => (edge.kind === "related" && edge.label ? edge.label : t(`edge.${edge.kind}` as Key));
+const byTitle = (a: MemoryNode, b: MemoryNode) => a.title.localeCompare(b.title);
 
 function useAct(): [string | null, (fn: () => Promise<unknown>) => Promise<void>] {
   const [error, setError] = useState<string | null>(null);
@@ -33,7 +38,19 @@ function liveEdges(data: MemoryData, nodeId: string): MemoryEdge[] {
 }
 
 /** Links of an element, each removable (removed links are never proposed again). */
-function Links({ workspace, data, nodeId, skip }: { workspace: Workspace; data: MemoryData; nodeId: string; skip?: EdgeKind[] }) {
+function Links({
+  workspace,
+  data,
+  nodeId,
+  skip,
+  onOpen,
+}: {
+  workspace: Workspace;
+  data: MemoryData;
+  nodeId: string;
+  skip?: EdgeKind[];
+  onOpen?: (id: string) => void;
+}) {
   const [error, act] = useAct();
   const edges = liveEdges(data, nodeId).filter((e) => !skip?.includes(e.kind));
   if (edges.length === 0) return null;
@@ -48,8 +65,15 @@ function Links({ workspace, data, nodeId, skip }: { workspace: Workspace; data: 
           return (
             <li key={edge.id} className="row small">
               <span className="grow">
-                {outgoing ? relation(edge.kind) : t("memory.linkedFrom", { relation: relation(edge.kind) })} <strong>{other.title}</strong>
-                {edge.label ? ` (${edge.label})` : ""}
+                {outgoing ? relation(edge) : t("memory.linkedFrom", { relation: relation(edge) })}{" "}
+                {onOpen && other.kind === "topic" ? (
+                  <button className="link-btn small" onClick={() => onOpen(other.id)}>
+                    <strong>{other.title}</strong>
+                  </button>
+                ) : (
+                  <strong>{other.title}</strong>
+                )}
+                {edge.label && edge.kind !== "related" ? ` (${edge.label})` : ""}
               </span>
               <button
                 className="link-btn small"
@@ -114,7 +138,7 @@ function ProfileTab({ workspace, data }: { workspace: Workspace; data: MemoryDat
             ) : (
               <div className="row between wrap">
                 <span className="grow">{fact.title}</span>
-                <span className="muted small">{t(authorKey(fact))}</span>
+                <span className="muted small">{t(authorKey(fact.createdBy))}</span>
                 <div className="row">
                   <Button
                     variant="ghost"
@@ -251,7 +275,7 @@ function LexiconTab({ workspace, data }: { workspace: Workspace; data: MemoryDat
                     </Button>
                   </div>
                 </div>
-                <Links workspace={workspace} data={data} nodeId={entity.id} skip={["involves", "refers_to"]} />
+                <Links workspace={workspace} data={data} nodeId={entity.id} />
               </>
             )}
           </li>
@@ -299,177 +323,346 @@ function RememberBox({ workspace }: { workspace: Workspace }) {
   );
 }
 
-function TopicDetail({ workspace, data, topicId }: { workspace: Workspace; data: MemoryData; topicId: string }) {
-  const topics = Object.values(data.nodes).filter((n) => n.kind === "topic").sort((a, b) => a.title.localeCompare(b.title));
-  const topic = topicId === INBOX ? null : data.nodes[topicId];
+/** Ancestors of a node of the tree, from the top level down to its parent. */
+function ancestors(data: MemoryData, node: MemoryNode): MemoryNode[] {
+  const path: MemoryNode[] = [];
+  let parent = node.parentId ? data.nodes[node.parentId] : undefined;
+  while (parent && path.length < 30) {
+    path.unshift(parent);
+    parent = parent.parentId ? data.nodes[parent.parentId] : undefined;
+  }
+  return path;
+}
+
+function NodeDetail({ workspace, data, node, onOpen }: { workspace: Workspace; data: MemoryData; node: MemoryNode; onOpen: (id: string) => void }) {
   const [editing, setEditing] = useState(false);
-  const [title, setTitle] = useState(topic?.title ?? "");
-  const [summary, setSummary] = useState(topic?.body ?? "");
+  const [title, setTitle] = useState(node.title);
+  const [short, setShort] = useState(node.short);
+  const [long, setLong] = useState(node.body);
   const [error, act] = useAct();
-  const filedUnder = (entryId: string) =>
-    Object.values(data.edges).find((e) => e.from === entryId && e.kind === "about" && e.status === "active")?.to;
-  const entries = Object.values(data.nodes)
-    .filter((n) => n.kind === "entry" && (topic ? filedUnder(n.id) === topic.id : !filedUnder(n.id)))
-    .sort(byDate);
+  const path = ancestors(data, node);
+  const children = Object.values(data.nodes)
+    .filter((n) => n.kind === "topic" && n.parentId === node.id)
+    .sort(byTitle);
+  const shortLength = [...short.trim()].length;
+
+  if (editing) {
+    return (
+      <form
+        className="stack"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void act(async () => {
+            await run({ type: "memory.node.edit", commandId: newId("cmd"), workspaceId: workspace.id, nodeId: node.id, title, short, body: long });
+            setEditing(false);
+          });
+        }}
+      >
+        <label className="stack tight">
+          <span className="muted small">{t("memory.title.label")}</span>
+          <input className="input" value={title} onChange={(e) => setTitle(e.target.value)} />
+        </label>
+        <label className="stack tight">
+          <span className="muted small">{t("memory.short")}</span>
+          <textarea className="input" rows={4} value={short} onChange={(e) => setShort(e.target.value)} />
+          <span className={`small ${shortLength > MAX_SHORT ? "error-text" : "muted"}`}>
+            {t("memory.shortCount", { count: shortLength, max: MAX_SHORT })}
+          </span>
+        </label>
+        <label className="stack tight">
+          <span className="muted small">{t("memory.long")}</span>
+          <textarea className="input" rows={10} value={long} onChange={(e) => setLong(e.target.value)} />
+        </label>
+        <div className="row end">
+          <Button type="button" variant="ghost" onClick={() => setEditing(false)}>
+            {t("common.cancel")}
+          </Button>
+          <Button type="submit" variant="primary" disabled={!title.trim() || !short.trim() || shortLength > MAX_SHORT}>
+            {t("common.save")}
+          </Button>
+        </div>
+        <ErrorNote error={error} />
+      </form>
+    );
+  }
 
   return (
     <div className="stack">
-      {topic ? (
-        editing ? (
-          <form
-            className="stack"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void act(async () => {
-                await run({ type: "memory.node.edit", commandId: newId("cmd"), workspaceId: workspace.id, nodeId: topic.id, title, body: summary });
-                setEditing(false);
-              });
-            }}
-          >
-            <input className="input" value={title} onChange={(e) => setTitle(e.target.value)} />
-            <textarea className="input" rows={6} value={summary} onChange={(e) => setSummary(e.target.value)} />
-            <div className="row end">
-              <Button type="button" variant="ghost" onClick={() => setEditing(false)}>
-                {t("common.cancel")}
-              </Button>
-              <Button type="submit" variant="primary" disabled={!title.trim()}>
-                {t("common.save")}
-              </Button>
-            </div>
-          </form>
-        ) : (
-          <div className="stack tight">
-            <div className="row between wrap">
-              <h2 className="topic-title">{topic.title}</h2>
-              <div className="row">
-                <Button
-                  variant="ghost"
-                  onClick={() => {
-                    setTitle(topic.title);
-                    setSummary(topic.body);
-                    setEditing(true);
-                  }}
-                >
-                  {t("task.edit")}
-                </Button>
-                <Button
-                  variant="ghost"
-                  onClick={() => {
-                    if (confirm(t("memory.removeConfirm", { title: topic.title }))) {
-                      void act(() => run({ type: "memory.node.remove", commandId: newId("cmd"), workspaceId: workspace.id, nodeId: topic.id }));
-                    }
-                  }}
-                >
-                  {t("common.remove")}
-                </Button>
-              </div>
-            </div>
-            {topic.summaryPending && (
-              <span className="muted small row">
-                <Spinner /> {t("memory.summaryPending")}
-              </span>
-            )}
-            <p className="topic-summary">{topic.body || t("memory.noSummary")}</p>
-            <Links workspace={workspace} data={data} nodeId={topic.id} skip={["about"]} />
-          </div>
-        )
-      ) : (
-        <p className="muted small">{t("memory.inboxHelp")}</p>
-      )}
-      <h3>{t("memory.entries", { count: entries.length })}</h3>
-      <ul className="task-list">
-        {entries.map((entry) => (
-          <li key={entry.id} className="task-card">
-            <div className="stack tight">
-              <span className="muted small">
-                {(entry.occurredAt ?? entry.createdAt).slice(0, 10)}
-                {entry.source ? ` · ${entry.source.kind}` : ""} · {t(authorKey(entry))}
-              </span>
-              <strong>{entry.title}</strong>
-              {entry.body && <span className="small pre-line">{entry.body}</span>}
-              {entry.dates.length > 0 && (
-                <span className="small">{entry.dates.map((d) => `${d.what} : ${d.when}`).join(" · ")}</span>
-              )}
-            </div>
-            <div className="row wrap">
-              <select
-                className="input compact-input"
-                value={filedUnder(entry.id) ?? INBOX}
-                aria-label={t("memory.move")}
-                onChange={(e) =>
-                  act(() =>
-                    run({
-                      type: "memory.entry.move",
-                      commandId: newId("cmd"),
-                      workspaceId: workspace.id,
-                      entryId: entry.id,
-                      topicId: e.target.value === INBOX ? null : e.target.value,
-                    }),
-                  )
+      <div className="stack tight">
+        <span className="muted small node-path">
+          {path.length === 0
+            ? t("memory.topLevel")
+            : path.map((p, i) => (
+                <span key={p.id}>
+                  {i > 0 && " › "}
+                  <button className="link-btn small" onClick={() => onOpen(p.id)}>
+                    {p.title}
+                  </button>
+                </span>
+              ))}
+        </span>
+        <div className="row between wrap">
+          <h2 className="topic-title">{node.title}</h2>
+          <div className="row">
+            <Button
+              variant="ghost"
+              icon="pencil"
+              onClick={() => {
+                setTitle(node.title);
+                setShort(node.short);
+                setLong(node.body);
+                setEditing(true);
+              }}
+            >
+              {t("task.edit")}
+            </Button>
+            <Button
+              variant="ghost"
+              icon="trash"
+              onClick={() => {
+                if (confirm(t("memory.deleteNodeConfirm", { title: node.title }))) {
+                  void act(() => run({ type: "memory.node.remove", commandId: newId("cmd"), workspaceId: workspace.id, nodeId: node.id }));
                 }
-              >
-                <option value={INBOX}>{t("memory.inbox")}</option>
-                {topics.map((x) => (
-                  <option key={x.id} value={x.id}>
-                    {x.title}
-                  </option>
-                ))}
-              </select>
-              <Button
-                variant="ghost"
-                onClick={() => act(() => run({ type: "memory.node.remove", commandId: newId("cmd"), workspaceId: workspace.id, nodeId: entry.id }))}
-              >
-                {t("memory.forget")}
-              </Button>
-            </div>
-            <Links workspace={workspace} data={data} nodeId={entry.id} skip={["about"]} />
-          </li>
-        ))}
-      </ul>
+              }}
+            >
+              {t("common.remove")}
+            </Button>
+          </div>
+        </div>
+        <span className="muted small">
+          {t("memory.updated", { date: dateTimeFormat.format(new Date(node.updatedAt)), author: t(authorKey(node.createdBy)) })}
+          {node.changes > 0 && ` · ${t("memory.changes", { count: node.changes })}`}
+        </span>
+      </div>
+      <p className="topic-summary">{node.short}</p>
+      <div className="stack tight">
+        <span className="muted small">{t("memory.long")}</span>
+        <p className="small pre-line">{node.body || t("memory.noDetails")}</p>
+      </div>
+      {children.length > 0 && (
+        <div className="stack tight">
+          <span className="muted small">{t("memory.inside", { count: children.length })}</span>
+          <ul className="link-list">
+            {children.map((child) => (
+              <li key={child.id}>
+                <button className="link-btn small" onClick={() => onOpen(child.id)}>
+                  {child.title}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      <Links workspace={workspace} data={data} nodeId={node.id} onOpen={onOpen} />
+      {node.sources.length > 0 && (
+        <div className="stack tight">
+          <span className="muted small">{t("memory.sources", { count: node.sources.length })}</span>
+          <ul className="link-list">
+            {[...node.sources].reverse().slice(0, 12).map((source) => (
+              <li key={`${source.kind}:${source.ref}`} className="small">
+                {source.url ? (
+                  <a href={source.url} target="_blank" rel="noreferrer">
+                    {source.kind} · {source.ref}
+                  </a>
+                ) : (
+                  `${source.kind} · ${source.ref}`
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       <ErrorNote error={error} />
     </div>
   );
 }
 
-function TopicsTab({ workspace, data }: { workspace: Workspace; data: MemoryData }) {
-  const topics = Object.values(data.nodes).filter((n) => n.kind === "topic").sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  const filed = new Set(Object.values(data.edges).filter((e) => e.kind === "about" && e.status === "active").map((e) => e.from));
-  const inbox = Object.values(data.nodes).filter((n) => n.kind === "entry" && !filed.has(n.id)).length;
+/** One node of the folder tree, with its open children. */
+function TreeBranch({
+  node,
+  depth,
+  childrenOf,
+  open,
+  selected,
+  onToggle,
+  onSelect,
+}: {
+  node: MemoryNode;
+  depth: number;
+  childrenOf: Map<string, MemoryNode[]>;
+  open: Set<string>;
+  selected: string | null;
+  onToggle: (id: string) => void;
+  onSelect: (id: string) => void;
+}) {
+  const children = childrenOf.get(node.id) ?? [];
+  const expanded = open.has(node.id);
+  return (
+    <li>
+      <div className="tree-row" style={{ paddingLeft: depth * 16 }}>
+        {children.length > 0 ? (
+          <IconButton
+            className="tree-toggle"
+            icon={expanded ? "chevronDown" : "chevronRight"}
+            label={t(expanded ? "memory.collapse" : "memory.expand")}
+            aria-expanded={expanded}
+            onClick={() => onToggle(node.id)}
+          />
+        ) : (
+          <span className="tree-spacer" />
+        )}
+        <button className={`side-item ${selected === node.id ? "active" : ""}`} title={node.short} onClick={() => onSelect(node.id)}>
+          <span className="side-label">{node.title}</span>
+          {children.length > 0 && <span className="side-hint">{children.length}</span>}
+        </button>
+      </div>
+      {expanded && children.length > 0 && (
+        <ul className="tree-list">
+          {children.map((child) => (
+            <TreeBranch
+              key={child.id}
+              node={child}
+              depth={depth + 1}
+              childrenOf={childrenOf}
+              open={open}
+              selected={selected}
+              onToggle={onToggle}
+              onSelect={onSelect}
+            />
+          ))}
+        </ul>
+      )}
+    </li>
+  );
+}
+
+function TreeTab({ workspace, data }: { workspace: Workspace; data: MemoryData }) {
+  const nodes = useMemo(() => Object.values(data.nodes).filter((n) => n.kind === "topic"), [data.nodes]);
+  // A node whose parent is not shown sits at the top level.
+  const childrenOf = useMemo(() => {
+    const map = new Map<string, MemoryNode[]>();
+    for (const node of nodes) {
+      const parent = node.parentId && data.nodes[node.parentId] ? node.parentId : "";
+      map.set(parent, [...(map.get(parent) ?? []), node]);
+    }
+    for (const list of map.values()) list.sort(byTitle);
+    return map;
+  }, [nodes, data.nodes]);
+  const roots = childrenOf.get("") ?? [];
   const [selected, setSelected] = useState<string | null>(null);
-  const current = selected ?? topics[0]?.id ?? (inbox > 0 ? INBOX : null);
+  const [open, setOpen] = useState<Set<string>>(new Set());
+  const [filter, setFilter] = useState("");
+  const needle = filter.trim().toLowerCase();
+  const matches = needle
+    ? nodes.filter((n) => [n.title, n.short, n.body].some((x) => x.toLowerCase().includes(needle))).sort(byTitle)
+    : [];
+  const current = (selected && data.nodes[selected]) || roots[0] || null;
+
+  const toggle = (id: string) =>
+    setOpen((was) => {
+      const next = new Set(was);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  // Opening a node shows where it is in the tree.
+  const select = (id: string) => {
+    const node = data.nodes[id];
+    if (!node) return;
+    setSelected(id);
+    setOpen((was) => new Set([...was, ...ancestors(data, node).map((a) => a.id)]));
+  };
+
   return (
     <div className="stack">
       <RememberBox workspace={workspace} />
-      {topics.length === 0 && inbox === 0 ? (
-        <p className="empty">{t("memory.topicsEmpty")}</p>
+      <p className="muted small">{t("memory.treeHelp")}</p>
+      {nodes.length === 0 ? (
+        <p className="empty">{t("memory.treeEmpty")}</p>
       ) : (
         <div className="memory-split">
-          <ul className="topic-list">
-            {topics.map((topic) => (
-              <li key={topic.id}>
-                <button className={`side-item ${current === topic.id ? "active" : ""}`} onClick={() => setSelected(topic.id)}>
-                  <span className="side-label">{topic.title}</span>
-                  <span className="side-hint">{dateTimeFormat.format(new Date(topic.updatedAt)).split(" ")[0]}</span>
-                </button>
-              </li>
-            ))}
-            {inbox > 0 && (
-              <li>
-                <button className={`side-item ${current === INBOX ? "active" : ""}`} onClick={() => setSelected(INBOX)}>
-                  <span className="side-label">{t("memory.inbox")}</span>
-                  <span className="side-hint">{inbox}</span>
-                </button>
-              </li>
+          <div className="stack tight memory-tree">
+            <input className="input" placeholder={t("memory.search")} value={filter} onChange={(e) => setFilter(e.target.value)} />
+            {needle ? (
+              <ul className="tree-list">
+                {matches.map((node) => (
+                  <li key={node.id}>
+                    <button className={`side-item ${current?.id === node.id ? "active" : ""}`} title={node.short} onClick={() => select(node.id)}>
+                      <span className="side-label">{node.title}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <ul className="tree-list">
+                {roots.map((node) => (
+                  <TreeBranch
+                    key={node.id}
+                    node={node}
+                    depth={0}
+                    childrenOf={childrenOf}
+                    open={open}
+                    selected={current?.id ?? null}
+                    onToggle={toggle}
+                    onSelect={select}
+                  />
+                ))}
+              </ul>
             )}
-          </ul>
+          </div>
           {current && (
-            <div className="topic-detail" key={current}>
-              <TopicDetail workspace={workspace} data={data} topicId={current} />
+            <div className="topic-detail" key={current.id}>
+              <NodeDetail workspace={workspace} data={data} node={current} onOpen={select} />
             </div>
           )}
         </div>
       )}
     </div>
+  );
+}
+
+/** Empties the tree (and, if asked, the profile and the lexicon), after confirmation. */
+function ClearMemory({ workspace, onClose }: { workspace: Workspace; onClose: () => void }) {
+  const [profile, setProfile] = useState(false);
+  const [lexicon, setLexicon] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, act] = useAct();
+  return (
+    <Dialog title={t("memory.clearTitle", { workspace: workspace.name })} onClose={onClose}>
+      <div className="stack">
+        <p className="muted">{t("memory.clearIntro")}</p>
+        <div className="check-list">
+          <label>
+            <input type="checkbox" checked={profile} onChange={(e) => setProfile(e.target.checked)} />
+            {t("memory.clearProfile")}
+          </label>
+          <label>
+            <input type="checkbox" checked={lexicon} onChange={(e) => setLexicon(e.target.checked)} />
+            {t("memory.clearLexicon")}
+          </label>
+        </div>
+        <ErrorNote error={error} />
+        <div className="row end">
+          <Button variant="ghost" onClick={onClose}>
+            {t("common.cancel")}
+          </Button>
+          <Button
+            variant="danger"
+            icon="trash"
+            disabled={busy}
+            onClick={() => {
+              setBusy(true);
+              void act(async () => {
+                await run({ type: "memory.clear", commandId: newId("cmd"), workspaceId: workspace.id, profile, lexicon });
+                onClose();
+              }).finally(() => setBusy(false));
+            }}
+          >
+            {t("memory.clearConfirm")}
+          </Button>
+        </div>
+      </div>
+    </Dialog>
   );
 }
 
@@ -491,9 +684,9 @@ function ReviewTab({ workspace, data }: { workspace: Workspace; data: MemoryData
               <span>
                 {edge.kind === "same_as"
                   ? t("memory.sameQuestion", { a: from.title, b: to.title })
-                  : t("memory.linkQuestion", { a: from.title, relation: relation(edge.kind), b: to.title })}
+                  : t("memory.linkQuestion", { a: from.title, relation: relation(edge), b: to.title })}
               </span>
-              {edge.label && <span className="muted small">{edge.label}</span>}
+              {edge.label && edge.kind !== "related" && <span className="muted small">{edge.label}</span>}
               <div className="row">
                 <Button variant="primary" onClick={() => decide(edge, "active")}>
                   {t("memory.yes")}
@@ -511,10 +704,11 @@ function ReviewTab({ workspace, data }: { workspace: Workspace; data: MemoryData
   );
 }
 
-/** What the workspace remembers: profile, lexicon, topics, and links to confirm. */
+/** What the workspace remembers: profile, lexicon, the tree of knowledge, and links to confirm. */
 export function MemoryPage({ workspace }: { workspace: Workspace }) {
   const data = useStore((s) => s.memory[workspace.id]);
   const [tab, setTab] = useState<Tab>("profile");
+  const [clearing, setClearing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     store.loadMemory(workspace.id).catch((e) => setError(errorMessage(e)));
@@ -524,7 +718,7 @@ export function MemoryPage({ workspace }: { workspace: Workspace }) {
     return {
       profile: nodes.filter((n) => n.kind === "fact").length,
       lexicon: nodes.filter((n) => n.kind === "entity").length,
-      topics: nodes.filter((n) => n.kind === "topic").length,
+      tree: nodes.filter((n) => n.kind === "topic").length,
       review: data ? Object.values(data.edges).filter((e) => e.status === "suggested").length : 0,
     };
   }, [data]);
@@ -539,7 +733,7 @@ export function MemoryPage({ workspace }: { workspace: Workspace }) {
   const tabs: { id: Tab; key: Key }[] = [
     { id: "profile", key: "memory.tabProfile" },
     { id: "lexicon", key: "memory.tabLexicon" },
-    { id: "topics", key: "memory.tabTopics" },
+    { id: "tree", key: "memory.tabTree" },
     { id: "review", key: "memory.tabReview" },
   ];
   return (
@@ -549,16 +743,20 @@ export function MemoryPage({ workspace }: { workspace: Workspace }) {
           <span className="page-icon">
             <Icon name="memory" size={22} />
           </span>
-          <div className="stack tight">
+          <div className="stack tight grow">
             <h1>{t("memory.title", { workspace: workspace.name })}</h1>
             <span className="muted">{t("memory.intro")}</span>
           </div>
+          <Button variant="ghost" icon="trash" onClick={() => setClearing(true)}>
+            {t("memory.clear")}
+          </Button>
         </div>
+        {clearing && <ClearMemory workspace={workspace} onClose={() => setClearing(false)} />}
         <Tabs tabs={tabs.map((x) => ({ id: x.id, label: t(x.key, { count: counts[x.id] }) }))} value={tab} onChange={setTab} />
         <div key={tab} className="page">
           {tab === "profile" && <ProfileTab workspace={workspace} data={data} />}
           {tab === "lexicon" && <LexiconTab workspace={workspace} data={data} />}
-          {tab === "topics" && <TopicsTab workspace={workspace} data={data} />}
+          {tab === "tree" && <TreeTab workspace={workspace} data={data} />}
           {tab === "review" && <ReviewTab workspace={workspace} data={data} />}
         </div>
       </div>
