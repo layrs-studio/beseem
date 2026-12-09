@@ -1,6 +1,6 @@
 //! The memory of each workspace: retrieval (no AI), the ingestion agent (the fast
 //! model with the memory tools, in the background, on one lane per workspace) and the
-//! daily consolidation (the balanced model, on the same lane).
+//! daily consolidation (the balanced model, on a lane of its own: filing goes on meanwhile).
 
 pub mod agent;
 pub mod consolidation;

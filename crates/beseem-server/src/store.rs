@@ -779,6 +779,11 @@ impl Store<'_> {
         let (workspace_id, request, status) = row?;
         Some((workspace_id, decode(request)?, status))
     }
+
+    /// Why an ingestion failed, if it did.
+    pub fn ingest_error(&self, id: &str) -> Option<String> {
+        self.conn.query_row("SELECT error FROM memory_ingests WHERE id = ?1", [id], |r| r.get::<_, Option<String>>(0)).optional().unwrap_or(None).flatten()
+    }
 }
 
 impl ReadModel for Store<'_> {

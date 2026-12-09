@@ -1,6 +1,6 @@
 mod common;
 
-use beseem_core::decide::{memory_lane, ReadModel};
+use beseem_core::decide::{consolidation_lane, ReadModel};
 use beseem_core::rpc::ModelOption;
 use beseem_core::*;
 use beseem_server::memory;
@@ -246,7 +246,7 @@ async fn a_failed_consolidation_keeps_the_history_for_the_next() {
     assert!(history.iter().all(|e| !e.reviewed));
     assert_eq!(node(&h, &id).unwrap().changes, 1, "its own change is not pending");
     assert_eq!(h.app.orch.read(|s| s.memory_pending_summary(&ws)).0, 1);
-    assert_eq!(outbox(&h, "memory.consolidate"), vec![(memory_lane(&ws), "done".to_string())], "not retried by the worker");
+    assert_eq!(outbox(&h, "memory.consolidate"), vec![(consolidation_lane(&ws), "done".to_string())], "not retried by the worker");
 
     // The next one sees everything, its predecessor's partial work included.
     script.lock().unwrap().fail = false;
@@ -322,23 +322,25 @@ async fn the_simulated_consolidation_restores_a_mistaken_deletion_and_confirms_t
 }
 
 #[tokio::test]
-async fn the_consolidation_waits_for_the_ingestion_on_the_same_lane() {
+async fn the_consolidation_runs_beside_the_ingestion() {
     let Setup { h, log, gate, .. } = scripted().await;
     let (ws, _) = h.setup_workspace("Travail").await;
+    write(&agent_tools(&h, &ws), json!([{ "op": "create", "title": "Banque", "short": "Compte courant" }])).await;
     let held = gate.lock().await;
     h.app.memory.queue_ingest(&ws, note("Premier")).unwrap();
     wait_for(|| log.lock().unwrap().len() == 1).await;
+    // A long consolidation does not keep what is handed over meanwhile from being filed:
+    // it starts while the ingestion still works.
     let queued = h.app.memory.consolidate(&ws).unwrap();
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(log.lock().unwrap().len(), 1, "nothing else runs while the ingestion works");
-    assert_eq!(h.app.orch.read(|s| s.memory_consolidation(&queued.id)).unwrap().status, ConsolidationStatus::Queued);
+    wait_for(|| log.lock().unwrap().len() == 2).await;
+    assert_eq!(h.app.orch.read(|s| s.memory_consolidation(&queued.id)).unwrap().status, ConsolidationStatus::Running);
     drop(held);
     h.drain().await;
     h.app.memory.queue_ingest(&ws, note("Deuxième")).unwrap();
     h.drain().await;
     let kinds: Vec<ToolkitKind> = log.lock().unwrap().iter().map(|t| t.0).collect();
-    assert_eq!(kinds, vec![ToolkitKind::Memory, ToolkitKind::Consolidation, ToolkitKind::Memory], "in the lane's order");
-    assert_eq!(outbox(&h, "memory.consolidate"), vec![(memory_lane(&ws), "done".to_string())]);
+    assert_eq!(kinds, vec![ToolkitKind::Memory, ToolkitKind::Consolidation, ToolkitKind::Memory]);
+    assert_eq!(outbox(&h, "memory.consolidate"), vec![(consolidation_lane(&ws), "done".to_string())]);
     assert!(log.lock().unwrap()[2].2.is_none(), "the ingestion after it starts a new conversation");
     h.close().await;
 }

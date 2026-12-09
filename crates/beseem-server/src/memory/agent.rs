@@ -52,9 +52,10 @@ You keep the memory of one workspace of a person's work. Items to remember arriv
 3. File new subjects where they belong: under the right parent, creating the intermediate folder when several nodes would share it. Move nodes when the structure gets better that way.
 4. Keep dates, amounts, numbers, deadlines, decisions, who asked what. Drop greetings, signatures, quoted history already filed, marketing, noise. An item with nothing worth keeping changes nothing.
 5. Write in the language of the items, plainly, like a colleague's notes: facts first, no "This email…", no enthusiasm, no emoji.
-6. Record provenance: give `items` (the ids of the items the information comes from) on every create and update.
-7. Delete only a node that is wrong, and give the reason; fold a duplicate into the node that stays with a merge.
-8. An item already ingested before comes with the nodes it fed: update those nodes (its content may have changed) instead of adding new ones.
+6. Record provenance: give `items` (the ids of the items the information comes from) on every create and update, including an update that only confirms or links.
+7. Find what each item relates to: other subjects about the same issue, organization, cause, project or follow-up (a payment declined, then accepted; a request, then its answer). Search for them, then link the item's node to each with a few words ("follow-up of", "resolves", "same issue as"). Whoever handed the item over is told which nodes it wrote and what they are linked to, and uses it to group and settle its messages.
+8. Delete only a node that is wrong, and give the reason; fold a duplicate into the node that stays with a merge.
+9. An item already ingested before comes with the nodes it fed: update those nodes (its content may have changed) instead of adding new ones.
 
 ## Writing
 memory_write takes a list of changes applied together (all or none): create {temp_id?, parent?, title, short, long?, links?, items}, update {id, title?, short?, long?, items}, move {id, parent (null = top level)}, delete {id, reason}, restore {id}, link {from, to, label}, unlink {from, to}, merge {into, merge: [ids], title, short, long?} (folds duplicates into one node, with their children, links and sources). A temp_id lets later changes of the same call refer to a node created earlier in it. If a call is refused, read why, fix it and call again.
@@ -227,10 +228,11 @@ impl Agent<'_> {
     async fn file(&self, workspace_id: &str, batch: Vec<QueuedIngest>) -> Result<()> {
         let (account, model) = self.models.model_for(workspace_id, super::MemoryRole::Ingest).await?;
         let ids: Vec<String> = batch.iter().map(|i| i.id.clone()).collect();
-        let (session, items) = self.orch.write(|store| {
+        let (stored, session, items) = self.orch.write(|store| {
+            let stored = store.memory_session(workspace_id).map(|s| s.session_id);
             let session = store.memory_session(workspace_id).filter(|s| reusable(s, &account.id, &model));
             let items = items_prompt(store, workspace_id, &batch);
-            Ok((Some(Commit { writes: vec![Write::StartIngestAttempt { ids: ids.clone(), at: now_iso() }], ..Default::default() }), (session, items)))
+            Ok((Some(Commit { writes: vec![Write::StartIngestAttempt { ids: ids.clone(), at: now_iso() }], ..Default::default() }), (stored, session, items)))
         })?;
         let scope = MemoryScope {
             workspace_id: workspace_id.into(),
@@ -288,10 +290,80 @@ impl Agent<'_> {
             }
             let mut writes: Vec<Write> =
                 ids.iter().map(|id| Write::SettleIngest { id: id.clone(), status: "done".into(), error: None, at: now.clone() }).collect();
-            writes.push(Write::SetMemorySession { workspace_id: workspace_id.into(), session: session.clone() });
+            // A consolidation that ended meanwhile reset the conversation (the tree
+            // changed under it): it stays reset.
+            let reset = store.memory_session(workspace_id).map(|s| s.session_id) != stored;
+            writes.push(Write::SetMemorySession { workspace_id: workspace_id.into(), session: if reset { None } else { session.clone() } });
             Ok(Some(Commit { writes, ..Default::default() }))
         })
     }
+}
+
+/// Related nodes an item's report lists, at most.
+pub const REPORT_RELATED: usize = 8;
+
+/// How the filing of one queued item stands.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Filing {
+    /// Not filed yet.
+    Waiting,
+    /// Filed: what it wrote or updated, and the existing nodes those are linked to.
+    Filed { nodes: Vec<MemoryNode>, related: Vec<MemoryNode> },
+    /// Given up (the reason), or dropped (the memory was cleared).
+    Failed(String),
+}
+
+/// Where an item stands, from the store: the nodes it fed are those whose sources hold
+/// it (the agent gives `items` on every create and update), and the related ones are
+/// what those nodes are linked to (the agent links each item's nodes to the subjects
+/// it relates to).
+pub fn filing(store: &Store, workspace_id: &str, item_id: &str) -> Filing {
+    let Some((ws, request, status)) = store.ingest_request(item_id) else { return Filing::Failed("the memory was cleared meanwhile".into()) };
+    if ws != workspace_id {
+        return Filing::Failed("not an item of this workspace".into());
+    }
+    match status.as_str() {
+        "queued" => return Filing::Waiting,
+        "done" => {}
+        _ => {
+            let error = store.ingest_error(item_id).unwrap_or_else(|| "the memory could not file it".into());
+            return Filing::Failed(error);
+        }
+    }
+    let live = |id: &str| store.memory_node(id).filter(|n| n.workspace_id == workspace_id && n.deleted_at.is_none());
+    let nodes: Vec<MemoryNode> =
+        store.memory_nodes_for_source(workspace_id, &item_source(item_id, &request)).iter().filter_map(|id| live(id)).filter(|n| n.is_live_topic()).collect();
+    let mut related: Vec<MemoryNode> = Vec::new();
+    for node in &nodes {
+        for edge in store.memory_edges(&node.id) {
+            if edge.status != EdgeStatus::Active {
+                continue;
+            }
+            let other = if edge.from == node.id { &edge.to } else { &edge.from };
+            if nodes.iter().chain(&related).any(|n| &n.id == other) {
+                continue;
+            }
+            if let Some(n) = live(other).filter(|n| matches!(n.kind, NodeKind::Topic | NodeKind::Entity)) {
+                related.push(n);
+            }
+        }
+    }
+    // Subjects before lexicon entries.
+    related.sort_by_key(|n| n.kind != NodeKind::Topic);
+    related.truncate(REPORT_RELATED);
+    Filing::Filed { nodes, related }
+}
+
+/// A filed item, as memory_ingest returns it: one light line per node.
+pub fn filing_text(store: &Store, nodes: &[MemoryNode], related: &[MemoryNode]) -> String {
+    let line = |n: &MemoryNode| {
+        let short = if n.kind == NodeKind::Entity { &n.body } else { &n.short };
+        let short = if short.trim().is_empty() { String::new() } else { format!(" — {}", super::retrieval::cut(short, 200)) };
+        let place = if n.kind == NodeKind::Entity { "lexicon".to_string() } else { super::retrieval::path_text(store, n) };
+        format!("- [{}] {}{short} (in: {place})", n.id, n.title)
+    };
+    let list = |nodes: &[MemoryNode]| if nodes.is_empty() { "- none".to_string() } else { nodes.iter().map(line).collect::<Vec<_>>().join("\n") };
+    format!("Filed. Nodes it wrote or updated:\n{}\nRelated subjects already in the memory:\n{}", list(nodes), list(related))
 }
 
 /// The part of a stored item from `offset` (in characters): what memory_source_read returns.

@@ -154,7 +154,7 @@ pub fn path(store: &Store, node: &MemoryNode) -> Vec<String> {
     titles
 }
 
-fn path_text(store: &Store, node: &MemoryNode) -> String {
+pub fn path_text(store: &Store, node: &MemoryNode) -> String {
     let titles = path(store, node);
     if titles.is_empty() {
         "top level".into()

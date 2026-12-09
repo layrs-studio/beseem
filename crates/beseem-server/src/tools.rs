@@ -553,7 +553,7 @@ fn builder_definitions() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "memory_ingest",
-            description: "Hand something worth remembering to the workspace's memory (a decision, an email that matters, a meeting note, a document). Give it whole, with enough context to place it. The memory agent files it into the tree in the background, updating what it already knows.",
+            description: "Hand something worth remembering to the workspace's memory (a decision, an email that matters, a meeting note, a document). Give it whole, with enough context to place it. The memory agent files it into the tree in the background, updating what it already knows. In a task, the call waits until it is filed (usually well under a minute) and returns the nodes it wrote or updated and the related subjects already in the memory (id, title, short description, path).",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -627,7 +627,15 @@ pub struct ViewToolkit {
     done: std::sync::Mutex<Option<String>>,
     /// Nodes the consolidation opened, reviewed or changed (to tell it what remains).
     looked_at: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// How long a task's memory_ingest waits for the filing.
+    ingest_wait: std::time::Duration,
 }
+
+/// How long a task's memory_ingest waits for the ingestion agent, at most: generous,
+/// yet under the providers' own tool time limit (Codex: 450 s).
+pub const INGEST_WAIT: std::time::Duration = std::time::Duration::from_secs(400);
+/// How often it looks.
+const INGEST_POLL: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// Tools that drive the invisible browser (async, possibly long).
 const CONNECTOR_TOOLS: &[&str] = &[
@@ -662,6 +670,7 @@ impl ViewToolkit {
             connectors: None,
             done: std::sync::Mutex::new(None),
             looked_at: std::sync::Mutex::new(Default::default()),
+            ingest_wait: INGEST_WAIT,
         }
     }
 
@@ -780,6 +789,50 @@ impl ViewToolkit {
         store.version(&view.id, view.current_version).map(|v| v.html).unwrap_or_default()
     }
 
+    /// A memory_ingest call's workspace and request.
+    fn ingest_request(&self, args: &Value) -> Result<(String, IngestRequest)> {
+        let workspace = self.workspace_id()?;
+        let request = IngestRequest {
+            content: args.get("content").and_then(Value::as_str).map(str::to_string).ok_or_else(|| anyhow!("missing string argument `content`"))?,
+            source: args.get("source").filter(|s| !s.is_null()).map(|s| serde_json::from_value(s.clone())).transpose().map_err(|e| anyhow!("invalid source: {e}"))?,
+            occurred_at: args.get("occurred_at").and_then(Value::as_str).map(str::to_string),
+            topic_id: args.get("topic_id").and_then(Value::as_str).map(str::to_string),
+            entities: args.get("entities").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).take(20).collect(),
+        };
+        Ok((workspace, request))
+    }
+
+    /// A task's memory_ingest: queued, then waited for until the ingestion agent filed
+    /// it, so the task gets what it wrote and what it relates to. The agent works on its
+    /// own lane, outside the slots runs take (see the worker), so waiting cannot block
+    /// it; it still files several items per batch, and each waiter reads its own.
+    async fn ingest_and_wait(&self, args: &Value) -> Result<String> {
+        use crate::memory::agent::{filing, filing_text, Filing};
+        let (workspace, request) = self.ingest_request(args)?;
+        let id = crate::memory::agent::queue(&self.orch, &workspace, request)?;
+        let deadline = tokio::time::Instant::now() + self.ingest_wait;
+        loop {
+            let done = self.orch.read(|store| match filing(store, &workspace, &id) {
+                Filing::Waiting => None,
+                Filing::Filed { nodes, related } => Some(format!("[{id}] {}", filing_text(store, &nodes, &related))),
+                Filing::Failed(error) => Some(format!("[{id}] Not filed ({error}): related subjects unknown. Go on without them.")),
+            });
+            if let Some(text) = done {
+                return Ok(text);
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Ok(format!("[{id}] Still being filed in the background: related subjects unknown for now. Go on without them."));
+            }
+            tokio::time::sleep(INGEST_POLL).await;
+        }
+    }
+
+    /// How long a task's memory_ingest waits for the filing (tests shorten it).
+    pub fn with_ingest_wait(mut self, wait: std::time::Duration) -> Self {
+        self.ingest_wait = wait;
+        self
+    }
+
     pub async fn call(&self, name: &str, args: Value) -> ToolResult {
         self.note_ids(name, &args);
         let connector_tool = CONNECTOR_TOOLS.contains(&name) && definitions(self.kind).iter().any(|t| t.name == name);
@@ -787,6 +840,8 @@ impl ViewToolkit {
             self.call_connector_for_memory(name, &args).await
         } else if connector_tool {
             self.call_connector(name, &args).await
+        } else if name == "memory_ingest" && self.kind == ToolkitKind::Task {
+            self.ingest_and_wait(&args).await
         } else {
             // Other tool work is short and synchronous (database only).
             self.call_inner(name, &args)
@@ -929,14 +984,7 @@ impl ViewToolkit {
                 Ok(crate::memory::agent::source_part(&request.content, offset))
             }
             "memory_ingest" => {
-                let workspace = self.workspace_id()?;
-                let request = IngestRequest {
-                    content: str_arg("content")?,
-                    source: args.get("source").filter(|s| !s.is_null()).map(|s| serde_json::from_value(s.clone())).transpose().map_err(|e| anyhow!("invalid source: {e}"))?,
-                    occurred_at: args.get("occurred_at").and_then(Value::as_str).map(str::to_string),
-                    topic_id: args.get("topic_id").and_then(Value::as_str).map(str::to_string),
-                    entities: args.get("entities").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).take(20).collect(),
-                };
+                let (workspace, request) = self.ingest_request(args)?;
                 let id = crate::memory::agent::queue(&self.orch, &workspace, request)?;
                 Ok(format!("Queued for the memory [{id}]: it is filed in the background."))
             }

@@ -344,6 +344,181 @@ impl ProviderAdapter for Scripted {
     }
 }
 
+/// Files each item of a batch as its own node, linked to the existing nodes whose title
+/// its first line names (an ingestion agent that links what it relates to), unless held.
+/// Other turns (a task) stay running until interrupted.
+struct Linking {
+    known: Arc<Mutex<Vec<(String, String)>>>,
+    hold: Arc<AtomicBool>,
+    hold_consolidation: Arc<AtomicBool>,
+    batches: Arc<Mutex<Vec<usize>>>,
+}
+
+impl ProviderAdapter for Linking {
+    fn kind(&self) -> ProviderKind {
+        ProviderKind::Claude
+    }
+    fn models(&self, _: &Account) -> Vec<ModelOption> {
+        vec![]
+    }
+    fn run_turn(&self, input: TurnInput) -> mpsc::Receiver<ProviderEvent> {
+        let (tx, rx) = mpsc::channel(8);
+        let (known, hold, batches, hold_consolidation) = (self.known.clone(), self.hold.clone(), self.batches.clone(), self.hold_consolidation.clone());
+        tokio::spawn(async move {
+            match input.toolkit.kind() {
+                ToolkitKind::Memory => {}
+                // A consolidation that lasts while `hold_consolidation` is set.
+                ToolkitKind::Consolidation => {
+                    while hold_consolidation.load(Ordering::SeqCst) && !input.cancel.is_cancelled() {
+                        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    }
+                    let _ = input.toolkit.call("consolidation_done", json!({ "summary": "Rien à revoir." })).await;
+                    let _ = tx.send(ProviderEvent::Text { key: "t".into(), text: "Done.".into(), done: true }).await;
+                    let _ = tx.send(ProviderEvent::Completed).await;
+                    return;
+                }
+                ToolkitKind::Task => {
+                    // Until interrupted.
+                    input.cancel.cancelled().await;
+                    return;
+                }
+                _ => {
+                    let _ = tx.send(ProviderEvent::Completed).await;
+                    return;
+                }
+            }
+            while hold.load(Ordering::SeqCst) {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            let parts: Vec<&str> = input.prompt.split("\n## Item ").skip(1).collect();
+            batches.lock().unwrap().push(parts.len());
+            for part in parts {
+                let id = part.lines().next().unwrap_or_default().trim();
+                let first = part.split("----- begin item ").nth(1).and_then(|r| r.lines().nth(1)).unwrap_or_default().trim().to_string();
+                let links: Vec<Value> =
+                    known.lock().unwrap().iter().filter(|(title, _)| first.contains(title.as_str())).map(|(_, to)| json!({ "to": to, "label": "même sujet" })).collect();
+                let change = json!({ "op": "create", "title": first, "short": format!("Noté : {first}"), "links": links, "items": [id] });
+                let out = input.toolkit.call("memory_write", json!({ "changes": [change] })).await;
+                assert!(!out.is_error, "{}", out.text);
+            }
+            let _ = tx.send(ProviderEvent::Text { key: "t".into(), text: "Filed.".into(), done: true }).await;
+            let _ = tx.send(ProviderEvent::Completed).await;
+        });
+        rx
+    }
+}
+
+thread_local! {
+    /// The linking agent's consolidation lasts while this is set (per test thread).
+    static HOLD_CONSOLIDATION: Arc<AtomicBool> = Arc::new(AtomicBool::new(false));
+}
+
+/// A harness on the linking agent, a workspace with a view "v1" and a running task run "t1".
+async fn linking_harness() -> (Harness, String, Arc<Mutex<Vec<(String, String)>>>, Arc<AtomicBool>, Arc<Mutex<Vec<usize>>>) {
+    let (known, hold, batches) = (Arc::new(Mutex::new(Vec::new())), Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(Vec::new())));
+    let adapter: Arc<dyn ProviderAdapter> = Arc::new(Linking { known: known.clone(), hold: hold.clone(), hold_consolidation: HOLD_CONSOLIDATION.with(|h| h.clone()), batches: batches.clone() });
+    let adapters: Adapters = HashMap::from([(ProviderKind::Claude, adapter.clone()), (ProviderKind::Codex, adapter)]);
+    let h = harness_with(Some(adapters)).await;
+    let (ws, _) = h.setup_workspace("Travail").await;
+    h.create_view(&ws, "v1", "r1", "Messages");
+    wait_for(|| !matches!(h.run("r1").status, RunStatus::Queued | RunStatus::Running)).await;
+    let task = json!({ "id": "nouveaux", "label": "Tâche", "instructions": "Analyse.", "input": {}, "outputKey": "inbox", "trigger": { "kind": "manual" }, "model": { "mode": "fast" } });
+    assert!(h.dispatch(json!({ "type": "view.task.save", "viewId": "v1", "author": "user", "task": task })).ok);
+    assert!(h.dispatch(json!({ "type": "view.task.run", "viewId": "v1", "taskId": "nouveaux", "runId": "t1" })).ok);
+    h.wait_run("t1", RunStatus::Running).await;
+    (h, ws, known, hold, batches)
+}
+
+fn task_tools(h: &Harness) -> ViewToolkit {
+    ViewToolkit::new(h.app.orch.clone(), "t1".into(), ToolkitKind::Task)
+}
+
+async fn stop_task(h: Harness) {
+    assert!(h.dispatch(json!({ "type": "run.interrupt", "runId": "t1" })).ok);
+    h.wait_run("t1", RunStatus::Interrupted).await;
+    h.close().await;
+}
+
+#[tokio::test]
+async fn a_task_handing_content_to_the_memory_gets_what_was_filed_and_what_it_relates_to() {
+    let (h, ws, known, _, _) = linking_harness().await;
+    let report = call(
+        &agent_tools(&h, &ws),
+        "memory_write",
+        json!({ "changes": [
+            { "op": "create", "temp_id": "c", "title": "Banque", "short": "Comptes et cartes" },
+            { "op": "create", "parent": "c", "title": "Paiements refusés", "short": "Solde insuffisant sur Revolut" },
+            { "op": "create", "title": "Recrutement", "short": "Entretiens du trimestre" },
+        ] }),
+    )
+    .await;
+    let ids = created(&report);
+    known.lock().unwrap().extend([("Paiements refusés".to_string(), ids[1].clone()), ("Recrutement".to_string(), ids[2].clone())]);
+
+    let out = task_tools(&h)
+        .call("memory_ingest", json!({ "content": "Revolut : Paiements refusés, solde insuffisant\nVotre paiement de 42 EUR a été refusé.", "source": { "kind": "email", "ref": "m1" } }))
+        .await;
+    assert!(!out.is_error, "{}", out.text);
+    let text = out.text;
+    let filed = topics(&h, &ws).into_iter().find(|n| n.sources.iter().any(|s| s.reference == "m1")).expect("filed before the call returned");
+    let (wrote, related) = text.split_once("Related subjects").unwrap();
+    assert!(wrote.contains(&format!("[{}] Revolut : Paiements refusés", filed.id)) && wrote.contains("(in: top level)"), "{text}");
+    assert!(related.contains(&format!("[{}] Paiements refusés — Solde insuffisant sur Revolut (in: Banque)", ids[1])), "{text}");
+    assert!(!text.contains(&ids[2]), "not related: {text}");
+    stop_task(h).await;
+}
+
+#[tokio::test]
+async fn concurrent_ingests_each_get_their_own_item() {
+    let (h, ws, known, hold, batches) = linking_harness().await;
+    let report = call(
+        &agent_tools(&h, &ws),
+        "memory_write",
+        json!({ "changes": [{ "op": "create", "title": "Contrat Altéa", "short": "Signature en cours" }, { "op": "create", "title": "Budget 2027", "short": "Arbitrages" }] }),
+    )
+    .await;
+    let ids = created(&report);
+    known.lock().unwrap().extend([("Contrat Altéa".to_string(), ids[0].clone()), ("Budget 2027".to_string(), ids[1].clone())]);
+    // Held while all are queued: the agent then files them in one batch.
+    hold.store(true, Ordering::SeqCst);
+    let (a, b, c) = (task_tools(&h), task_tools(&h), task_tools(&h));
+    let release = async {
+        wait_for(|| statuses(&h).len() == 3).await;
+        hold.store(false, Ordering::SeqCst);
+    };
+    let (ra, rb, rc, _) = tokio::join!(
+        a.call("memory_ingest", json!({ "content": "Contrat Altéa signé par Claire", "source": { "kind": "email", "ref": "a" } })),
+        b.call("memory_ingest", json!({ "content": "Budget 2027 : comité demain", "source": { "kind": "email", "ref": "b" } })),
+        c.call("memory_ingest", json!({ "content": "Lettre du matin", "source": { "kind": "email", "ref": "c" } })),
+        release,
+    );
+    assert!(ra.text.contains("Contrat Altéa signé") && ra.text.contains(&format!("[{}] Contrat Altéa", ids[0])) && !ra.text.contains(&ids[1]), "{}", ra.text);
+    assert!(rb.text.contains("Budget 2027 : comité") && rb.text.contains(&format!("[{}] Budget 2027", ids[1])) && !rb.text.contains(&ids[0]), "{}", rb.text);
+    assert!(rc.text.contains("Lettre du matin") && rc.text.ends_with("already in the memory:\n- none"), "{}", rc.text);
+    assert!(!ra.text.contains("Budget") && !rb.text.contains("Altéa"), "each its own");
+    assert_eq!(batches.lock().unwrap().iter().sum::<usize>(), 3, "{batches:?}");
+    stop_task(h).await;
+}
+
+#[tokio::test]
+async fn an_ingest_not_filed_in_time_lets_the_task_go_on() {
+    let (h, ws, _, hold, _) = linking_harness().await;
+    hold.store(true, Ordering::SeqCst);
+    let out = task_tools(&h).with_ingest_wait(std::time::Duration::from_millis(400)).call("memory_ingest", json!({ "content": "Relance fournisseur" })).await;
+    assert!(!out.is_error && out.text.contains("Still being filed in the background: related subjects unknown"), "{}", out.text);
+    // It is still filed afterwards.
+    hold.store(false, Ordering::SeqCst);
+    wait_for(|| statuses(&h) == ["done"]).await;
+    assert_eq!(topics(&h, &ws).len(), 1);
+    // A view's conversation does not wait.
+    let builder = ViewToolkit::new(h.app.orch.clone(), "t1".into(), ToolkitKind::Builder);
+    hold.store(true, Ordering::SeqCst);
+    let queued = builder.call("memory_ingest", json!({ "content": "Autre chose" })).await;
+    assert!(queued.text.starts_with("Queued for the memory"), "{}", queued.text);
+    hold.store(false, Ordering::SeqCst);
+    stop_task(h).await;
+}
+
 #[tokio::test]
 async fn the_ai_of_a_view_notes_reads_and_hands_content_to_the_memory() {
     let results = Arc::new(Mutex::new(Vec::new()));
@@ -454,4 +629,41 @@ async fn the_user_edits_and_deletes_nodes_of_the_tree() {
     assert!(removed.deleted_at.is_some(), "kept for the consolidation");
     assert!(h.app.orch.read(|s| memory::snapshot(s, &ws))["nodes"].as_array().unwrap().is_empty());
     h.close().await;
+}
+
+#[tokio::test]
+async fn tasks_filling_every_slot_do_not_keep_the_memory_from_filing() {
+    let (h, ws, _, _, _) = linking_harness().await;
+    // Three more views, each with a task that runs until interrupted: the four slots are taken.
+    for n in 2..=4 {
+        let (view, run) = (format!("v{n}"), format!("t{n}"));
+        h.create_view(&ws, &view, &format!("r{n}"), "Messages");
+        wait_for(|| !matches!(h.run(&format!("r{n}")).status, RunStatus::Queued | RunStatus::Running)).await;
+        let task = json!({ "id": "long", "label": "Tâche", "instructions": "Attends.", "input": {}, "outputKey": "x", "trigger": { "kind": "manual" }, "model": { "mode": "fast" } });
+        assert!(h.dispatch(json!({ "type": "view.task.save", "viewId": view, "author": "user", "task": task })).ok);
+        assert!(h.dispatch(json!({ "type": "view.task.run", "viewId": view, "taskId": "long", "runId": run })).ok);
+        h.wait_run(&run, RunStatus::Running).await;
+    }
+    let out = task_tools(&h).with_ingest_wait(std::time::Duration::from_secs(5)).call("memory_ingest", json!({ "content": "Relance fournisseur" })).await;
+    assert!(out.text.contains("Filed. Nodes it wrote or updated:\n- ["), "{}", out.text);
+    for n in 2..=4 {
+        assert!(h.dispatch(json!({ "type": "run.interrupt", "runId": format!("t{n}") })).ok);
+    }
+    stop_task(h).await;
+}
+
+#[tokio::test]
+async fn filing_goes_on_while_a_consolidation_runs() {
+    let hold = HOLD_CONSOLIDATION.with(|h| h.clone());
+    hold.store(true, Ordering::SeqCst);
+    let (h, ws, _, _, _) = linking_harness().await;
+    call(&agent_tools(&h, &ws), "memory_write", json!({ "changes": [{ "op": "create", "title": "Banque", "short": "Compte courant" }] })).await;
+    let consolidation = h.app.memory.consolidate(&ws).unwrap();
+    wait_for(|| h.app.orch.read(|s| s.memory_consolidation(&consolidation.id)).is_some_and(|c| c.status == ConsolidationStatus::Running)).await;
+    let out = task_tools(&h).with_ingest_wait(std::time::Duration::from_secs(5)).call("memory_ingest", json!({ "content": "Relance fournisseur" })).await;
+    assert!(out.text.contains("Filed. Nodes it wrote or updated:\n- ["), "{}", out.text);
+    assert!(h.app.orch.read(|s| s.memory_consolidation(&consolidation.id)).unwrap().status.is_active(), "still consolidating");
+    hold.store(false, Ordering::SeqCst);
+    wait_for(|| h.app.orch.read(|s| s.memory_consolidation(&consolidation.id)).is_some_and(|c| !c.status.is_active())).await;
+    stop_task(h).await;
 }
