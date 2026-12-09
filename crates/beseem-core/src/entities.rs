@@ -248,6 +248,12 @@ pub struct ViewVersion {
     /// Set when this version restores an earlier one.
     #[serde(default)]
     pub restored_from: Option<u32>,
+    /// Displayed label `major.minor`; `version` stays the internal sequence.
+    /// 0 on versions saved before labels existed: read them as `version.0`.
+    #[serde(default)]
+    pub major: u32,
+    #[serde(default)]
+    pub minor: u32,
     pub author: VersionAuthor,
     pub run_id: Option<String>,
     pub created_at: String,
@@ -265,18 +271,71 @@ pub struct ViewVersionInfo {
     /// Set when this version restores an earlier one.
     #[serde(default)]
     pub restored_from: Option<u32>,
+    /// Displayed label `major.minor`; `version` stays the internal sequence.
+    /// 0 on versions saved before labels existed: read them as `version.0`.
+    #[serde(default)]
+    pub major: u32,
+    #[serde(default)]
+    pub minor: u32,
     pub author: VersionAuthor,
     pub run_id: Option<String>,
     pub created_at: String,
 }
 
+/// How much a new version changes the view, as the builder judges it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VersionChange {
+    /// A new layout, a new feature or a significant redesign.
+    Major,
+    /// Fixes, tweaks, wording, small additions.
+    #[default]
+    Minor,
+}
+
+/// `(major, minor)` of a stored version; versions saved before labels existed read as `version.0`.
+pub fn version_label_parts(version: u32, major: u32, minor: u32) -> (u32, u32) {
+    if major == 0 { (version, 0) } else { (major, minor) }
+}
+
+/// The label of the version following `previous` (`None` when the view has none yet: 1.0).
+pub fn next_version_label(previous: Option<(u32, u32)>, change: VersionChange) -> (u32, u32) {
+    match (previous, change) {
+        (None, _) => (1, 0),
+        (Some((major, _)), VersionChange::Major) => (major + 1, 0),
+        (Some((major, minor)), VersionChange::Minor) => (major, minor + 1),
+    }
+}
+
+impl ViewVersionInfo {
+    pub fn label_parts(&self) -> (u32, u32) {
+        version_label_parts(self.version, self.major, self.minor)
+    }
+
+    pub fn label(&self) -> String {
+        let (major, minor) = self.label_parts();
+        format!("{major}.{minor}")
+    }
+}
+
 impl ViewVersion {
+    pub fn label_parts(&self) -> (u32, u32) {
+        version_label_parts(self.version, self.major, self.minor)
+    }
+
+    pub fn label(&self) -> String {
+        let (major, minor) = self.label_parts();
+        format!("{major}.{minor}")
+    }
+
     pub fn info(&self) -> ViewVersionInfo {
         ViewVersionInfo {
             view_id: self.view_id.clone(),
             version: self.version,
             summary: self.summary.clone(),
             restored_from: self.restored_from,
+            major: self.major,
+            minor: self.minor,
             author: self.author,
             run_id: self.run_id.clone(),
             created_at: self.created_at.clone(),

@@ -99,12 +99,17 @@ pub fn upgrade_view_from(orch: &crate::orchestrator::Orchestrator, view_id: &str
             actions.push(ViewAction { definition, updated_at: now.clone() });
         }
         let version = view.latest_version + 1;
+        // A new preset release replaces the page: a major step.
+        let previous = store.version(&view.id, view.latest_version).map(|v| v.label_parts());
+        let (major, minor) = next_version_label(previous, VersionChange::Major);
         let body = ViewVersion {
             view_id: view.id.clone(),
             version,
             html: source.html.clone(),
             summary: format!("Mise à jour depuis le catalogue ({preset_id})"),
             restored_from: None,
+            major,
+            minor,
             author: VersionAuthor::System,
             run_id: None,
             created_at: now.clone(),

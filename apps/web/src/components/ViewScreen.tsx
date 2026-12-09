@@ -1,4 +1,4 @@
-import type { Item, ModelSelection, PromptDock, Run, View, Workspace } from "@beseem/contracts";
+import type { Item, ModelSelection, PromptDock, Run, View, ViewVersionInfo, Workspace } from "@beseem/contracts";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { dateTimeFormat, isKey, t, tm } from "../i18n/index.ts";
 import { newId, run, store, useStore, type ViewData } from "../state/store.ts";
@@ -10,10 +10,21 @@ import { ModelPicker } from "./ModelPicker.tsx";
 import { ViewSettings } from "./ViewSettings.tsx";
 import { Button, Dialog, ErrorNote, IconButton, Spinner, Thinking, errorMessage } from "./ui.tsx";
 
-function versionSummary(summary: string, restoredFrom: number | null, author?: string): string {
-  if (restoredFrom !== null) return t("version.restored", { version: restoredFrom });
-  if (!summary && author === "system") return t("version.imported");
-  return summary || t("version.updated");
+/** "X.Y" of a version; versions saved before labels existed read as "N.0". */
+function versionLabel(v: Pick<ViewVersionInfo, "version" | "major" | "minor">): string {
+  return v.major > 0 ? `${v.major}.${v.minor}` : `${v.version}.0`;
+}
+
+/** The label of version `n` (the internal sequence number) among a view's versions. */
+function labelOf(versions: ViewVersionInfo[] | undefined, n: number): string {
+  const found = versions?.find((v) => v.version === n);
+  return found ? versionLabel(found) : `${n}.0`;
+}
+
+function versionSummary(v: ViewVersionInfo, versions: ViewVersionInfo[]): string {
+  if (v.restoredFrom !== null) return t("version.restored", { version: labelOf(versions, v.restoredFrom) });
+  if (!v.summary && v.author === "system") return t("version.imported");
+  return v.summary || t("version.updated");
 }
 
 /** Saves a JSON file in the user's downloads. */
@@ -136,7 +147,7 @@ function VersionMenu({ view, data }: { view: View; data: ViewData }) {
       {previous && <IconButton icon="undo" label={t("version.previous")} onClick={() => void restore(previous.version)} />}
       <button className="chip" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
         <Icon name="history" size={14} />
-        {t("version.short", { version: view.currentVersion })}
+        {t("version.short", { version: labelOf(data.versions, view.currentVersion) })}
       </button>
       {open && (
         <div className="popover">
@@ -145,7 +156,7 @@ function VersionMenu({ view, data }: { view: View; data: ViewData }) {
             {versions.map((v) => (
               <li key={v.version} className={v.version === view.currentVersion ? "current" : ""}>
                 <div className="grow">
-                  <span className="version-number">v{v.version}</span> {versionSummary(v.summary, v.restoredFrom, v.author)}
+                  <span className="version-number">v{versionLabel(v)}</span> {versionSummary(v, data.versions)}
                   <div className="muted small">
                     {t(v.author === "ai" ? "version.byAi" : "version.byYou")} · {dateTimeFormat.format(new Date(v.createdAt))}
                   </div>
@@ -165,10 +176,17 @@ function VersionMenu({ view, data }: { view: View; data: ViewData }) {
   );
 }
 
+/** Restores saved before labels existed name the version by its number: show its label. */
+function restoredMessage(message: NonNullable<Item["message"]>, versions: ViewVersionInfo[] | undefined): NonNullable<Item["message"]> {
+  const n = message.params.version;
+  if (message.key !== "version.restored" || !n || !/^\d+$/.test(n)) return message;
+  return { ...message, params: { ...message.params, version: labelOf(versions, Number(n)) } };
+}
+
 /** How a message sent during a turn will be read: by the running turn, or after it. */
 type Pending = Record<string, "steer" | "queue">;
 
-function TimelineItem({ item, pending }: { item: Item; pending?: Pending[string] }) {
+function TimelineItem({ item, pending, versions }: { item: Item; pending?: Pending[string]; versions?: ViewVersionInfo[] }) {
   switch (item.kind) {
     case "user_message":
       // A turn Beseem started by itself (repairing a connector): a note, not a bubble.
@@ -213,7 +231,9 @@ function TimelineItem({ item, pending }: { item: Item; pending?: Pending[string]
           <span className="activity-icon">
             <Icon name="panes" size={11} />
           </span>
-          {item.message ? tm(item.message) : t("timeline.version", { version: item.version ?? 0, summary: item.text || t("version.updated") })}
+          {item.message
+            ? tm(restoredMessage(item.message, versions))
+            : t("timeline.version", { version: labelOf(versions, item.version ?? 0), summary: item.text || t("version.updated") })}
         </div>
       );
     case "error":
@@ -226,6 +246,8 @@ function TimelineItem({ item, pending }: { item: Item; pending?: Pending[string]
 }
 
 function Timeline({ items, pending = {} }: { items: Item[]; pending?: Pending }) {
+  const viewId = items[0]?.viewId ?? "";
+  const versions = useStore((s) => s.viewData[viewId]?.versions);
   const end = useRef<HTMLDivElement>(null);
   const last = items.at(-1);
   useEffect(() => {
@@ -234,7 +256,12 @@ function Timeline({ items, pending = {} }: { items: Item[]; pending?: Pending })
   return (
     <div className="timeline">
       {items.map((item) => (
-        <TimelineItem key={item.id} item={item} pending={item.kind === "user_message" ? pending[item.runId] : undefined} />
+        <TimelineItem
+          key={item.id}
+          item={item}
+          versions={versions}
+          pending={item.kind === "user_message" ? pending[item.runId] : undefined}
+        />
       ))}
       <div ref={end} />
     </div>

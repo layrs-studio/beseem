@@ -298,6 +298,22 @@ mod tests {
     }
 
     #[test]
+    fn version_labels_follow_the_size_of_each_change() {
+        use VersionChange::*;
+        let mut label = None;
+        let mut seen = Vec::new();
+        for change in [Minor, Minor, Major, Minor, Major, Major] {
+            let next = next_version_label(label, change);
+            seen.push(format!("{}.{}", next.0, next.1));
+            label = Some(next);
+        }
+        assert_eq!(seen, ["1.0", "1.1", "2.0", "2.1", "3.0", "4.0"], "the first version is 1.0 whatever the change");
+        assert_eq!(VersionChange::default(), Minor);
+        assert_eq!(version_label_parts(3, 0, 0), (3, 0), "a version saved before labels reads as N.0");
+        assert_eq!(version_label_parts(5, 2, 1), (2, 1));
+    }
+
+    #[test]
     fn restoring_a_version_creates_a_new_one() {
         let mut m = setup();
         create_view(&mut m, "Notes");
@@ -308,6 +324,8 @@ mod tests {
                 html: html.into(),
                 summary: format!("v{n}"),
                 restored_from: None,
+                major: 1,
+                minor: n - 1,
                 author: VersionAuthor::Ai,
                 run_id: None,
                 created_at: NOW.into(),
@@ -323,6 +341,9 @@ mod tests {
         assert_eq!(m.version("v", 3).unwrap().html, "<p>1</p>");
         assert_eq!(m.version("v", 3).unwrap().author, VersionAuthor::User);
         assert_eq!(m.version("v", 3).unwrap().restored_from, Some(1));
+        assert_eq!(m.version("v", 3).unwrap().label(), "1.2", "a restore is a minor step from the latest version");
+        let item = m.items.values().find(|i| i.version == Some(3)).expect("a timeline item for the restore");
+        assert_eq!(item.message.as_ref().unwrap().params["version"], "1.0", "the item names the restored version by its label");
     }
 
     #[test]

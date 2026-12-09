@@ -275,6 +275,16 @@ const MIGRATIONS: &[(u32, &str, &str)] = &[
     CREATE INDEX memory_consolidations_by_workspace ON memory_consolidations(workspace_id, queued_at);
     "#,
     ),
+    (
+        11,
+        "version_labels",
+        r#"
+    -- Displayed `major.minor` of each version; versions saved before read as `version.0`.
+    ALTER TABLE view_versions ADD COLUMN major INTEGER;
+    ALTER TABLE view_versions ADD COLUMN minor INTEGER;
+    UPDATE view_versions SET major = version, minor = 0 WHERE major IS NULL;
+    "#,
+    ),
 ];
 
 /// One connection behind a mutex: every state change is a short synchronous
@@ -374,5 +384,31 @@ mod tests {
         assert_eq!(count("SELECT COUNT(*) FROM memory_edges"), 1, "links between lexicon entries stay");
         assert_eq!(count("SELECT COUNT(*) FROM memory_ingests") + count("SELECT COUNT(*) FROM outbox"), 0);
         assert_eq!(count("SELECT COUNT(*) FROM memory_fts WHERE memory_fts MATCH 'arc'"), 1, "aliases are searchable");
+    }
+
+    #[test]
+    fn versions_saved_before_labels_read_as_n_dot_0() {
+        use beseem_core::{next_version_label, ReadModel, VersionChange};
+        let conn = Connection::open_in_memory().unwrap();
+        for (version, _, sql) in MIGRATIONS.iter().filter(|m| m.0 < 11) {
+            conn.execute_batch(sql).unwrap_or_else(|e| panic!("migration {version}: {e}"));
+        }
+        for n in 1..=3 {
+            conn.execute(
+                "INSERT INTO view_versions (view_id, version, html, summary, author, run_id, created_at) VALUES ('v', ?1, '<p></p>', '', 'ai', NULL, 'x')",
+                [n],
+            )
+            .unwrap();
+        }
+        conn.execute_batch(MIGRATIONS.iter().find(|m| m.0 == 11).unwrap().2).unwrap();
+        // A row written without a label (e.g. by an older build) reads the same way.
+        conn.execute("INSERT INTO view_versions (view_id, version, html, summary, author, run_id, created_at) VALUES ('v', 4, '', '', 'user', NULL, 'x')", [])
+            .unwrap();
+        let store = crate::store::Store::new(&conn);
+        let labels: Vec<String> = store.versions("v").iter().map(|v| v.label()).collect();
+        assert_eq!(labels, ["1.0", "2.0", "3.0", "4.0"]);
+        let last = store.version("v", 3).unwrap();
+        assert_eq!(last.label(), "3.0");
+        assert_eq!(next_version_label(Some(last.label_parts()), VersionChange::Minor), (3, 1), "the next change continues from 3.0");
     }
 }

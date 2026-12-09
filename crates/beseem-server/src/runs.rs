@@ -433,7 +433,8 @@ impl RunExecutor {
             None => {
                 let about = if view.current_version == 0 { format!("{}\n{}", view.need, run.prompt) } else { run.prompt.clone() };
                 let memory = self.orch.read(|s| crate::memory::prompt_context(s, &workspace.id, &about));
-                (build_system_prompt(&view, &workspace), build_turn_prompt(&view, &memory, &run.prompt))
+                let label = self.orch.read(|s| s.version(&view.id, view.current_version).map(|v| v.label())).unwrap_or_default();
+                (build_system_prompt(&view, &workspace), build_turn_prompt(&view, &label, &memory, &run.prompt))
             }
         };
         // A conversation turn takes the messages sent while it runs, if its provider can.

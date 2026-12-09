@@ -16,4 +16,9 @@ summary: string,
 /**
  * Set when this version restores an earlier one.
  */
-restoredFrom: number | null, author: VersionAuthor, runId: string | null, createdAt: string, };
+restoredFrom: number | null, 
+/**
+ * Displayed label `major.minor`; `version` stays the internal sequence.
+ * 0 on versions saved before labels existed: read them as `version.0`.
+ */
+major: number, minor: number, author: VersionAuthor, runId: string | null, createdAt: string, };
