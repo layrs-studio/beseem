@@ -64,18 +64,49 @@ async fn the_canvas_is_edited_with_exact_replacements_and_each_change_is_a_versi
     h.create_view(&ws, "v1", "r1", "Congés");
     h.drain().await;
     let results = results.lock().unwrap().clone();
-    assert_eq!(results[0], "OK Saved as version 1.");
-    assert_eq!(results[1], "OK Saved as version 2.");
+    assert_eq!(results[0], "OK Saved as version 1.0.");
+    assert_eq!(results[1], "OK Saved as version 1.1.");
     assert!(results[2].starts_with("ERR") && results[2].contains("more than once"), "{}", results[2]);
     assert!(results[3].starts_with("ERR") && results[3].contains("not found"), "{}", results[3]);
     let read: Value = serde_json::from_str(results[7].trim_start_matches("OK ")).unwrap();
     assert_eq!(read["title"], "Absences de l'équipe");
-    assert_eq!(read["currentVersion"], 2);
+    assert_eq!(read["currentVersion"], "1.1");
     assert_eq!(read["promptDock"], "right");
     assert_eq!(read["storeKeys"], json!(["équipe"]));
     assert_eq!(read["html"], "<h1>Absences</h1><p>A</p><p>A</p>");
     let view = h.view("v1");
     assert_eq!((view.latest_version, view.layout.prompt_dock), (2, PromptDock::Right));
+    h.close().await;
+}
+
+#[tokio::test]
+async fn the_model_says_whether_a_version_is_a_major_or_a_minor_change() {
+    let edit = |change: Value| json!({ "edits": [{ "old_string": "</p>", "new_string": "!</p>" }], "summary": "s", "change": change });
+    let (adapters, results, _) = scripted(vec![
+        ("view_write", json!({ "html": "<p>a</p>", "summary": "first", "change": "major" })),
+        ("view_edit", edit(json!("minor"))),
+        ("view_edit", json!({ "edits": [{ "old_string": "</p>", "new_string": "?</p>" }], "summary": "no change given" })),
+        ("view_write", json!({ "html": "<main><p>b</p></main>", "summary": "redesign", "change": "major" })),
+        ("view_edit", edit(json!("Minor"))),
+        ("view_edit", edit(json!("huge"))),
+    ]);
+    let h = harness_with(Some(adapters)).await;
+    let (ws, _) = h.setup_workspace("Travail").await;
+    h.create_view(&ws, "v1", "r1", "Notes");
+    h.drain().await;
+    let results = results.lock().unwrap().clone();
+    assert_eq!(results[..5], ["OK Saved as version 1.0.", "OK Saved as version 1.1.", "OK Saved as version 1.2.", "OK Saved as version 2.0.", "OK Saved as version 2.1."]);
+    assert!(results[5].starts_with("ERR") && results[5].contains("major"), "{}", results[5]);
+    let versions = h.app.orch.read(|s| s.versions("v1"));
+    let labels: Vec<(u32, String)> = versions.iter().map(|v| (v.version, v.label())).collect();
+    assert_eq!(labels, [(1, "1.0".into()), (2, "1.1".into()), (3, "1.2".into()), (4, "2.0".into()), (5, "2.1".into())], "the sequence stays");
+    assert_eq!((h.view("v1").current_version, h.view("v1").latest_version), (5, 5));
+
+    // Restoring is a minor step from the latest version, whatever version comes back.
+    let restored = h.dispatch(json!({ "type": "view.restoreVersion", "commandId": "rv", "viewId": "v1", "version": 1 }));
+    assert!(restored.ok, "{restored:?}");
+    let last = h.app.orch.read(|s| s.versions("v1")).pop().unwrap();
+    assert_eq!((last.version, last.label(), last.restored_from), (6, "2.2".to_string(), Some(1)));
     h.close().await;
 }
 

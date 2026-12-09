@@ -102,11 +102,12 @@ view_read, view_write, view_edit, view_set_title, view_set_layout, store_list, s
 }
 
 /// What changes from one turn to the next, sent ahead of the user's message.
-pub fn build_turn_prompt(view: &View, memory: &str, message: &str) -> String {
+/// `version_label` is the current version as the user sees it (`2.3`).
+pub fn build_turn_prompt(view: &View, version_label: &str, memory: &str, message: &str) -> String {
     let state = if view.current_version == 0 {
         "The view has no version yet: this is the first request.".to_string()
     } else {
-        format!("The view \"{}\" exists (version {}).", view.title, view.current_version)
+        format!("The view \"{}\" exists (version {version_label}).", view.title)
     };
     let memory = if memory.trim().is_empty() { "The memory has nothing yet about this request." } else { memory.trim_end() };
     format!("<beseem-turn>\n{state}\n\n{memory}\n</beseem-turn>\n\n{message}")

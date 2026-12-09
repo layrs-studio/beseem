@@ -31,6 +31,7 @@ async fn every_preset_parses_and_imports() {
         let view = h.view(&id);
         assert_eq!((view.status, view.current_version), (ViewStatus::Idle, 1));
         assert_eq!(h.version_html(&id, 1), preset.export.view.html);
+        assert_eq!(h.app.orch.read(|s| s.versions(&id))[0].label(), "1.0", "an imported view starts at 1.0");
     }
     h.close().await;
 }
@@ -291,6 +292,7 @@ async fn a_view_made_from_a_preset_is_upgraded_in_place_and_keeps_its_data() {
     let view = h.view("v1");
     assert_eq!((version, view.current_version), (2, 2));
     assert_eq!(h.version_html("v1", 2), preset.view.html);
+    assert_eq!(h.app.orch.read(|s| s.versions("v1"))[1].label(), "2.0", "an upgrade is a major change");
     assert_eq!(view.tasks.len(), preset.view.tasks.len());
     assert_eq!(view.tasks[0].definition.instructions, preset.view.tasks[0].instructions);
     assert_eq!(h.app.orch.read(|s| s.store_entries("v1")).len(), before, "the data stays");

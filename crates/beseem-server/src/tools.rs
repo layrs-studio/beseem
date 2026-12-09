@@ -259,6 +259,11 @@ fn consolidation_connector_definitions() -> Vec<ToolDef> {
 
 fn builder_definitions() -> Vec<ToolDef> {
     let summary = json!({ "type": "string", "description": "One short sentence, in the user's language, describing what changed." });
+    let change = json!({
+        "type": "string",
+        "enum": ["major", "minor"],
+        "description": "How big this change is; the user sees versions as major.minor (2.3). major: a new layout, a new feature or a significant redesign (2.3 becomes 3.0). minor: fixes, tweaks, wording, small additions (2.3 becomes 2.4). Defaults to minor. The first version of a view is always 1.0.",
+    });
     vec![
         ToolDef {
             name: "view_read",
@@ -273,6 +278,7 @@ fn builder_definitions() -> Vec<ToolDef> {
                 "properties": {
                     "html": { "type": "string", "description": "Complete HTML document (inline CSS and JS, no external resources)." },
                     "summary": summary,
+                    "change": change,
                 },
                 "required": ["html", "summary"],
             }),
@@ -294,6 +300,7 @@ fn builder_definitions() -> Vec<ToolDef> {
                         },
                     },
                     "summary": summary,
+                    "change": change,
                 },
                 "required": ["edits", "summary"],
             }),
@@ -1018,7 +1025,7 @@ impl ViewToolkit {
                 Ok(serde_json::to_string_pretty(&json!({
                     "title": view.title,
                     "need": view.need,
-                    "currentVersion": view.current_version,
+                    "currentVersion": store.version(&view.id, view.current_version).map(|v| v.label()),
                     "promptDock": view.layout.prompt_dock,
                     "storeKeys": keys,
                     "tasks": view.tasks,
@@ -1029,8 +1036,8 @@ impl ViewToolkit {
             }),
             "view_write" => {
                 let html = str_arg("html")?;
-                let version = self.commit_version(|_, _| Ok(html), &summary_of(args))?;
-                Ok(format!("Saved as version {version}."))
+                let label = self.commit_version(|_, _| Ok(html), &summary_of(args), change_of(args)?)?;
+                Ok(format!("Saved as version {label}."))
             }
             "view_edit" => {
                 let edits: Vec<Edit> = serde_json::from_value(args.get("edits").cloned().unwrap_or(Value::Null))
@@ -1038,7 +1045,7 @@ impl ViewToolkit {
                 if edits.is_empty() {
                     bail!("`edits` is empty.");
                 }
-                let version = self.commit_version(
+                let label = self.commit_version(
                     move |store, view| {
                         let mut html = Self::current_html(store, view);
                         if html.is_empty() {
@@ -1050,8 +1057,9 @@ impl ViewToolkit {
                         Ok(html)
                     },
                     &summary_of(args),
+                    change_of(args)?,
                 )?;
-                Ok(format!("Saved as version {version}."))
+                Ok(format!("Saved as version {label}."))
             }
             "view_set_title" => {
                 let title: String = str_arg("title")?.trim().chars().take(60).collect();
@@ -1699,8 +1707,8 @@ impl ViewToolkit {
         self.orch.read(|store| self.context(store).map(|(_, view)| view))
     }
 
-    /// Creates a new version from the current state, atomically.
-    fn commit_version(&self, build: impl FnOnce(&Store, &View) -> Result<String>, summary: &str) -> Result<u32> {
+    /// Creates a new version from the current state, atomically. Returns its label (`2.3`).
+    fn commit_version(&self, build: impl FnOnce(&Store, &View) -> Result<String>, summary: &str, change: VersionChange) -> Result<String> {
         self.orch.write(|store| {
             let (run, view) = self.context(store)?;
             let html = build(store, &view)?;
@@ -1709,12 +1717,16 @@ impl ViewToolkit {
             }
             let now = now_iso();
             let version = view.latest_version + 1;
+            let previous = if view.latest_version == 0 { None } else { store.version(&view.id, view.latest_version).map(|v| v.label_parts()) };
+            let (major, minor) = next_version_label(previous, change);
             let body = ViewVersion {
                 view_id: view.id.clone(),
                 version,
                 html,
                 summary: summary.to_string(),
                 restored_from: None,
+                major,
+                minor,
                 author: VersionAuthor::Ai,
                 run_id: Some(run.id.clone()),
                 created_at: now.clone(),
@@ -1744,7 +1756,7 @@ impl ViewToolkit {
                 writes: vec![Write::InsertVersion(body)],
                 ..Default::default()
             };
-            Ok((Some(commit), version))
+            Ok((Some(commit), format!("{major}.{minor}")))
         })
     }
 
@@ -1773,6 +1785,18 @@ fn apply_edit(html: &str, edit: &Edit) -> Result<String> {
         bail!("old_string appears more than once; add context.");
     }
     Ok(format!("{}{}{}", &html[..first], edit.new_string, &html[first + edit.old_string.len()..]))
+}
+
+/// The `change` argument of the canvas tools: minor when omitted.
+fn change_of(args: &Value) -> Result<VersionChange> {
+    match args.get("change") {
+        None | Some(Value::Null) => Ok(VersionChange::Minor),
+        Some(raw) => match raw.as_str().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            Some("major") => Ok(VersionChange::Major),
+            Some("minor") => Ok(VersionChange::Minor),
+            _ => bail!("`change` must be \"major\" or \"minor\"."),
+        },
+    }
 }
 
 fn summary_of(args: &Value) -> String {

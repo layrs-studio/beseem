@@ -527,12 +527,19 @@ pub fn decide(read: &impl ReadModel, command: &Command, now: &str) -> Result<Dec
                 return reject("already_current");
             }
             let version = view.latest_version + 1;
+            let source_label = source.label();
+            // A restore is a minor step from the latest version: labels only go forward,
+            // and `restored_from` already says which version came back.
+            let previous = read.version(&view.id, view.latest_version).map(|v| v.label_parts());
+            let (major, minor) = next_version_label(previous, VersionChange::Minor);
             let restored = ViewVersion {
                 view_id: view.id.clone(),
                 version,
                 html: source.html,
                 summary: String::new(),
                 restored_from: Some(c.version),
+                major,
+                minor,
                 author: VersionAuthor::User,
                 run_id: None,
                 created_at: now.into(),
@@ -543,7 +550,7 @@ pub fn decide(read: &impl ReadModel, command: &Command, now: &str) -> Result<Dec
                 run_id: String::new(),
                 kind: ItemKind::ViewChange,
                 text: String::new(),
-                message: Some(Message::new("version.restored").with("version", c.version)),
+                message: Some(Message::new("version.restored").with("version", source_label)),
                 tool_name: None,
                 tool_status: None,
                 version: Some(version),
@@ -623,6 +630,8 @@ pub fn decide(read: &impl ReadModel, command: &Command, now: &str) -> Result<Dec
                 html: source.html.clone(),
                 summary: String::new(),
                 restored_from: None,
+                major: 1,
+                minor: 0,
                 author: VersionAuthor::System,
                 run_id: None,
                 created_at: now.into(),
