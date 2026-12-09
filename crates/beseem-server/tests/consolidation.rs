@@ -51,6 +51,12 @@ struct Script {
     fail: bool,
     /// What memory_history and memory_deleted returned, and the prompt.
     seen: Vec<String>,
+    /// Never calls consolidation_done (it is stopped by the limits).
+    endless: bool,
+    /// Calls consolidation_done at this step (0 or 1: the first).
+    done_at: usize,
+    /// Each consolidation step: its prompt, the conversation it resumed and its model.
+    steps: Vec<(String, Option<String>, String)>,
 }
 
 /// Records every turn (kind, prompt) when it starts; turns then wait for `gate`.
@@ -84,10 +90,13 @@ impl ProviderAdapter for Scripted {
             if input.toolkit.kind() == ToolkitKind::Consolidation {
                 let history = input.toolkit.call("memory_history", json!({})).await.text;
                 let deleted = input.toolkit.call("memory_deleted", json!({})).await.text;
-                let (changes, fail) = {
+                let (changes, fail, stop) = {
                     let mut s = script.lock().unwrap();
                     s.seen = vec![input.prompt.clone(), history, deleted];
-                    (s.changes.clone(), s.fail)
+                    s.steps.push((input.prompt.clone(), input.resume_session_id.clone(), input.model.clone()));
+                    // The changes are written on the first step.
+                    let stop = !s.endless && s.steps.len() >= s.done_at;
+                    (std::mem::take(&mut s.changes), s.fail, stop)
                 };
                 if !changes.is_empty() {
                     let out = input.toolkit.call("memory_write", json!({ "changes": changes })).await;
@@ -97,7 +106,11 @@ impl ProviderAdapter for Scripted {
                     let _ = tx.send(ProviderEvent::Failed(Message::raw("Simulated failure."))).await;
                     return;
                 }
-                let _ = tx.send(ProviderEvent::Text { key: "t".into(), text: "Working…\nMerged the duplicates.".into(), done: true }).await;
+                if stop {
+                    let out = input.toolkit.call("consolidation_done", json!({ "summary": "Merged the duplicates." })).await;
+                    assert!(!out.is_error, "{}", out.text);
+                }
+                let _ = tx.send(ProviderEvent::Text { key: "t".into(), text: "Working…\nLooked at the clients.".into(), done: true }).await;
             } else {
                 let text = beseem_server::providers::fake_memory_turn(&input.toolkit, &input.prompt).await;
                 let _ = tx.send(ProviderEvent::Text { key: "t".into(), text, done: true }).await;
@@ -360,11 +373,177 @@ async fn clearing_the_memory_stops_a_consolidation() {
 #[test]
 fn the_consolidation_reads_the_history_and_writes_the_tree() {
     let names: Vec<&str> = beseem_server::tools::definitions(ToolkitKind::Consolidation).iter().map(|t| t.name).collect();
-    for name in ["memory_tree", "memory_search", "memory_get", "memory_write", "memory_entity", "memory_history", "memory_deleted"] {
+    for name in [
+        "memory_tree",
+        "memory_search",
+        "memory_get",
+        "memory_write",
+        "memory_entity",
+        "memory_history",
+        "memory_deleted",
+        "consolidation_done",
+        "connector_list",
+        "connector_run",
+        "source_list",
+        "source_read",
+    ] {
         assert!(names.contains(&name), "{name}");
     }
     assert!(!names.contains(&"memory_source_read") && !names.contains(&"memory_ingest"));
+    for name in ["connector_save", "connector_try", "source_define", "source_remove", "service_request"] {
+        assert!(!names.contains(&name), "{name}: the consolidation only reads connections");
+    }
     let agent: Vec<&str> = beseem_server::tools::definitions(ToolkitKind::Memory).iter().map(|t| t.name).collect();
     assert!(!agent.contains(&"memory_history"), "the ingestion agent does not review");
     assert!(beseem_server::tools::all_tool_names().contains(&"memory_deleted"), "allowed for the CLI");
+}
+
+#[tokio::test]
+async fn a_consolidation_goes_on_step_by_step_in_one_conversation_until_it_says_it_is_done() {
+    let Setup { h, gate, script, .. } = scripted().await;
+    let (ws, _) = h.setup_workspace("Travail").await;
+    let tools = agent_tools(&h, &ws);
+    let id = write(&tools, json!([{ "op": "create", "title": "Banque", "short": "Compte courant" }])).await[0].clone();
+    script.lock().unwrap().done_at = 3;
+    let held = gate.lock().await;
+    let queued = h.app.memory.consolidate(&ws).unwrap();
+    wait_for(|| h.app.orch.read(|s| s.memory_consolidation(&queued.id)).is_some_and(|c| c.turns == 1)).await;
+    let running = h.app.orch.read(|s| s.memory_consolidation(&queued.id)).unwrap();
+    assert_eq!((running.status, running.turns), (ConsolidationStatus::Running, 1), "the page shows the step");
+    drop(held);
+    h.drain().await;
+
+    let steps = script.lock().unwrap().steps.clone();
+    assert_eq!(steps.len(), 3, "{steps:?}");
+    assert!(steps[0].0.starts_with("# Consolidation") && steps[0].1.is_none());
+    for (number, (prompt, resumed, _)) in steps.iter().enumerate().skip(1) {
+        assert!(prompt.starts_with(&format!("continue: step {} of at most {}", number + 1, memory::consolidation::MAX_TURNS)), "{prompt}");
+        assert!(prompt.contains(&format!("[{id}]")), "what remains is listed: {prompt}");
+        assert!(resumed.is_some(), "the same conversation goes on");
+    }
+    let done = last(&h, &ws);
+    assert_eq!((done.status, done.turns, done.capped), (ConsolidationStatus::Done, 3, false), "{done:?}");
+    assert_eq!(done.summary, "Merged the duplicates.");
+    assert_eq!(done.step, "Looked at the clients.");
+    h.close().await;
+}
+
+#[tokio::test]
+async fn a_consolidation_that_never_says_it_is_done_stops_at_the_step_limit() {
+    let Setup { h, script, .. } = scripted().await;
+    let (ws, _) = h.setup_workspace("Travail").await;
+    let tools = agent_tools(&h, &ws);
+    write(&tools, json!([{ "op": "create", "title": "Banque", "short": "Compte courant" }])).await;
+    script.lock().unwrap().endless = true;
+    h.app.memory.consolidate(&ws).unwrap();
+    h.drain().await;
+    let steps = script.lock().unwrap().steps.len() as u32;
+    assert_eq!(steps, memory::consolidation::MAX_TURNS);
+    let done = last(&h, &ws);
+    assert_eq!((done.status, done.turns, done.capped), (ConsolidationStatus::Done, memory::consolidation::MAX_TURNS, true), "{done:?}");
+    assert_eq!(done.summary, "Looked at the clients.", "what it said last");
+    assert!(script.lock().unwrap().steps.last().unwrap().0.contains("This is the last step"));
+    h.close().await;
+}
+
+#[tokio::test]
+async fn the_consolidation_uses_the_model_the_workspace_chose() {
+    let Setup { h, script, .. } = scripted().await;
+    let (ws, account) = h.setup_workspace("Travail").await;
+    let tools = agent_tools(&h, &ws);
+    write(&tools, json!([{ "op": "create", "title": "Banque", "short": "Compte courant" }])).await;
+    h.app.memory.consolidate(&ws).unwrap();
+    h.drain().await;
+    let default_model = script.lock().unwrap().steps[0].2.clone();
+    assert_ne!(default_model, "claude-opus-chosen");
+
+    // An account the workspace does not have is refused.
+    let refused = h.dispatch(json!({ "type": "workspace.setMemoryModels", "workspaceId": ws, "consolidationModel": { "accountId": "acc-other", "model": "x" } }));
+    assert!(!refused.ok);
+    let chosen = h.dispatch(json!({ "type": "workspace.setMemoryModels", "workspaceId": ws, "consolidationModel": { "accountId": account, "model": "claude-opus-chosen" } }));
+    assert!(chosen.ok, "{chosen:?}");
+    let workspace = h.app.orch.read(|s| s.workspace(&ws)).unwrap();
+    assert_eq!(workspace.consolidation_model.as_ref().map(|m| m.model.as_str()), Some("claude-opus-chosen"));
+    assert!(workspace.ingest_model.is_none(), "the ingestion keeps the fast model");
+    write(&tools, json!([{ "op": "create", "title": "Fournisseurs", "short": "Nos fournisseurs" }])).await;
+    script.lock().unwrap().steps.clear();
+    h.app.memory.consolidate(&ws).unwrap();
+    h.drain().await;
+    assert_eq!(script.lock().unwrap().steps[0].2, "claude-opus-chosen");
+    assert_eq!(last(&h, &ws).model, "claude-opus-chosen");
+
+    // Back to the default.
+    assert!(h.dispatch(json!({ "type": "workspace.setMemoryModels", "workspaceId": ws })).ok);
+    assert!(h.app.orch.read(|s| s.workspace(&ws)).unwrap().consolidation_model.is_none());
+    h.close().await;
+}
+
+#[tokio::test]
+async fn the_consolidation_merges_through_its_tools_and_reads_connections_without_writing() {
+    let h = harness().await;
+    let (ws, _) = h.setup_workspace("Travail").await;
+    let tools = agent_tools(&h, &ws);
+    let ids = write(
+        &tools,
+        json!([
+            { "op": "create", "temp_id": "a", "title": "Arcadia", "short": "Client" },
+            { "op": "create", "temp_id": "b", "title": "Arcadia SA", "short": "Doublon" },
+            { "op": "create", "parent": "b", "title": "Contrat", "short": "Signé" },
+        ]),
+    )
+    .await;
+    let script = "connector({ name: 'Portail', start: 'https://portail.exemple.fr/', hosts: ['portail.exemple.fr'], \
+                  actions: { invoices: { kind: 'read', label: 'Factures', description: 'x', run() { return []; } }, \
+                             pay: { kind: 'write', label: 'Payer', description: 'y', run() { return true; } } } })";
+    let saved = h
+        .app
+        .connectors
+        .save(beseem_server::connectors::service::SaveRequest { connector_id: Some("portal".into()), view_id: None, workspace_id: ws.clone(), login_id: None, script: script.into(), author: "user".into() })
+        .unwrap();
+    h.app.connectors.set_paused(&saved.id, true).unwrap();
+    // A running consolidation record, as the worker would have it.
+    let queued = h.app.memory.consolidate(&ws).unwrap();
+    h.app
+        .orch
+        .commit(|s| {
+            let record = s.memory_consolidation(&queued.id).unwrap();
+            Ok(Some(beseem_server::orchestrator::Commit::events(vec![DomainEvent::MemoryConsolidationUpserted {
+                consolidation: MemoryConsolidation { status: ConsolidationStatus::Running, ..record },
+            }])))
+        })
+        .unwrap();
+    let consolidation = ViewToolkit::for_consolidation(h.app.orch.clone(), &ws, beseem_server::tools::ConsolidationScope { id: queued.id.clone(), through_seq: 0 })
+        .with_connectors(h.app.connectors.clone());
+
+    let listed = consolidation.call("connector_list", json!({})).await;
+    assert!(!listed.is_error && listed.text.contains("invoices") && !listed.text.contains("\"pay\""), "{}", listed.text);
+    let write_refused = consolidation.call("connector_run", json!({ "id": "portal", "action": "pay" })).await;
+    assert!(write_refused.is_error && write_refused.text.contains("only reads"), "{}", write_refused.text);
+    let read = consolidation.call("connector_run", json!({ "id": "portal", "action": "invoices" })).await;
+    assert!(!read.is_error && read.text.contains("paused"), "a read goes to the connection (paused here): {}", read.text);
+    assert!(!consolidation.call("source_list", json!({})).await.is_error);
+
+    let merged = consolidation
+        .call("memory_write", json!({ "changes": [{ "op": "merge", "into": ids[0], "merge": [ids[1]], "title": "Arcadia SA", "short": "Client, aussi « Arcadia SA »" }] }))
+        .await;
+    assert!(!merged.is_error && merged.text.contains("merged"), "{}", merged.text);
+    assert_eq!(node(&h, &ids[2]).unwrap().parent_id.as_deref(), Some(ids[0].as_str()));
+    assert!(node(&h, &ids[1]).unwrap().deleted_at.is_some());
+    let history = h.app.orch.read(|s| s.memory_history(&ids[1]));
+    let last_change = history.last().unwrap();
+    assert_eq!((last_change.op, last_change.target.as_deref()), (ChangeOp::Delete, Some(ids[0].as_str())));
+    let done = consolidation.call("consolidation_done", json!({ "summary": "Fusionné Arcadia." })).await;
+    assert!(!done.is_error);
+    assert_eq!(consolidation.consolidation_summary().as_deref(), Some("Fusionné Arcadia."));
+    assert!(consolidation.looked_at().contains(&ids[1]), "what it touched is known");
+
+    // The user merges too, through the same command: refused into a merged (deleted) node.
+    let more = write(&tools, json!([{ "op": "create", "title": "Arcadia (bis)", "short": "Encore" }])).await;
+    let refused = h.dispatch(json!({ "type": "memory.node.merge", "workspaceId": ws, "nodeId": ids[1], "mergedIds": [more[0]], "title": "x", "short": "x" }));
+    assert!(!refused.ok);
+    let merged = h.dispatch(json!({ "type": "memory.node.merge", "workspaceId": ws, "nodeId": ids[0], "mergedIds": [more[0]], "title": "Arcadia SA", "short": "Client" }));
+    assert!(merged.ok, "{merged:?}");
+    let change = h.app.orch.read(|s| s.memory_history(&ids[0])).into_iter().rev().find(|c| c.op == ChangeOp::Merge).unwrap();
+    assert_eq!((change.by, change.target.as_deref()), (MemoryAuthor::User, Some(more[0].as_str())));
+    h.close().await;
 }

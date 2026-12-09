@@ -371,6 +371,8 @@ pub fn decide(read: &impl ReadModel, command: &Command, now: &str) -> Result<Dec
                     name: c.name.clone(),
                     account_ids: accounts.iter().map(|a| a.id.clone()).collect(),
                     default_model: ready.map(|a| ModelSelection { account_id: a.id.clone(), model: String::new() }),
+                    ingest_model: None,
+                    consolidation_model: None,
                     created_at: now.into(),
                     updated_at: now.into(),
                     archived_at: None,
@@ -411,6 +413,25 @@ pub fn decide(read: &impl ReadModel, command: &Command, now: &str) -> Result<Dec
                 .or_else(|| ids.first().map(|id| ModelSelection { account_id: id.clone(), model: String::new() }));
             d.events.push(DomainEvent::WorkspaceUpserted {
                 workspace: Workspace { account_ids: ids, default_model, updated_at: now.into(), ..ws },
+            });
+        }
+        Command::WorkspaceSetMemoryModels(c) => {
+            let ws = live_workspace(read, &c.workspace_id)?;
+            for m in c.ingest_model.iter().chain(c.consolidation_model.iter()) {
+                if read.account(&m.account_id).is_none() {
+                    return reject("account_not_found");
+                }
+                if !ws.account_ids.contains(&m.account_id) {
+                    return reject("account_not_in_workspace");
+                }
+            }
+            d.events.push(DomainEvent::WorkspaceUpserted {
+                workspace: Workspace {
+                    ingest_model: c.ingest_model.clone(),
+                    consolidation_model: c.consolidation_model.clone(),
+                    updated_at: now.into(),
+                    ..ws
+                },
             });
         }
         Command::ViewCreate(c) => {
@@ -846,6 +867,24 @@ pub fn decide(read: &impl ReadModel, command: &Command, now: &str) -> Result<Dec
             }
             let mut tx = TreeTx::new(read, &c.workspace_id, MemoryAuthor::User, now);
             let change = TreeChange::Update { id: node.id, title: Some(c.title.clone()), short: Some(c.short.clone()), long: Some(c.body.clone()), items: vec![], sources_from: vec![] };
+            tx.apply(change).map_err(tree_rejection)?;
+            let (events, writes) = tx.finish();
+            d.events.extend(events);
+            d.writes.extend(writes);
+        }
+        Command::MemoryNodeMerge(c) => {
+            let node = memory_node(read, &c.workspace_id, &c.node_id)?;
+            if node.kind != NodeKind::Topic {
+                return reject("memory_not_found");
+            }
+            let mut tx = TreeTx::new(read, &c.workspace_id, MemoryAuthor::User, now);
+            let change = TreeChange::Merge {
+                into: node.id,
+                merge: c.merged_ids.clone(),
+                title: c.title.clone(),
+                short: c.short.clone(),
+                long: Some(c.body.clone()),
+            };
             tx.apply(change).map_err(tree_rejection)?;
             let (events, writes) = tx.finish();
             d.events.extend(events);

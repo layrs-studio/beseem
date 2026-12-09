@@ -96,6 +96,12 @@ pub struct Workspace {
     /// Accounts this workspace may use, attributed explicitly.
     pub account_ids: Vec<String>,
     pub default_model: Option<ModelSelection>,
+    /// The model the memory's ingestion agent uses (none: the account's fast model).
+    #[serde(default)]
+    pub ingest_model: Option<ModelSelection>,
+    /// The model the memory's consolidation uses (none: the account's balanced model).
+    #[serde(default)]
+    pub consolidation_model: Option<ModelSelection>,
     pub created_at: String,
     pub updated_at: String,
     pub archived_at: Option<String>,

@@ -254,10 +254,13 @@ pub async fn fake_consolidation_turn(toolkit: &ViewToolkit) -> String {
             tidied += 1;
         }
     }
-    if !changes.is_empty() && toolkit.call("memory_write", serde_json::json!({ "changes": changes })).await.is_error {
-        return "Nothing could be changed.".into();
-    }
-    format!("Restored {} deleted nodes, tidied {tidied} titles.", restored.len())
+    let summary = if !changes.is_empty() && toolkit.call("memory_write", serde_json::json!({ "changes": changes })).await.is_error {
+        "Nothing could be changed.".to_string()
+    } else {
+        format!("Restored {} deleted nodes, tidied {tidied} titles.", restored.len())
+    };
+    toolkit.call("consolidation_done", serde_json::json!({ "summary": summary })).await;
+    summary
 }
 
 #[cfg(test)]

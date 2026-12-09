@@ -34,4 +34,16 @@ purged: number, durationMs: number,
 /**
  * The last change of the history it was given (the review stops there).
  */
-throughSeq: number, };
+throughSeq: number, 
+/**
+ * Steps (model turns) it took so far: the page shows its progress.
+ */
+turns: number, 
+/**
+ * What it said at the end of its last step (one line).
+ */
+step: string, 
+/**
+ * It stopped at the safety limits (steps or time) without saying it was done.
+ */
+capped: boolean, };

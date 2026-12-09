@@ -45,9 +45,51 @@ pub struct ModelCaller {
     pub gateway: Arc<McpGateway>,
     pub data_dir: PathBuf,
     pub base_url: Arc<Mutex<String>>,
+    /// The workspace's connections, for the consolidation's reading tools.
+    pub connectors: Option<Arc<crate::connectors::service::ConnectorService>>,
+}
+
+/// Which memory work a model is chosen for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryRole {
+    /// The ingestion agent (default: the account's fast model).
+    Ingest,
+    /// The consolidation (default: the account's balanced model).
+    Consolidation,
 }
 
 impl ModelCaller {
+    /// The account and model a memory role uses: the workspace's choice for it when its
+    /// account is still attributed, else the memory account with the role's default
+    /// (fast or balanced). "@fast" and "@balanced" name those defaults on any account.
+    pub async fn model_for(&self, workspace_id: &str, role: MemoryRole) -> Result<(Account, String)> {
+        let chosen = self.orch.read(|s| {
+            let ws = s.workspace(workspace_id)?;
+            let selection = match role {
+                MemoryRole::Ingest => ws.ingest_model.clone(),
+                MemoryRole::Consolidation => ws.consolidation_model.clone(),
+            }?;
+            if !ws.account_ids.contains(&selection.account_id) {
+                return None;
+            }
+            s.account(&selection.account_id).map(|account| (account, selection.model))
+        });
+        let default = match role {
+            MemoryRole::Ingest => FAST_MODEL,
+            MemoryRole::Consolidation => BALANCED_MODEL,
+        };
+        let (account, model) = match chosen {
+            Some(found) => found,
+            None => (self.account(workspace_id)?, default.to_string()),
+        };
+        let model = match model.as_str() {
+            FAST_MODEL => self.accounts.fast_model(&account).await,
+            BALANCED_MODEL => self.accounts.balanced_model(&account).await,
+            _ => model,
+        };
+        Ok((account, model))
+    }
+
     /// The account memory work uses: the workspace's default one, else the first attributed.
     pub fn account(&self, workspace_id: &str) -> Result<Account> {
         self.orch
