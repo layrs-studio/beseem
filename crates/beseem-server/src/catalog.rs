@@ -60,3 +60,53 @@ pub fn export_view(store: &Store, view_id: &str, with_data: bool) -> Option<View
         meta: None,
     })
 }
+
+/// Brings a view made from a preset up to the preset's current canvas, tasks and actions,
+/// keeping its data, its connections and the models the user chose for its tasks.
+/// Returns the new version number.
+pub fn upgrade_view(orch: &crate::orchestrator::Orchestrator, view_id: &str, preset_id: &str) -> anyhow::Result<u32> {
+    let preset = presets().into_iter().find(|p| p.id == preset_id).ok_or_else(|| anyhow::anyhow!("Unknown preset."))?;
+    let source = preset.export.view;
+    orch.write(|store| {
+        let view = store.view(view_id).filter(|v| v.archived_at.is_none()).ok_or_else(|| anyhow::anyhow!("View not found."))?;
+        let now = now_iso();
+        let mut tasks = Vec::new();
+        for task in source.tasks.iter().take(MAX_TASKS_PER_VIEW) {
+            let mut definition = task.clone().normalized().map_err(|_| anyhow::anyhow!("Invalid preset task."))?;
+            match view.tasks.iter().find(|t| t.definition.id == definition.id) {
+                Some(old) => definition.model = old.definition.model.clone(),
+                None if matches!(definition.model, TaskModel::Custom { .. }) => definition.model = TaskModel::Fast,
+                None => {}
+            }
+            tasks.push(ViewTask { definition, updated_by: Author::User, updated_at: now.clone() });
+        }
+        let mut actions = Vec::new();
+        for action in source.actions.iter().take(MAX_ACTIONS_PER_VIEW) {
+            let definition = action.clone().normalized().map_err(|_| anyhow::anyhow!("Invalid preset action."))?;
+            if let ActionImpl::Task { task_id } = &definition.implementation {
+                if !tasks.iter().any(|t| &t.definition.id == task_id) {
+                    continue;
+                }
+            }
+            actions.push(ViewAction { definition, updated_at: now.clone() });
+        }
+        let version = view.latest_version + 1;
+        let body = ViewVersion {
+            view_id: view.id.clone(),
+            version,
+            html: source.html.clone(),
+            summary: format!("Mise à jour depuis le catalogue ({preset_id})"),
+            restored_from: None,
+            author: VersionAuthor::System,
+            run_id: None,
+            created_at: now.clone(),
+        };
+        let view = View { current_version: version, latest_version: version, layout: source.layout.clone(), tasks, actions, updated_at: now, ..view };
+        let commit = crate::orchestrator::Commit {
+            events: vec![DomainEvent::ViewVersionAdded { version: body.info() }, DomainEvent::ViewUpserted { view }],
+            writes: vec![Write::InsertVersion(body)],
+            ..Default::default()
+        };
+        Ok((Some(commit), version))
+    })
+}

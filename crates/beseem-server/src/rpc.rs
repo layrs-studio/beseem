@@ -557,6 +557,12 @@ async fn handle(app: &Arc<App>, conn: &Conn, method: &str, params: Value) -> Res
             serde_json::to_value(export.ok_or_else(|| rpc_error("not_found", "View not found."))?)?
         }
         "catalog.list" => serde_json::to_value(crate::catalog::presets())?,
+        "catalog.upgrade" => {
+            let view_id = id_param(&params, "viewId")?;
+            let preset_id = id_param(&params, "presetId")?;
+            let version = crate::catalog::upgrade_view(&app.orch, view_id, preset_id).map_err(|e| rpc_error("refused", &e.to_string()))?;
+            serde_json::json!({ "version": version })
+        }
         "memory.snapshot" => {
             let workspace_id = id_param(&params, "workspaceId")?;
             app.orch.read(|s| crate::memory::snapshot(s, workspace_id))
