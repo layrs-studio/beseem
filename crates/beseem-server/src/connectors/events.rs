@@ -73,8 +73,7 @@ impl ConnectorService {
                         // starts nothing.
                         let usable = connector.workspace_id == view.workspace_id
                             && view.connector_access.allows(&connector.id)
-                            && !connector.paused
-                            && !connector.service.as_ref().is_some_and(|svc| svc.needs_reconnect)
+                            && connector.is_connected()
                             && connector.events().contains(&event.as_str());
                         if usable {
                             out.entry((connector.id.clone(), event.clone())).or_default().push(Listener {

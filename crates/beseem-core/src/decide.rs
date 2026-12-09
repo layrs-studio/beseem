@@ -31,6 +31,8 @@ pub trait ReadModel {
     fn memory_children(&self, workspace_id: &str, parent_id: Option<&str>) -> Vec<MemoryNode>;
     /// A connector (website or built-in connection), whatever its workspace.
     fn connector(&self, id: &str) -> Option<crate::connectors::Connector>;
+    /// The connectors (website or built-in connections) of a workspace.
+    fn connectors_in_workspace(&self, workspace_id: &str) -> Vec<crate::connectors::Connector>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -435,6 +437,7 @@ pub fn decide(read: &impl ReadModel, command: &Command, now: &str) -> Result<Dec
                 actions: Vec::new(),
                 uses: Vec::new(),
                 connector_access: Default::default(),
+                demo_data: None,
                 created_at: now.into(),
                 updated_at: now.into(),
                 archived_at: None,
@@ -456,8 +459,10 @@ pub fn decide(read: &impl ReadModel, command: &Command, now: &str) -> Result<Dec
                 .filter(|r| r.view_id == view.id)
                 .map(|r| Signal::InterruptRun(r.id))
                 .collect();
+            // Deleted for the user: its data goes, its tasks and listeners stop (they skip archived views).
+            d.writes.push(Write::ClearStore { view_id: view.id.clone() });
             d.events.push(DomainEvent::ViewUpserted {
-                view: View { archived_at: Some(now.into()), updated_at: now.into(), ..view },
+                view: View { archived_at: Some(now.into()), demo_data: None, updated_at: now.into(), ..view },
             });
         }
         Command::ViewSetModel(c) => {
@@ -583,19 +588,6 @@ pub fn decide(read: &impl ReadModel, command: &Command, now: &str) -> Result<Dec
                 }
                 actions.push(ViewAction { definition, updated_at: now.into() });
             }
-            if c.with_data {
-                if let Some(entries) = &export.store {
-                    if entries.len() > MAX_IMPORT_ENTRIES {
-                        return reject("invalid_export");
-                    }
-                    for entry in entries {
-                        if entry.key.is_empty() || entry.key.len() > 200 || entry.value.to_string().len() > MAX_IMPORT_VALUE_BYTES {
-                            return reject("invalid_export");
-                        }
-                        d.writes.push(Write::SetStoreValue { view_id: c.view_id.clone(), key: entry.key.clone(), value: entry.value.clone(), at: now.into() });
-                    }
-                }
-            }
             let model_selection = resolve_model(read, &ws, None, None).ok();
             let need: String = source.need.trim().chars().take(4000).collect();
             let version = ViewVersion {
@@ -608,27 +600,53 @@ pub fn decide(read: &impl ReadModel, command: &Command, now: &str) -> Result<Dec
                 run_id: None,
                 created_at: now.into(),
             };
-            d.events.push(DomainEvent::ViewUpserted {
-                view: View {
-                    id: c.view_id.clone(),
-                    workspace_id: ws.id.clone(),
-                    title: title.clone(),
-                    need: if need.is_empty() { title } else { need },
-                    current_version: 1,
-                    latest_version: 1,
-                    layout: source.layout.clone(),
-                    model_selection,
-                    status: ViewStatus::Idle,
-                    provider_sessions: Default::default(),
-                    tasks,
-                    actions,
-                    uses: Vec::new(),
-                    connector_access: Default::default(),
-                    created_at: now.into(),
-                    updated_at: now.into(),
-                    archived_at: None,
-                },
-            });
+            let mut view = View {
+                id: c.view_id.clone(),
+                workspace_id: ws.id.clone(),
+                title: title.clone(),
+                need: if need.is_empty() { title } else { need },
+                current_version: 1,
+                latest_version: 1,
+                layout: source.layout.clone(),
+                model_selection,
+                status: ViewStatus::Idle,
+                provider_sessions: Default::default(),
+                tasks,
+                actions,
+                uses: Vec::new(),
+                connector_access: Default::default(),
+                demo_data: None,
+                created_at: now.into(),
+                updated_at: now.into(),
+                archived_at: None,
+            };
+            if c.with_data {
+                if let Some(entries) = &export.store {
+                    if entries.len() > MAX_IMPORT_ENTRIES {
+                        return reject("invalid_export");
+                    }
+                    // Example data only until real data comes: none if a connection already feeds the view.
+                    let fed = entries.iter().any(ExportedEntry::is_demo)
+                        && read.connectors_in_workspace(&ws.id).iter().any(|k| crate::connectors::feeds_view(&view, k));
+                    let mut demo_keys = Vec::new();
+                    for entry in entries {
+                        if entry.key.is_empty() || entry.key.len() > 200 || entry.value.to_string().len() > MAX_IMPORT_VALUE_BYTES {
+                            return reject("invalid_export");
+                        }
+                        if entry.is_demo() {
+                            if fed {
+                                continue;
+                            }
+                            demo_keys.push(entry.key.clone());
+                        }
+                        d.writes.push(Write::SetStoreValue { view_id: c.view_id.clone(), key: entry.key.clone(), value: entry.value.clone(), at: now.into() });
+                    }
+                    if !demo_keys.is_empty() {
+                        view.demo_data = Some(DemoData { keys: demo_keys, written_at: now.into() });
+                    }
+                }
+            }
+            d.events.push(DomainEvent::ViewUpserted { view });
             d.events.push(DomainEvent::ViewVersionAdded { version: version.info() });
             d.events.push(DomainEvent::ItemUpserted {
                 item: Item {

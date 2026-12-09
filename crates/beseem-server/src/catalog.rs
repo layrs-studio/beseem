@@ -35,8 +35,14 @@ pub fn presets() -> Vec<CatalogEntry> {
 pub fn export_view(store: &Store, view_id: &str, with_data: bool) -> Option<ViewExport> {
     let view = store.view(view_id)?;
     let html = if view.current_version > 0 { store.version(view_id, view.current_version)?.html } else { String::new() };
+    // Example data still untouched stays marked, so that a copy clears it too.
+    let demo = |key: &str, at: &str| view.demo_data.as_ref().is_some_and(|d| d.written_at == at && d.keys.iter().any(|k| k == key));
     let store_entries = with_data.then(|| {
-        store.store_entries(view_id).into_iter().map(|e| ExportedEntry { key: e.key, value: e.value }).collect()
+        store
+            .store_entries(view_id)
+            .into_iter()
+            .map(|e| ExportedEntry { demo: demo(&e.key, &e.updated_at).then_some(true), key: e.key, value: e.value })
+            .collect()
     });
     Some(ViewExport {
         format: VIEW_EXPORT_FORMAT.into(),

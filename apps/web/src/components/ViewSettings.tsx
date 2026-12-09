@@ -577,8 +577,8 @@ function ConnectionsTab({ view, onClose }: { view: View; onClose: () => void }) 
   );
 }
 
-/** What the page saved (its store), and a way to empty it. */
-function DataTab({ view }: { view: View }) {
+/** What the page saved (its store), and a way to empty it; and deleting the whole view. */
+function DataTab({ view, onClose }: { view: View; onClose: () => void }) {
   const [count, setCount] = useState<number | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -628,6 +628,53 @@ function DataTab({ view }: { view: View }) {
           </div>
         </Dialog>
       )}
+      <DeleteView view={view} onClose={onClose} />
+    </div>
+  );
+}
+
+/** Deletes the view: it leaves the lists, its tasks stop, its data goes. */
+function DeleteView({ view, onClose }: { view: View; onClose: () => void }) {
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const remove = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await run({ type: "view.archive", commandId: newId("cmd"), viewId: view.id });
+      onClose();
+      navigate({ name: "new" });
+    } catch (e) {
+      setError(errorMessage(e));
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="stack danger-zone">
+      <h3>{t("viewSettings.deleteView")}</h3>
+      <p className="muted">{t("viewSettings.deleteViewHelp")}</p>
+      <div className="row">
+        <Button variant="danger" icon="trash" onClick={() => setConfirming(true)}>
+          {t("viewSettings.deleteView")}
+        </Button>
+      </div>
+      {confirming && (
+        <Dialog title={t("viewSettings.deleteViewTitle", { view: view.title })} onClose={() => setConfirming(false)}>
+          <div className="stack">
+            <p className="muted">{t("viewSettings.deleteViewConfirm")}</p>
+            <ErrorNote error={error} />
+            <div className="row end">
+              <Button variant="ghost" onClick={() => setConfirming(false)}>
+                {t("common.cancel")}
+              </Button>
+              <Button variant="danger" icon="trash" disabled={busy} onClick={() => void remove()}>
+                {t("viewSettings.deleteView")}
+              </Button>
+            </div>
+          </div>
+        </Dialog>
+      )}
     </div>
   );
 }
@@ -647,7 +694,7 @@ export function ViewSettings({ view, workspace, onClose }: { view: View; workspa
           ? t("viewSettings.connectionsAll")
           : t("viewSettings.connections", { count: view.connectorAccess.connectorIds.filter((id) => connectors[id]).length }),
     },
-    { id: "data", label: t("viewSettings.data") },
+    { id: "data", label: t("viewSettings.dataAndDelete") },
   ];
   return (
     <Dialog title={t("viewSettings.title", { view: view.title })} onClose={onClose} wide>
@@ -656,7 +703,7 @@ export function ViewSettings({ view, workspace, onClose }: { view: View; workspa
       {tab === "actions" && <ActionsTab view={view} />}
       {tab === "links" && <LinksTab view={view} />}
       {tab === "connections" && <ConnectionsTab view={view} onClose={onClose} />}
-      {tab === "data" && <DataTab view={view} />}
+      {tab === "data" && <DataTab view={view} onClose={onClose} />}
     </Dialog>
   );
 }

@@ -786,6 +786,10 @@ impl ReadModel for Store<'_> {
         Store::connector(self, id)
     }
 
+    fn connectors_in_workspace(&self, workspace_id: &str) -> Vec<Connector> {
+        self.many("SELECT data FROM connectors WHERE workspace_id = ?1 ORDER BY id", [workspace_id])
+    }
+
     fn memory_node(&self, id: &str) -> Option<MemoryNode> {
         self.one("SELECT data FROM memory_nodes WHERE id = ?1", id)
     }

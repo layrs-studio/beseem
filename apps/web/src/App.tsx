@@ -37,6 +37,7 @@ export function App() {
     [workspaces],
   );
   const routeView = route.name === "view" ? views[route.viewId] : undefined;
+  const routeDeleted = !!routeView?.archivedAt;
   // The open view decides the workspace; otherwise the last one used.
   const workspace =
     (routeView && workspaces[routeView.workspaceId]) ??
@@ -54,8 +55,9 @@ export function App() {
   }, [workspace?.id]);
 
   useEffect(() => {
-    if (ready && workspace && route.name === "home") navigate({ name: "new" });
-  }, [ready, workspace, route.name]);
+    // Home, or a view deleted (here or in another window): the workspace's start page.
+    if (ready && workspace && (route.name === "home" || routeDeleted)) navigate({ name: "new" });
+  }, [ready, workspace, route.name, routeDeleted]);
 
   if (missingToken && !ready) {
     return (
@@ -88,7 +90,7 @@ export function App() {
         onOpenSettings={() => setSettingsOpen(true)}
       />
       <main className="main">
-        {route.name === "view" && routeView ? (
+        {route.name === "view" && routeView && !routeDeleted ? (
           <ViewScreen key={route.viewId} viewId={route.viewId} />
         ) : route.name === "memory" ? (
           <MemoryPage key={workspace.id} workspace={workspace} />

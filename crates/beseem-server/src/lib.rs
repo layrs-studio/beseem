@@ -9,6 +9,7 @@ pub mod connectors;
 pub mod services;
 pub mod sources;
 pub mod db;
+pub mod demo;
 pub mod logins;
 pub mod mcp;
 pub mod memory;
