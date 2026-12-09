@@ -1,4 +1,4 @@
-import { buildCanvasDocument, type CanvasRequest } from "@beseem/contracts";
+import { buildCanvasDocument, taskRunInfo, type CanvasRequest } from "@beseem/contracts";
 import textFont from "@fontsource-variable/dm-sans/files/dm-sans-latin-wght-normal.woff2?inline";
 import displayFont from "@fontsource-variable/fraunces/files/fraunces-latin-wght-normal.woff2?inline";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -126,6 +126,9 @@ export function Canvas({ viewId, html }: { viewId: string; html: string }) {
             result = settle(reply);
             break;
           }
+          case "tasks.active":
+            result = await store.rpc.call("tasks.active", { viewId });
+            break;
           case "sources.get":
             result = await store.rpc.call("sources.get", { viewId, sourceId: String(data.params.sourceId) });
             break;
@@ -157,6 +160,11 @@ export function Canvas({ viewId, html }: { viewId: string; html: string }) {
         frame.current?.contentWindow?.postMessage({ beseem: 1, nonce, push: "source.changed", sourceId: source.id }, "*");
       }
     });
+    const offRuns = store.onRunChange((run) => {
+      if (run.viewId === viewId && run.kind === "task") {
+        frame.current?.contentWindow?.postMessage({ beseem: 1, nonce, push: "task.changed", run: taskRunInfo(run) }, "*");
+      }
+    });
     const offEvents = store.onConnectorEvents((events) => {
       const groups = new Map<string, unknown[]>();
       for (const e of events) {
@@ -180,6 +188,7 @@ export function Canvas({ viewId, html }: { viewId: string; html: string }) {
       offStore();
       offEvents();
       offSources();
+      offRuns();
       clearInterval(renew);
       // A new document (version, reload) subscribes again.
       watched.current = new Set();

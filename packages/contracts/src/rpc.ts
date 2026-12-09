@@ -20,6 +20,7 @@ import type {
   ServerPush,
   ShellSnapshot,
   StoreEntry,
+  TaskRunInfo,
   ViewSnapshot,
   ViewExport,
   ViewVersion,
@@ -66,6 +67,8 @@ export interface RpcMethods {
   "store.clear": { params: { viewId: string }; result: { cleared: number } };
   /** Runs a task of a view (or joins the identical run in progress) and waits for it, up to 5 minutes. */
   "tasks.run": { params: { viewId: string; taskId: string; input?: unknown }; result: CallReply };
+  /** A view's task runs queued or running, and those that ended in the last `withinMinutes` (10 by default). */
+  "tasks.active": { params: { viewId: string; withinMinutes?: number }; result: TaskRunInfo[] };
   /** Calls an action another view exposes, on behalf of `callerViewId`. */
   "actions.call": {
     params: { callerViewId: string; viewId: string; actionId: string; input?: unknown };

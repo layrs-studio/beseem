@@ -69,6 +69,41 @@ impl CallReply {
     }
 }
 
+/// A task run of a view as its canvas sees it (`beseem.tasks.active()`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct TaskRunInfo {
+    pub run_id: String,
+    pub task_id: Option<String>,
+    pub status: RunStatus,
+    pub created_at: String,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+    /// For a run started by connector events: how many items its `events` input holds.
+    pub items: Option<u32>,
+}
+
+impl From<&Run> for TaskRunInfo {
+    fn from(run: &Run) -> Self {
+        let items = run
+            .task_input
+            .as_ref()
+            .and_then(|input| input.get(crate::tasks::EVENTS_INPUT))
+            .and_then(serde_json::Value::as_array)
+            .map(|events| events.len() as u32);
+        Self {
+            run_id: run.id.clone(),
+            task_id: run.task_id.clone(),
+            status: run.status,
+            created_at: run.created_at.clone(),
+            started_at: run.started_at.clone(),
+            finished_at: run.completed_at.clone(),
+            items,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct ModelOption {

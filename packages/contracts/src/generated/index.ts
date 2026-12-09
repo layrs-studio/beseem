@@ -79,6 +79,7 @@ export type { SourceStatus } from "./SourceStatus";
 export type { StoreEntry } from "./StoreEntry";
 export type { TaskDefinition } from "./TaskDefinition";
 export type { TaskModel } from "./TaskModel";
+export type { TaskRunInfo } from "./TaskRunInfo";
 export type { TaskTrigger } from "./TaskTrigger";
 export type { ToolCallStatus } from "./ToolCallStatus";
 export type { VersionAuthor } from "./VersionAuthor";
