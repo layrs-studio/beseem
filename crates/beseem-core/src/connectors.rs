@@ -160,6 +160,43 @@ impl Connector {
     }
 }
 
+/// Most connections a view may list in its "only these" setting.
+pub const MAX_VIEW_CONNECTIONS: usize = 200;
+
+/// Which connections of its workspace a view (its AI, its tasks, its canvas) may use.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+#[ts(export)]
+pub enum ConnectorAccess {
+    /// Every connection of the workspace, those added later too.
+    #[default]
+    All,
+    /// Only these connections (by id).
+    #[serde(rename_all = "camelCase")]
+    Only { connector_ids: Vec<String> },
+}
+
+impl ConnectorAccess {
+    pub fn allows(&self, connector_id: &str) -> bool {
+        match self {
+            ConnectorAccess::All => true,
+            ConnectorAccess::Only { connector_ids } => connector_ids.iter().any(|id| id == connector_id),
+        }
+    }
+
+    /// The same access with one more connection (nothing changes in "all" mode).
+    pub fn with(&self, connector_id: &str) -> Option<ConnectorAccess> {
+        match self {
+            ConnectorAccess::Only { connector_ids } if !connector_ids.iter().any(|id| id == connector_id) && connector_ids.len() < MAX_VIEW_CONNECTIONS => {
+                let mut connector_ids = connector_ids.clone();
+                connector_ids.push(connector_id.into());
+                Some(ConnectorAccess::Only { connector_ids })
+            }
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export)]

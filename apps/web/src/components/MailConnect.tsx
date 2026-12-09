@@ -71,11 +71,14 @@ export function ConnectMailDialog({
   workspaceId,
   connectorId,
   initialAddress,
+  viewId = null,
   onClose,
 }: {
   workspaceId: string;
   connectorId: string | null;
   initialAddress: string;
+  /** The view whose request card opened it: the new mailbox is allowed for it. */
+  viewId?: string | null;
   onClose: () => void;
 }) {
   const microsoftReady = useMicrosoftConfigured();
@@ -114,7 +117,7 @@ export function ConnectMailDialog({
     setBusy(true);
     try {
       const mailbox = { address: latest.current.address, password: pw, ...hosts(latest.current) };
-      await store.rpc.call("mail.connect", { workspaceId, connectorId, mailbox });
+      await store.rpc.call("mail.connect", { workspaceId, connectorId, viewId, mailbox });
       setPassword("");
       onClose();
     } catch (e) {
@@ -171,14 +174,14 @@ export function ConnectMailDialog({
     let stopped = false;
     let polling = false;
     const mailbox = () => ({ address: latest.current.address, password: "", ...hosts(latest.current) });
-    const started = store.rpc.call("mail.clipboard", { workspaceId, connectorId, mailbox: mailbox(), start: true }).catch(() => undefined);
+    const started = store.rpc.call("mail.clipboard", { workspaceId, connectorId, viewId, mailbox: mailbox(), start: true }).catch(() => undefined);
     const timer = window.setInterval(() => {
       const v = latest.current;
       if (stopped || polling || v.busy || v.password.trim() || !v.address.includes("@")) return;
       if (!v.providerId || v.providerId === "outlook") return;
       polling = true;
       void started
-        .then(() => store.rpc.call("mail.clipboard", { workspaceId, connectorId, mailbox: mailbox(), start: false }))
+        .then(() => store.rpc.call("mail.clipboard", { workspaceId, connectorId, viewId, mailbox: mailbox(), start: false }))
         .then(
           (result) => {
             if (!stopped && result.connector) onClose();
@@ -199,7 +202,7 @@ export function ConnectMailDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  if (providerId === "outlook") return <ConnectOutlookDialog workspaceId={workspaceId} connectorId={null} onClose={onClose} />;
+  if (providerId === "outlook") return <ConnectOutlookDialog workspaceId={workspaceId} connectorId={null} viewId={viewId} onClose={onClose} />;
 
   if (!provider) {
     return (

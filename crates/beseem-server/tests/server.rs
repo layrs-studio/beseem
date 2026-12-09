@@ -38,6 +38,23 @@ impl Client {
         }
     }
 
+    /// A call whose answer may be an error: the whole response frame.
+    async fn call_raw(&mut self, method: &str, params: Value) -> Value {
+        self.next += 1;
+        let id = self.next;
+        self.ws.send(Message::Text(json!({ "id": id, "method": method, "params": params }).to_string().into())).await.unwrap();
+        loop {
+            let frame: Value = match tokio::time::timeout(Duration::from_secs(5), self.ws.next()).await.unwrap().unwrap().unwrap() {
+                Message::Text(t) => serde_json::from_str(&t).unwrap(),
+                _ => continue,
+            };
+            if frame["type"] == "response" && frame["id"] == id {
+                return frame;
+            }
+            self.frames.push(frame);
+        }
+    }
+
     /// Reads pushes for a while.
     async fn collect(&mut self, wait: Duration) {
         let deadline = tokio::time::Instant::now() + wait;
@@ -139,6 +156,74 @@ async fn mcp_exposes_a_turns_tools_only_with_its_token() {
     h.app.gateway.revoke(&token);
     let denied = post(json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/list" }), &token).await.unwrap();
     assert_eq!(denied.status(), 401);
+    server.shutdown.cancel();
+    h.close().await;
+}
+
+/// A website connector with a reading action and an event, paused so nothing opens a browser.
+fn site_connector(h: &Harness, ws: &str, name: &str) -> beseem_core::Connector {
+    use beseem_server::connectors::service::SaveRequest;
+    let script = format!(
+        "connector({{ name: '{name}', start: 'https://portail.exemple.fr/', hosts: ['portail.exemple.fr'], \
+         actions: {{ invoices: {{ kind: 'read', label: 'Factures', description: 'x', run() {{ return []; }} }} }}, \
+         events: {{ new_invoice: {{ label: 'Nouvelle facture', action: 'invoices', key: 'number', everyMinutes: 30 }} }} }})"
+    );
+    let saved = h.app.connectors.save(SaveRequest { connector_id: None, view_id: None, workspace_id: ws.into(), login_id: None, script, author: "user".into() }).unwrap();
+    h.app.connectors.set_paused(&saved.id, true).unwrap()
+}
+
+#[tokio::test]
+async fn a_view_reaches_only_the_connections_it_may_use() {
+    let h = harness().await;
+    let server = start(&h).await;
+    let (ws, _) = h.setup_workspace("Travail").await;
+    let (other_ws, _) = h.setup_workspace("Perso").await;
+    assert!(h.create_view(&ws, "v1", "r1", "Factures").ok);
+    h.drain().await;
+    let (a, b) = (site_connector(&h, &ws, "Portail A"), site_connector(&h, &ws, "Portail B"));
+    let elsewhere = site_connector(&h, &other_ws, "Ailleurs");
+    let source = |id: &str, connector: &str| beseem_core::SourceDefinition {
+        id: id.into(),
+        label: id.into(),
+        connector_id: connector.into(),
+        action_id: "invoices".into(),
+        input: json!({}),
+        shape: beseem_core::SourceShape::List,
+        fields: vec![],
+        key: None,
+        every_minutes: 60,
+    };
+    h.app.sources.define(&ws, source("from_a", &a.id)).unwrap();
+    h.app.sources.define(&ws, source("from_b", &b.id)).unwrap();
+    let mut client = connect(&server, None).await.unwrap();
+    let call = |connector: &str| json!({ "viewId": "v1", "connectorId": connector, "actionId": "invoices", "input": {} });
+
+    // By default a view may use every connection of its workspace (here: both refused as paused).
+    assert_eq!(h.view("v1").connector_access, beseem_core::ConnectorAccess::All);
+    let reply = client.call_raw("connectors.call", call(&a.id)).await;
+    assert_eq!((reply["ok"].as_bool(), reply["result"]["error"]["key"].as_str()), (Some(true), Some("connector.paused")), "{reply}");
+
+    // Only B: connections of another workspace, or unknown ones, are refused.
+    let only = |ids: Vec<&str>| h.dispatch(json!({ "type": "view.connections.set", "viewId": "v1", "access": { "mode": "only", "connectorIds": ids } }));
+    assert_eq!(only(vec![&elsewhere.id]).code.as_deref(), Some("connector_not_found"));
+    assert_eq!(only(vec!["connector_nope"]).code.as_deref(), Some("connector_not_found"));
+    assert!(only(vec![&b.id, &b.id]).ok);
+    assert_eq!(h.view("v1").connector_access, beseem_core::ConnectorAccess::Only { connector_ids: vec![b.id.clone()] }, "duplicates dropped");
+
+    // The canvas: calls, live events and sources of A are refused, B's still work.
+    let refused = client.call_raw("connectors.call", call(&a.id)).await;
+    assert_eq!(refused["ok"], false);
+    assert!(refused["error"]["message"].as_str().unwrap().contains("may not use"), "{refused}");
+    assert_eq!(client.call_raw("connectors.call", call(&b.id)).await["result"]["error"]["key"], "connector.paused");
+    let watch = |connector: &str| json!({ "viewId": "v1", "connectorId": connector, "event": "new_invoice" });
+    assert_eq!(client.call_raw("connectors.watch", watch(&a.id)).await["error"]["code"], "not_allowed");
+    assert_eq!(client.call_raw("connectors.watch", watch(&b.id)).await["ok"], true);
+    assert_eq!(client.call_raw("sources.get", json!({ "viewId": "v1", "sourceId": "from_a" })).await["ok"], false);
+    assert_eq!(client.call_raw("sources.get", json!({ "viewId": "v1", "sourceId": "from_b" })).await["ok"], true);
+
+    // Back to every connection.
+    assert!(h.dispatch(json!({ "type": "view.connections.set", "viewId": "v1", "access": { "mode": "all" } })).ok);
+    assert_eq!(client.call_raw("connectors.watch", watch(&a.id)).await["ok"], true);
     server.shutdown.cancel();
     h.close().await;
 }

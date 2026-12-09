@@ -208,6 +208,16 @@ pub struct ViewLinkRemove {
     pub action_id: String,
 }
 
+/// The user chooses which connections of the workspace a view may use.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ViewConnectionsSet {
+    pub command_id: String,
+    pub view_id: String,
+    pub access: crate::connectors::ConnectorAccess,
+}
+
 /// Creates a view from an exported file or a preset of the catalog.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -353,6 +363,8 @@ pub enum Command {
     ViewLinkApprove(ViewLinkApprove),
     #[serde(rename = "view.link.remove")]
     ViewLinkRemove(ViewLinkRemove),
+    #[serde(rename = "view.connections.set")]
+    ViewConnectionsSet(ViewConnectionsSet),
     #[serde(rename = "memory.fact.save")]
     MemoryFactSave(MemoryFactSave),
     #[serde(rename = "memory.entity.save")]
@@ -447,6 +459,7 @@ impl Command {
             Command::ViewLinkAdd(c) => &c.command_id,
             Command::ViewLinkApprove(c) => &c.command_id,
             Command::ViewLinkRemove(c) => &c.command_id,
+            Command::ViewConnectionsSet(c) => &c.command_id,
             Command::MemoryFactSave(c) => &c.command_id,
             Command::MemoryEntitySave(c) => &c.command_id,
             Command::MemoryNodeEdit(c) => &c.command_id,
@@ -534,6 +547,19 @@ impl Command {
                 id(view_id, "viewId")?;
                 id(target_view_id, "targetViewId")?;
                 id(action_id, "actionId")?;
+            }
+            Command::ViewConnectionsSet(c) => {
+                id(&c.view_id, "viewId")?;
+                if let crate::connectors::ConnectorAccess::Only { connector_ids } = &mut c.access {
+                    for connector in connector_ids.iter() {
+                        id(connector, "connectorIds")?;
+                    }
+                    let mut seen = std::collections::BTreeSet::new();
+                    connector_ids.retain(|c| seen.insert(c.clone()));
+                    if connector_ids.len() > crate::connectors::MAX_VIEW_CONNECTIONS {
+                        return Err(Rejection::invalid(Message::new("rejection.too_many_connections").with("max", crate::connectors::MAX_VIEW_CONNECTIONS)));
+                    }
+                }
             }
             Command::MemoryFactSave(c) => {
                 id(&c.workspace_id, "workspaceId")?;

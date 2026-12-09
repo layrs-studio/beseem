@@ -43,6 +43,20 @@ impl SourceService {
         })
     }
 
+    /// The sources a view may read: those whose connection it may use.
+    pub fn list_for_view(&self, view: &View) -> Vec<Source> {
+        self.list(&view.workspace_id).into_iter().filter(|s| view.connector_access.allows(&s.definition.connector_id)).collect()
+    }
+
+    /// A source of the view's workspace, if the view may use its connection.
+    pub fn read_for_view(&self, view: &View, id: &str) -> Result<(Source, Option<Value>)> {
+        let (source, data) = self.read(&view.workspace_id, id)?;
+        if !view.connector_access.allows(&source.definition.connector_id) {
+            bail!("The source {id} reads a connection this view may not use: the user can allow it in the view's settings (Connections tab).");
+        }
+        Ok((source, data))
+    }
+
     /// Creates or changes a source. A changed definition is refreshed at the next pass.
     pub fn define(&self, workspace_id: &str, definition: SourceDefinition) -> Result<Source> {
         let definition = definition.normalized().map_err(|e| anyhow!(e))?;

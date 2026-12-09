@@ -18,6 +18,8 @@ const PASSWORD: &str = "abcdefghijklmnop";
 #[derive(Default)]
 struct Fake {
     password: String,
+    /// The mailbox's address (empty: ADDRESS).
+    address: String,
     gmail: bool,
     searches: Vec<String>,
     examined: Vec<String>,
@@ -80,7 +82,11 @@ async fn imap_server(fake: Shared) -> u16 {
                         let expected = format!("user={ADDRESS}\x01auth=Bearer {}\x01\x01", fake.lock().unwrap().password);
                         out.push_str(&if given == expected.as_bytes() { format!("{tag} OK authenticated\r\n") } else { format!("{tag} NO [AUTHENTICATIONFAILED] Invalid token\r\n") });
                     } else if upper.starts_with("LOGIN") {
-                        let expected = format!("LOGIN \"{ADDRESS}\" \"{}\"", fake.lock().unwrap().password);
+                        let expected = {
+                            let fake = fake.lock().unwrap();
+                            let address = if fake.address.is_empty() { ADDRESS } else { fake.address.as_str() };
+                            format!("LOGIN \"{address}\" \"{}\"", fake.password)
+                        };
                         out.push_str(&if command == expected { format!("{tag} OK logged in\r\n") } else { format!("{tag} NO [AUTHENTICATIONFAILED] Invalid credentials\r\n") });
                     } else if upper.starts_with("LIST") {
                         out.push_str("* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n* LIST (\\HasNoChildren \\Drafts) \"/\" \"Brouillons\"\r\n* LIST (\\HasNoChildren \\Sent) \"/\" \"Envoyes\"\r\n");
@@ -178,7 +184,8 @@ async fn smtp_server(fake: Shared) -> u16 {
                         let given = String::from_utf8_lossy(&given).to_string();
                         let mut fake = fake.lock().unwrap();
                         fake.smtp_auth.push(given.clone());
-                        if given == format!("\0{ADDRESS}\0{}", fake.password) { "235 ok\r\n".into() } else { "535 5.7.8 Bad credentials\r\n".into() }
+                        let address = if fake.address.is_empty() { ADDRESS } else { fake.address.as_str() };
+                        if given == format!("\0{address}\0{}", fake.password) { "235 ok\r\n".into() } else { "535 5.7.8 Bad credentials\r\n".into() }
                     } else if upper.starts_with("MAIL FROM") {
                         "250 ok\r\n".into()
                     } else if upper.starts_with("RCPT TO") {
@@ -562,7 +569,7 @@ async fn the_app_password_copied_by_the_user_connects_the_mailbox() {
     let read = clip.clone();
     service.clipboard.fake(move || Some(read.lock().unwrap().clone()));
     let input = MailInput { password: String::new(), ..mailbox("", imap, smtp) };
-    let watch = |start: bool| service.mail_connect_from_clipboard(&ws, &input, None, start);
+    let watch = |start: bool| service.mail_connect_from_clipboard(&ws, &input, None, None, start);
 
     // What was copied before the dialog opened is not used, even shaped like a password.
     assert!(watch(true).await.unwrap().is_none());
@@ -627,7 +634,7 @@ async fn an_outlook_mailbox_signs_in_with_microsoft_and_keeps_the_renewed_token(
     let service = h.app.connectors.clone();
     assert!(service.mail.microsoft.configured());
 
-    let url = service.microsoft_authorize(&ws, None, "http://localhost:4321/oauth/microsoft").unwrap();
+    let url = service.microsoft_authorize(&ws, None, None, "http://localhost:4321/oauth/microsoft").unwrap();
     let url = reqwest::Url::parse(&url).unwrap();
     let query: std::collections::HashMap<String, String> = url.query_pairs().into_owned().collect();
     assert_eq!((query["client_id"].as_str(), query["code_challenge_method"].as_str(), query["redirect_uri"].as_str()), ("beseem-test", "S256", "http://localhost:4321/oauth/microsoft"));
@@ -635,7 +642,7 @@ async fn an_outlook_mailbox_signs_in_with_microsoft_and_keeps_the_renewed_token(
 
     let connector = service.microsoft_callback(&query["state"], "code-1").await.unwrap();
     let account = connector.service.clone().unwrap();
-    assert_eq!((account.provider, account.account.as_str(), account.microsoft, connector.name.as_str()), (ServiceProvider::Mail, ADDRESS, true, "Outlook"));
+    assert_eq!((account.provider, account.account.as_str(), account.microsoft, connector.name.as_str()), (ServiceProvider::Mail, ADDRESS, true, format!("Outlook · {ADDRESS}").as_str()));
     // The token given at sign-in was already expired: renewed, and the new refresh token kept.
     let kept = h.app.logins.vault().unwrap().read_service_token(&connector.id).unwrap().unwrap();
     assert!(kept.contains("\"rt-2\"") && !kept.contains("at-2"), "only the refresh token is kept");
@@ -664,5 +671,80 @@ async fn an_outlook_mailbox_signs_in_with_microsoft_and_keeps_the_renewed_token(
     let refused = call("mail_search", json!({ "query": "facture" })).await.unwrap();
     assert_eq!(refused.status, ConnectorRunStatus::Failed);
     assert!(service.connector(&connector.id).unwrap().service.unwrap().needs_reconnect);
+    h.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn several_mailboxes_live_side_by_side_and_a_view_uses_only_those_it_may() {
+    const PERSO: &str = "perso@exemple.fr";
+    let work: Shared = Arc::new(Mutex::new(Fake { password: PASSWORD.into(), ..Default::default() }));
+    let home: Shared = Arc::new(Mutex::new(Fake { password: "qrstuvwxyzabcdef".into(), address: PERSO.into(), ..Default::default() }));
+    let (imap, smtp) = (imap_server(work.clone()).await, smtp_server(work.clone()).await);
+    let (imap2, smtp2) = (imap_server(home.clone()).await, smtp_server(home.clone()).await);
+    let h = harness().await;
+    let (ws, _) = h.setup_workspace("Compta").await;
+    let service = h.app.connectors.clone();
+    let second = MailInput { address: PERSO.into(), ..mailbox("qrstuvwxyzabcdef", imap2, smtp2) };
+
+    // Two mailboxes, two connections, each named after its account.
+    let first = service.mail_connect(&ws, &mailbox(PASSWORD, imap, smtp), None).await.unwrap();
+    let other = service.mail_connect(&ws, &second, None).await.unwrap();
+    assert_ne!(first.id, other.id);
+    assert_eq!((first.name.as_str(), other.name.as_str()), ("E-mail · compta@exemple.fr", "E-mail · perso@exemple.fr"));
+    assert!(first.service.as_ref().unwrap().connected_at.is_some());
+    // The same address again (whatever its case) is the same connection.
+    let same = service.mail_connect(&ws, &MailInput { address: ADDRESS.to_uppercase(), ..mailbox(PASSWORD, imap, smtp) }, None).await.unwrap();
+    assert_eq!(same.id, first.id);
+    assert_eq!(service.for_workspace(&ws).len(), 2);
+
+    // Connecting one again keeps its id and approvals; the other is untouched.
+    service.approve(&first.id, &[], &["mail_send".into()]).unwrap();
+    work.lock().unwrap().password = "newpasswordabcde".into();
+    let again = service.mail_connect(&ws, &mailbox("newpasswordabcde", imap, smtp), Some(first.id.clone())).await.unwrap();
+    assert_eq!((again.id.as_str(), again.approved_writes.len()), (first.id.as_str(), 1));
+    assert!(again.service.unwrap().connected_at > first.service.unwrap().connected_at);
+    assert_eq!(service.connector(&other.id).unwrap().approved_writes.len(), 0);
+
+    // A view allowed only the personal mailbox: its "every mailbox" task listens to that one only.
+    assert!(h.create_view(&ws, "v1", "r1", "Courrier perso").ok);
+    h.drain().await;
+    let set = h.dispatch(json!({ "type": "view.connections.set", "viewId": "v1", "access": { "mode": "only", "connectorIds": [other.id] } }));
+    assert!(set.ok, "{set:?}");
+    for (id, connector) in [("tout", "*"), ("pro", first.id.as_str())] {
+        let result = h.dispatch(json!({
+            "type": "view.task.save", "viewId": "v1", "author": "ai",
+            "task": { "id": id, "label": id, "instructions": "Range.", "outputKey": id,
+                      "trigger": { "kind": "connector_event", "connectorId": connector, "event": "mail.new" }, "model": { "mode": "fast" } }
+        }));
+        assert!(result.ok, "{result:?}");
+    }
+    assert_eq!(service.check_events().await, 0);
+    let cursor = |id: &str| h.app.orch.read(|s| s.connector_cursor(id, "mail.new"));
+    assert!(cursor(&other.id).is_some(), "the allowed mailbox is checked");
+    assert!(cursor(&first.id).is_none(), "the other one is not, even for a task naming it");
+    home.lock().unwrap().arrived = vec![43];
+    work.lock().unwrap().arrived = vec![43];
+    assert_eq!(service.check_events().await, 1, "one run, for \"tout\", from the personal mailbox");
+    let runs: Vec<Run> = h.app.orch.read(|s| s.last_task_runs("v1")).into_iter().filter(|r| r.id.starts_with("run-event-")).collect();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].task_id.as_deref(), Some("tout"));
+    assert!(runs[0].task_input.as_ref().unwrap()["events"].as_array().unwrap().iter().all(|e| e["connectorId"] == json!(other.id)));
+
+    // Nor can its canvas or its AI call the work mailbox.
+    let call = |connector: &str, caller: String| {
+        service.call(CallRequest {
+            connector_id: connector.into(),
+            workspace_id: ws.clone(),
+            action_id: "mail_search".into(),
+            input: json!({}),
+            caller,
+            idempotency_key: None,
+            repair_in: None,
+        })
+    };
+    let refused = call(&first.id, "view:v1".into()).await.unwrap_err().to_string();
+    assert!(refused.contains("may not use"), "{refused}");
+    assert!(call(&first.id, format!("ai:{}", runs[0].id)).await.is_err());
+    assert_eq!(call(&other.id, "view:v1".into()).await.unwrap().status, ConnectorRunStatus::Completed);
     h.close().await;
 }

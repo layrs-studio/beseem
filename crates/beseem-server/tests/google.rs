@@ -32,6 +32,8 @@ struct Fake {
     updated_min: Vec<String>,
     /// Drive changes after page token "p1".
     drive_changes: Vec<Value>,
+    /// The account signed in (empty: compta@exemple.fr).
+    account: String,
 }
 type Shared = Arc<Mutex<Fake>>;
 
@@ -73,7 +75,8 @@ async fn userinfo(State(fake): State<Shared>, headers: HeaderMap) -> Response {
     if !authorized(&fake, &headers) {
         return unauthorized();
     }
-    Json(json!({ "email": "compta@exemple.fr" })).into_response()
+    let account = fake.lock().unwrap().account.clone();
+    Json(json!({ "email": if account.is_empty() { "compta@exemple.fr".to_string() } else { account } })).into_response()
 }
 
 async fn messages(State(fake): State<Shared>, headers: HeaderMap) -> Response {
@@ -200,9 +203,10 @@ async fn google_signs_in_once_and_runs_its_actions_without_showing_tokens() {
 
     // The consent page: PKCE, offline access, the products' scopes.
     let products: Vec<String> = ["gmail", "drive", "calendar"].map(String::from).to_vec();
-    let url = service.google_authorize(&ws, &products, None, "http://127.0.0.1:9/oauth/google").unwrap();
+    let url = service.google_authorize(&ws, &products, None, None, "http://127.0.0.1:9/oauth/google").unwrap();
     let q = query(&url);
     assert_eq!((q["code_challenge_method"].as_str(), q["access_type"].as_str(), q["client_id"].as_str()), ("S256", "offline", "cid"));
+    assert_eq!(q["prompt"], "consent select_account", "the user may pick another account");
     assert!(q["scope"].contains("gmail.readonly") && q["scope"].contains("calendar.events"));
     let google = service.google_callback(&q["state"], "code-1").await.unwrap();
     assert!(service.google_callback(&q["state"], "code-1").await.is_err(), "a sign-in answer is used once");
@@ -333,7 +337,8 @@ async fn google_signs_in_once_and_runs_its_actions_without_showing_tokens() {
 
     // Signing in again keeps the approvals.
     fake.lock().unwrap().refuse_refresh = false;
-    let again = query(&service.google_authorize(&ws, &products, Some(google.id.clone()), "http://127.0.0.1:9/oauth/google").unwrap());
+    let again = query(&service.google_authorize(&ws, &products, Some(google.id.clone()), None, "http://127.0.0.1:9/oauth/google").unwrap());
+    assert_eq!(again["login_hint"], "compta@exemple.fr", "the account signed in again");
     let renewed = service.google_callback(&again["state"], "code-1").await.unwrap();
     assert_eq!(renewed.id, google.id);
     assert!(!renewed.service.unwrap().needs_reconnect);
@@ -353,9 +358,9 @@ async fn without_restricted_scopes_gmail_and_all_of_drive_are_never_asked() {
     let service = h.app.connectors.clone();
     assert_eq!(service.google.products(), ["drive", "calendar"]);
     let gmail: Vec<String> = vec!["gmail".into()];
-    assert_eq!(service.google_authorize(&ws, &gmail, None, "http://127.0.0.1:9/oauth/google").unwrap_err().to_string(), "unknown_product");
+    assert_eq!(service.google_authorize(&ws, &gmail, None, None, "http://127.0.0.1:9/oauth/google").unwrap_err().to_string(), "unknown_product");
     let products: Vec<String> = ["drive", "calendar"].map(String::from).to_vec();
-    let scope = query(&service.google_authorize(&ws, &products, None, "http://127.0.0.1:9/oauth/google").unwrap())["scope"].clone();
+    let scope = query(&service.google_authorize(&ws, &products, None, None, "http://127.0.0.1:9/oauth/google").unwrap())["scope"].clone();
     assert!(scope.contains("drive.file") && scope.contains("documents") && scope.contains("spreadsheets") && scope.contains("calendar.events"), "{scope}");
     assert!(!scope.contains("gmail") && !scope.contains("drive.readonly"), "{scope}");
     h.close().await;
@@ -375,12 +380,106 @@ async fn the_ai_asks_for_google_with_a_card_once_and_not_when_connected() {
     assert_eq!(card("mail").params["products"].as_str(), "mail");
 
     let products: Vec<String> = ["calendar"].map(String::from).to_vec();
-    let q = query(&h.app.connectors.google_authorize(&ws, &products, None, "http://127.0.0.1:9/oauth/google").unwrap());
+    let q = query(&h.app.connectors.google_authorize(&ws, &products, None, None, "http://127.0.0.1:9/oauth/google").unwrap());
     h.app.connectors.google_callback(&q["state"], "code-1").await.unwrap();
     assert!(h.create_view(&ws, "v2", "r2", "Encore Google [google]").ok);
     h.wait_run("r2", RunStatus::Completed).await;
     let google_card = |i: &Item| i.kind == ItemKind::ServiceRequest && i.message.as_ref().is_some_and(|m| m.params["provider"] == "google");
     assert!(!h.items("v2").iter().any(google_card), "already connected: no card");
+    h.close().await;
+}
+
+/// A provider whose every turn runs the same tool calls, keeping their answers.
+struct Scripted {
+    calls: Vec<(&'static str, Value)>,
+    results: Arc<Mutex<Vec<String>>>,
+}
+
+impl beseem_server::providers::ProviderAdapter for Scripted {
+    fn kind(&self) -> ProviderKind {
+        ProviderKind::Claude
+    }
+    fn models(&self, _: &Account) -> Vec<beseem_core::rpc::ModelOption> {
+        vec![]
+    }
+    fn run_turn(&self, input: beseem_server::providers::TurnInput) -> tokio::sync::mpsc::Receiver<beseem_server::providers::ProviderEvent> {
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        let (calls, results) = (self.calls.clone(), self.results.clone());
+        tokio::spawn(async move {
+            for (name, args) in calls {
+                let out = input.toolkit.call(name, args).await;
+                results.lock().unwrap().push(format!("{} {}", if out.is_error { "ERR" } else { "OK" }, out.text));
+            }
+            let _ = tx.send(beseem_server::providers::ProviderEvent::Completed).await;
+        });
+        rx
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn several_google_accounts_and_the_ai_asks_for_another_one() {
+    let (base, fake) = start_fake().await;
+    let results = Arc::new(Mutex::new(Vec::new()));
+    let calls = vec![
+        ("service_request", json!({ "provider": "google", "products": ["calendar"], "reason": "Agenda." })),
+        ("service_request", json!({ "provider": "google", "products": ["calendar"], "reason": "Agenda perso.", "another": true })),
+        ("connector_list", json!({})),
+    ];
+    let adapter: Arc<dyn beseem_server::providers::ProviderAdapter> = Arc::new(Scripted { calls, results: results.clone() });
+    let h = harness_config(|c| {
+        c.google = Some(GoogleConfig { client_id: "cid".into(), client_secret: "cs".into(), endpoints: Endpoints::under(&base), restricted: false });
+        c.adapters = Some(HashMap::from([(ProviderKind::Claude, adapter.clone()), (ProviderKind::Codex, adapter)]));
+    })
+    .await;
+    let (ws, _) = h.setup_workspace("Compta").await;
+    let service = h.app.connectors.clone();
+    let products: Vec<String> = vec!["calendar".into()];
+    let cards = |h: &Harness| h.items("v1").into_iter().filter(|i| i.kind == ItemKind::ServiceRequest).map(|i| i.id).collect::<Vec<_>>();
+    let turn = |from: usize| results.lock().unwrap()[from..].to_vec();
+
+    // Nothing connected: a card (and the one for another account).
+    assert!(h.create_view(&ws, "v1", "r1", "Agenda").ok);
+    h.drain().await;
+    assert_eq!(cards(&h), ["r1:service:google", "r1:service:google:another"]);
+
+    // The first account, connected from the view's card.
+    let q = query(&service.google_authorize(&ws, &products, None, Some("v1".into()), "http://127.0.0.1:9/oauth/google").unwrap());
+    let pro = service.google_callback(&q["state"], "code-1").await.unwrap();
+    assert_eq!(pro.name, "Google · compta@exemple.fr");
+    assert_eq!(h.view("v1").connector_access, ConnectorAccess::All, "a view using every connection stays so");
+
+    // The view now uses only the connections the user picks: none yet.
+    assert!(h.dispatch(json!({ "type": "view.connections.set", "viewId": "v1", "access": { "mode": "only", "connectorIds": [] } })).ok);
+    assert!(h.send("v1", "r2", "Encore").ok);
+    h.drain().await;
+    let second = turn(3);
+    assert!(second[0].contains("not for this view") && second[0].contains("compta@exemple.fr") && second[0].contains(&pro.id), "{}", second[0]);
+    assert!(second[1].starts_with("OK A card now asks"), "another account, even with one connected: {}", second[1]);
+    assert!(second[2].contains("1 other connection(s)") && !second[2].contains(&pro.id), "{}", second[2]);
+    assert!(cards(&h).contains(&"r2:service:google:another".to_string()) && !cards(&h).contains(&"r2:service:google".to_string()));
+
+    // A second account, from that card: a new connection, allowed for the view that asked.
+    fake.lock().unwrap().account = "perso@exemple.fr".into();
+    let q = query(&service.google_authorize(&ws, &products, None, Some("v1".into()), "http://127.0.0.1:9/oauth/google").unwrap());
+    let perso = service.google_callback(&q["state"], "code-1").await.unwrap();
+    assert_ne!(perso.id, pro.id);
+    assert_eq!(perso.name, "Google · perso@exemple.fr");
+    assert_eq!(h.view("v1").connector_access, ConnectorAccess::Only { connector_ids: vec![perso.id.clone()] });
+
+    assert!(h.send("v1", "r3", "Et maintenant").ok);
+    h.drain().await;
+    let third = turn(6);
+    assert!(third[0].starts_with("OK Google is already connected"), "{}", third[0]);
+    assert!(third[0].contains("perso@exemple.fr") && third[0].contains("compta@exemple.fr (connector") && third[0].contains("not allowed for this view"), "{}", third[0]);
+    let listed: Value = serde_json::from_str(third[2].trim_start_matches("OK ").split("\n1 other").next().unwrap()).unwrap();
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+    assert_eq!((listed[0]["id"].as_str(), listed[0]["account"].as_str()), (Some(perso.id.as_str()), Some("perso@exemple.fr")));
+
+    // Each account signs in again on its own, keeping its id.
+    fake.lock().unwrap().account = String::new();
+    let q = query(&service.google_authorize(&ws, &products, Some(pro.id.clone()), None, "http://127.0.0.1:9/oauth/google").unwrap());
+    assert_eq!(service.google_callback(&q["state"], "code-1").await.unwrap().id, pro.id);
+    assert_eq!(service.for_workspace(&ws).len(), 2);
     h.close().await;
 }
 
@@ -391,7 +490,7 @@ async fn calendar_and_drive_changes_start_the_tasks_listening_to_them() {
     let (ws, _) = h.setup_workspace("Compta").await;
     let service = h.app.connectors.clone();
     let products: Vec<String> = ["drive", "calendar"].map(String::from).to_vec();
-    let q = query(&service.google_authorize(&ws, &products, None, "http://127.0.0.1:9/oauth/google").unwrap());
+    let q = query(&service.google_authorize(&ws, &products, None, None, "http://127.0.0.1:9/oauth/google").unwrap());
     let google = service.google_callback(&q["state"], "code-1").await.unwrap();
     assert_eq!(google.events(), vec!["calendar.changed", "drive.changed"]);
     assert!(h.create_view(&ws, "v1", "r1", "Agenda").ok);

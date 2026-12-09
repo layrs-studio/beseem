@@ -57,6 +57,8 @@ pub struct PendingSignIn {
     pub workspace_id: String,
     /// Signing in again for an existing connector.
     pub connector_id: Option<String>,
+    /// The view whose card asked for it: the new connection is allowed for that view.
+    pub view_id: Option<String>,
     verifier: String,
     redirect_uri: String,
     created: Instant,
@@ -126,7 +128,7 @@ impl MicrosoftAuth {
     }
 
     /// Microsoft's sign-in page, to open in the user's browser.
-    pub fn authorize_url(&self, workspace_id: &str, connector_id: Option<String>, redirect_uri: &str, login_hint: Option<&str>) -> Result<String> {
+    pub fn authorize_url(&self, workspace_id: &str, connector_id: Option<String>, view_id: Option<String>, redirect_uri: &str, login_hint: Option<&str>) -> Result<String> {
         let config = self.config()?;
         let verifier = random_text(48);
         let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(verifier.as_bytes()));
@@ -150,7 +152,7 @@ impl MicrosoftAuth {
         }
         let mut pending = self.pending.lock().unwrap_or_else(|p| p.into_inner());
         pending.retain(|_, p| p.created.elapsed() < SIGN_IN_VALIDITY);
-        pending.insert(state, PendingSignIn { workspace_id: workspace_id.into(), connector_id, verifier, redirect_uri: redirect_uri.into(), created: Instant::now() });
+        pending.insert(state, PendingSignIn { workspace_id: workspace_id.into(), connector_id, view_id, verifier, redirect_uri: redirect_uri.into(), created: Instant::now() });
         Ok(url.to_string())
     }
 

@@ -2,7 +2,7 @@ import type { Source } from "@beseem/contracts";
 import { useMemo, useState } from "react";
 import { dateTimeFormat, t, tn } from "../i18n/index.ts";
 import { sourceKey, store, useStore } from "../state/store.ts";
-import { actionLabel } from "./GoogleConnect.tsx";
+import { actionLabel, connectionLabel } from "./GoogleConnect.tsx";
 import { Icon } from "./icons.tsx";
 import { Button, Dialog, ErrorNote, errorMessage } from "./ui.tsx";
 
@@ -34,7 +34,7 @@ function SourceCard({ source, index }: { source: Source; index: number }) {
     }
   };
   const remove = () => store.rpc.call("sources.remove", ids).then(() => setRemoving(false), (e) => setError(errorMessage(e)));
-  const from = connector ? `${connector.name} · ${action ? actionLabel(connector, action) : source.actionId}` : t("sources.noConnector");
+  const from = connector ? `${connectionLabel(connector)} · ${action ? actionLabel(connector, action) : source.actionId}` : t("sources.noConnector");
   return (
     <article className="login-card connector-card" style={{ animationDelay: `${index * 50}ms` }}>
       <span className="login-mark connector-mark">

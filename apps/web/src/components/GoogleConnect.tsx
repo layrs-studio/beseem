@@ -44,6 +44,42 @@ export function isMail(connector: Connector): boolean {
   return connector.service?.provider === "mail";
 }
 
+/**
+ * A connection as the user knows it: its name with its account (or login), so that two
+ * connections of the same kind tell apart. Connections made before names carried the
+ * account get it added here.
+ */
+export function connectionLabel(connector: Connector): string {
+  const account = connector.service?.account;
+  return account && !connector.name.includes(account) ? `${connector.name} · ${account}` : connector.name;
+}
+
+/**
+ * Waits for a sign-in that goes through in the browser: true once a matching connection
+ * was connected (or connected again) after `arm()` was called. Runs and other updates of
+ * the workspace's connections do not count: only their `connectedAt`.
+ */
+export function useJustConnected(workspaceId: string, matches: (c: Connector) => boolean, connectorId: string | null) {
+  const before = useRef<Map<string, string | null> | null>(null);
+  const connectors = useStore((s) => s.connectors);
+  const arm = () => {
+    before.current = new Map(Object.values(store.getState().connectors).map((c) => [c.id, c.service?.connectedAt ?? null]));
+  };
+  const seen = before.current;
+  const done =
+    !!seen &&
+    Object.values(connectors).some(
+      (c) =>
+        c.workspaceId === workspaceId &&
+        matches(c) &&
+        (!connectorId || c.id === connectorId) &&
+        !c.service?.needsReconnect &&
+        !!c.service?.connectedAt &&
+        c.service.connectedAt !== seen.get(c.id),
+    );
+  return { arm, done };
+}
+
 export function productsLabel(products: readonly string[]): string {
   const label = (p: string) => (isKey(`google.product.${p}`) ? t(`google.product.${p}` as never) : isKey(`mail.product.${p}`) ? t(`mail.product.${p}` as never) : p);
   return products.map(label).join(", ");
@@ -73,11 +109,14 @@ export function ConnectGoogleDialog({
   workspaceId,
   initial,
   connectorId,
+  viewId = null,
   onClose,
 }: {
   workspaceId: string;
   initial: string[];
   connectorId: string | null;
+  /** The view whose request card opened it: the new connection is allowed for it. */
+  viewId?: string | null;
   onClose: () => void;
 }) {
   const offered = useGoogleStatus()?.products ?? [];
@@ -85,13 +124,9 @@ export function ConnectGoogleDialog({
   const products = (chosen ?? offered).filter((p) => offered.some((o) => o === p));
   const [url, setUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const opened = useRef(new Date().toISOString());
-  // Google's answer reaches the server: close as soon as the connector shows up.
-  const done = useStore((s) =>
-    Object.values(s.connectors).some(
-      (c) => c.workspaceId === workspaceId && isGoogle(c) && !c.service?.needsReconnect && c.updatedAt > opened.current && (!connectorId || c.id === connectorId),
-    ),
-  );
+  // Google's answer reaches the server: close as soon as this sign-in shows up (not on
+  // another Google account's update).
+  const { arm, done } = useJustConnected(workspaceId, isGoogle, connectorId);
   useEffect(() => {
     if (url && done) onClose();
   }, [url, done, onClose]);
@@ -99,8 +134,8 @@ export function ConnectGoogleDialog({
     setError(null);
     const tab = reserveTab();
     try {
-      opened.current = new Date().toISOString();
-      const result = await store.rpc.call("google.connect", { workspaceId, products, connectorId });
+      arm();
+      const result = await store.rpc.call("google.connect", { workspaceId, products, connectorId, viewId });
       setUrl(result.url);
       await openExternal(result.url, tab);
     } catch (e) {
@@ -191,13 +226,36 @@ export function ServiceRequestCard({ item }: { item: Item }) {
   return params.provider === "mail" ? <MailRequestCard item={item} /> : <GoogleRequestCard item={item} />;
 }
 
+/**
+ * The connection that answers a request card. A card renewing a connection waits for that
+ * one; a card for another account waits for a sign-in made after it was posted; otherwise
+ * any working connection of that kind the view may use (or one made after the card).
+ */
+function useAnswer(item: Item, matches: (c: Connector) => boolean): Connector | undefined {
+  const params = item.message?.params ?? {};
+  const view = useStore((s) => s.views[item.viewId]);
+  const connectors = useStore((s) => s.connectors);
+  return useMemo(() => {
+    if (!view) return undefined;
+    const candidates = Object.values(connectors).filter((c) => c.workspaceId === view.workspaceId && matches(c) && !c.service?.needsReconnect);
+    const since = (c: Connector) => !!c.service?.connectedAt && c.service.connectedAt > item.createdAt;
+    if (params.connectorId) return candidates.find((c) => c.id === params.connectorId);
+    if (params.another) return candidates.find(since);
+    const allowed = (c: Connector) => view.connectorAccess.mode === "all" || view.connectorAccess.connectorIds.includes(c.id);
+    return candidates.find(since) ?? candidates.find(allowed);
+    // `matches` is a stable predicate of the card's kind and products.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [connectors, view, item.createdAt, params.connectorId, params.another]);
+}
+
 function MailRequestCard({ item }: { item: Item }) {
   const params = item.message?.params ?? {};
   const workspaceId = useStore((s) => s.views[item.viewId]?.workspaceId ?? "");
-  const connected = useStore((s) => Object.values(s.connectors).find((c) => c.workspaceId === workspaceId && isMail(c) && !c.service?.needsReconnect));
+  const connected = useAnswer(item, isMail);
   const renewing = useStore((s) => (params.connectorId ? s.connectors[params.connectorId] : undefined));
   const microsoft = useMicrosoftConfigured();
   const [open, setOpen] = useState<"mail" | "outlook" | null>(null);
+  const another = !!params.another;
   return (
     <div className={`login-request service-request ${connected ? "done" : ""}`}>
       <div className="row gap">
@@ -205,7 +263,11 @@ function MailRequestCard({ item }: { item: Item }) {
           <Icon name={connected ? "check" : "mail"} size={15} />
         </span>
         <div className="stack tight grow">
-          <strong>{connected ? t("service.request.mail.done", { account: connected.service?.account ?? "" }) : t("service.request.mail.title")}</strong>
+          <strong>
+            {connected
+              ? t("service.request.mail.done", { account: connected.service?.account ?? "" })
+              : t(another ? "service.request.mail.another" : "service.request.mail.title")}
+          </strong>
           {!connected && <span className="muted small">{t("service.request.mail.how")}</span>}
         </div>
         {!connected && microsoft && !renewing && (
@@ -220,17 +282,20 @@ function MailRequestCard({ item }: { item: Item }) {
             icon="key"
             onClick={() => setOpen(renewing?.service?.microsoft ? "outlook" : "mail")}
           >
-            {t("mail.connect")}
+            {t(another ? "mail.connectAnother" : "mail.connect")}
           </Button>
         )}
       </div>
       {!connected && params.reason && <p className="login-reason">{params.reason}</p>}
-      {open === "outlook" && <ConnectOutlookDialog workspaceId={workspaceId} connectorId={renewing ? renewing.id : null} onClose={() => setOpen(null)} />}
+      {open === "outlook" && (
+        <ConnectOutlookDialog workspaceId={workspaceId} connectorId={renewing ? renewing.id : null} viewId={item.viewId} onClose={() => setOpen(null)} />
+      )}
       {open === "mail" && (
         <ConnectMailDialog
           workspaceId={workspaceId}
           connectorId={renewing ? renewing.id : null}
-          initialAddress={renewing?.service?.account ?? ""}
+          initialAddress={renewing?.service?.account ?? params.account ?? ""}
+          viewId={item.viewId}
           onClose={() => setOpen(null)}
         />
       )}
@@ -242,13 +307,10 @@ function GoogleRequestCard({ item }: { item: Item }) {
   const params = item.message?.params ?? {};
   const wanted = useMemo(() => (params.products ?? "").split(",").filter(Boolean), [params.products]);
   const workspaceId = useStore((s) => s.views[item.viewId]?.workspaceId ?? "");
-  const connected = useStore((s) =>
-    Object.values(s.connectors).find(
-      (c) => c.workspaceId === workspaceId && isGoogle(c) && !c.service?.needsReconnect && wanted.every((p) => c.service?.products.includes(p)),
-    ),
-  );
+  const connected = useAnswer(item, (c) => isGoogle(c) && wanted.every((p) => c.service?.products.includes(p)));
   const ready = useGoogleConfigured();
   const [open, setOpen] = useState(false);
+  const another = !!params.another;
   return (
     <div className={`login-request service-request ${connected ? "done" : ""}`}>
       <div className="row gap">
@@ -257,18 +319,28 @@ function GoogleRequestCard({ item }: { item: Item }) {
         </span>
         <div className="stack tight grow">
           <strong>
-            {connected ? t("service.request.done", { account: connected.service?.account ?? "" }) : t("service.request.title", { products: productsLabel(wanted) })}
+            {connected
+              ? t("service.request.done", { account: connected.service?.account ?? "" })
+              : t(another ? "service.request.another" : "service.request.title", { products: productsLabel(wanted) })}
           </strong>
           {!connected && <span className="muted small">{t("service.request.how")}</span>}
         </div>
         {!connected && ready && (
           <Button size="sm" variant="primary" icon="globe" onClick={() => setOpen(true)}>
-            {t("google.connect")}
+            {t(another ? "google.connectAnother" : "google.connect")}
           </Button>
         )}
       </div>
       {!connected && params.reason && <p className="login-reason">{params.reason}</p>}
-      {open && <ConnectGoogleDialog workspaceId={workspaceId} initial={wanted} connectorId={params.connectorId ?? null} onClose={() => setOpen(false)} />}
+      {open && (
+        <ConnectGoogleDialog
+          workspaceId={workspaceId}
+          initial={wanted}
+          connectorId={params.connectorId ?? null}
+          viewId={item.viewId}
+          onClose={() => setOpen(false)}
+        />
+      )}
     </div>
   );
 }

@@ -94,6 +94,8 @@ pub struct PendingSignIn {
     pub workspace_id: String,
     /// Signing in again for an existing connector.
     pub connector_id: Option<String>,
+    /// The view whose card asked for it: the new connection is allowed for that view.
+    pub view_id: Option<String>,
     verifier: String,
     redirect_uri: String,
     created: Instant,
@@ -161,7 +163,7 @@ impl GoogleClient {
     }
 
     /// The consent page to open in the user's browser.
-    pub fn authorize_url(&self, workspace_id: &str, products: &[String], connector_id: Option<String>, redirect_uri: &str) -> Result<String> {
+    pub fn authorize_url(&self, workspace_id: &str, products: &[String], connector_id: Option<String>, view_id: Option<String>, redirect_uri: &str, login_hint: Option<&str>) -> Result<String> {
         let config = self.config()?;
         let mut scopes = vec!["openid", "email"];
         for product in products {
@@ -187,12 +189,16 @@ impl GoogleClient {
             .append_pair("code_challenge", &challenge)
             .append_pair("code_challenge_method", "S256")
             .append_pair("access_type", "offline")
-            .append_pair("prompt", "consent");
+            // The account chooser: the user may connect another account than the one signed in.
+            .append_pair("prompt", "consent select_account");
+        if let Some(hint) = login_hint {
+            url.query_pairs_mut().append_pair("login_hint", hint);
+        }
         let mut pending = self.pending.lock().unwrap_or_else(|p| p.into_inner());
         pending.retain(|_, p| p.created.elapsed() < SIGN_IN_VALIDITY);
         pending.insert(
             state,
-            PendingSignIn { workspace_id: workspace_id.into(), connector_id, verifier, redirect_uri: redirect_uri.into(), created: Instant::now() },
+            PendingSignIn { workspace_id: workspace_id.into(), connector_id, view_id, verifier, redirect_uri: redirect_uri.into(), created: Instant::now() },
         );
         Ok(url.to_string())
     }

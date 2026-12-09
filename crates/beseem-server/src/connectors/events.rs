@@ -69,7 +69,10 @@ impl ConnectorService {
                         s.connector(connector_id).into_iter().collect::<Vec<_>>()
                     };
                     for connector in connectors {
+                        // "*" expands to the connections the view may use; one it may not use
+                        // starts nothing.
                         let usable = connector.workspace_id == view.workspace_id
+                            && view.connector_access.allows(&connector.id)
                             && !connector.paused
                             && !connector.service.as_ref().is_some_and(|svc| svc.needs_reconnect)
                             && connector.events().contains(&event.as_str());

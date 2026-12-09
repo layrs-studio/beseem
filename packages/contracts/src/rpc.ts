@@ -114,6 +114,8 @@ export interface RpcMethods {
     params: {
       workspaceId: string;
       connectorId: string | null;
+      /** The view whose request card asked for it: the mailbox is then allowed for it. */
+      viewId?: string | null;
       mailbox: { address: string; password: string; imapHost: string | null; smtpHost: string | null };
     };
     result: Connector;
@@ -123,6 +125,7 @@ export interface RpcMethods {
     params: {
       workspaceId: string;
       connectorId: string | null;
+      viewId?: string | null;
       mailbox: { address: string; password: string; imapHost: string | null; smtpHost: string | null };
       start: boolean;
     };
@@ -130,8 +133,8 @@ export interface RpcMethods {
   };
   "microsoft.status": { params: Record<string, never>; result: { configured: boolean } };
   /** Microsoft's sign-in page for an Outlook mailbox (Outlook.com, Hotmail, Microsoft 365). */
-  "microsoft.connect": { params: { workspaceId: string; connectorId: string | null }; result: { url: string } };
-  "google.connect": { params: { workspaceId: string; products: string[]; connectorId: string | null }; result: { url: string } };
+  "microsoft.connect": { params: { workspaceId: string; connectorId: string | null; viewId?: string | null }; result: { url: string } };
+  "google.connect": { params: { workspaceId: string; products: string[]; connectorId: string | null; viewId?: string | null }; result: { url: string } };
   "connectors.repair": { params: { connectorId: string; viewId: string | null }; result: Connector };
   "connectors.journal": { params: { connectorId: string }; result: ConnectorRun[] };
   "logins.decline": { params: { loginId: string }; result: SiteLogin };

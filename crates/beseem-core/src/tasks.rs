@@ -23,7 +23,8 @@ pub const MAX_LINKS_PER_VIEW: usize = 50;
 /// Task runs a view may start per day, whatever triggers them.
 pub const MAX_TASK_RUNS_PER_DAY: u32 = 200;
 pub const MIN_INTERVAL_MINUTES: u32 = 15;
-/// A connector_event trigger's connector meaning "every connector of the workspace".
+/// A connector_event trigger's connector meaning "every connector of the workspace the
+/// view may use".
 pub const ANY_CONNECTOR: &str = "*";
 /// Input field of a run started by connector events: the new items.
 pub const EVENTS_INPUT: &str = "events";

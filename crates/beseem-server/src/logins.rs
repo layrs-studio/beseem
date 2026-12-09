@@ -72,14 +72,24 @@ impl LoginService {
     /// duplicate: a site the workspace already has (connected, or a card still waiting) is
     /// returned as it is, and a site the user declined in this view is not asked again
     /// (the user can still fill in the old card, or use the Connections page).
+    /// `another`: one more account on a site the workspace already has (a card still
+    /// waiting for this site is returned instead of a second one).
     /// Returns the login, and whether a new card was posted.
-    pub fn request(&self, run_id: &str, domain: &str, label: &str, reason: &str) -> Result<(SiteLogin, bool)> {
+    pub fn request(&self, run_id: &str, domain: &str, label: &str, reason: &str, another: bool) -> Result<(SiteLogin, bool)> {
         let domain = normalize_domain(domain).ok_or_else(|| anyhow!("`{domain}` is not a website address."))?;
         let mut result = None;
         self.orch.commit(|store| {
             let run = store.run(run_id).filter(|r| r.status == RunStatus::Running).ok_or_else(|| anyhow!("This run is no longer active."))?;
             let view = store.view(&run.view_id).ok_or_else(|| anyhow!("The view no longer exists."))?;
-            let existing = store.logins().into_iter().find(|l| l.domain == domain && l.workspace_ids.contains(&view.workspace_id));
+            let of_site: Vec<SiteLogin> = store.logins().into_iter().filter(|l| l.domain == domain && l.workspace_ids.contains(&view.workspace_id)).collect();
+            if another {
+                if let Some(waiting) = of_site.iter().find(|l| l.status == SiteLoginStatus::Requested) {
+                    result = Some((waiting.clone(), false));
+                    return Ok(None);
+                }
+            }
+            // Another account: a new login, whatever the site already has.
+            let existing = if another { None } else { of_site.iter().find(|l| l.status == SiteLoginStatus::Ready).or(of_site.first()).cloned() };
             let declined_elsewhere = existing
                 .as_ref()
                 .is_some_and(|l| l.status == SiteLoginStatus::Declined && l.requested_by_view.as_deref() != Some(view.id.as_str()));

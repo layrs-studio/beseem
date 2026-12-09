@@ -1,7 +1,8 @@
 import type { Connector } from "@beseem/contracts";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { t } from "../i18n/index.ts";
-import { store, useStore } from "../state/store.ts";
+import { store } from "../state/store.ts";
+import { useJustConnected } from "./GoogleConnect.tsx";
 import { openExternal, reserveTab } from "../state/external.ts";
 import { Icon } from "./icons.tsx";
 import { Button, Dialog, ErrorNote, Spinner, errorMessage } from "./ui.tsx";
@@ -36,16 +37,22 @@ export function isMicrosoftAddress(address: string): boolean {
 }
 
 /** Opens Microsoft's sign-in page in the browser, then waits for the mailbox to show up. */
-export function ConnectOutlookDialog({ workspaceId, connectorId, onClose }: { workspaceId: string; connectorId: string | null; onClose: () => void }) {
+export function ConnectOutlookDialog({
+  workspaceId,
+  connectorId,
+  viewId = null,
+  onClose,
+}: {
+  workspaceId: string;
+  connectorId: string | null;
+  /** The view whose request card opened it: the new mailbox is allowed for it. */
+  viewId?: string | null;
+  onClose: () => void;
+}) {
   const [url, setUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const opened = useRef(new Date().toISOString());
-  // Microsoft's answer reaches the server: close as soon as the connector shows up.
-  const done = useStore((s) =>
-    Object.values(s.connectors).some(
-      (c) => c.workspaceId === workspaceId && isOutlook(c) && !c.service?.needsReconnect && c.updatedAt > opened.current && (!connectorId || c.id === connectorId),
-    ),
-  );
+  // Microsoft's answer reaches the server: close as soon as this sign-in shows up.
+  const { arm, done } = useJustConnected(workspaceId, isOutlook, connectorId);
   useEffect(() => {
     if (url && done) onClose();
   }, [url, done, onClose]);
@@ -53,8 +60,8 @@ export function ConnectOutlookDialog({ workspaceId, connectorId, onClose }: { wo
     setError(null);
     const tab = reserveTab();
     try {
-      opened.current = new Date().toISOString();
-      const result = await store.rpc.call("microsoft.connect", { workspaceId, connectorId });
+      arm();
+      const result = await store.rpc.call("microsoft.connect", { workspaceId, connectorId, viewId });
       setUrl(result.url);
       await openExternal(result.url, tab);
     } catch (e) {

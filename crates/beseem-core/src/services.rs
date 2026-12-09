@@ -41,6 +41,24 @@ pub struct ConnectedService {
     /// an app password: Microsoft refuses passwords over IMAP and SMTP.
     #[serde(default)]
     pub microsoft: bool,
+    /// When the user last signed in (or typed the password): tells a sign-in that just
+    /// went through from the connector's other updates (its runs).
+    #[serde(default)]
+    pub connected_at: Option<String>,
+}
+
+impl ConnectedService {
+    /// The default name of a built-in connection, with its account so that two
+    /// connections of the same kind tell apart ("Gmail · anne@gmail.com").
+    pub fn default_name(&self, gmail: bool) -> String {
+        let kind = match self.provider {
+            ServiceProvider::Google => "Google",
+            ServiceProvider::Mail if self.microsoft => "Outlook",
+            ServiceProvider::Mail if gmail => "Gmail",
+            ServiceProvider::Mail => "E-mail",
+        };
+        format!("{kind} · {}", self.account)
+    }
 }
 
 pub const GOOGLE_PRODUCTS: [&str; 3] = ["gmail", "drive", "calendar"];
