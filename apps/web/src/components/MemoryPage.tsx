@@ -1,6 +1,6 @@
-import type { ChangeOp, EdgeKind, EntityKind, MemoryAuthor, MemoryEdge, MemoryHistoryEntry, MemoryNode, Workspace } from "@beseem/contracts";
+import type { ChangeOp, ConsolidationAction, ConsolidationActivity, EdgeKind, EntityKind, MemoryAuthor, MemoryEdge, MemoryHistoryEntry, MemoryNode, Workspace } from "@beseem/contracts";
 import { useEffect, useMemo, useState } from "react";
-import { dateTimeFormat, t, type Key } from "../i18n/index.ts";
+import { dateTimeFormat, isKey, t, tn, type Key } from "../i18n/index.ts";
 import { newId, run, store, useStore, type MemoryData } from "../state/store.ts";
 import { Icon } from "./icons.tsx";
 import { GraphLegend, MemoryGraph } from "./MemoryGraph.tsx";
@@ -744,12 +744,158 @@ function TreeTab({ workspace, data }: { workspace: Workspace; data: MemoryData }
   );
 }
 
+/** The current time, ticking every second while `on`. */
+function useNow(on: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!on) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [on]);
+  return now;
+}
+
+/** "12 s", "3 min" since `at`. */
+function elapsed(at: string, now: number): string {
+  const seconds = Math.max(0, Math.round((now - Date.parse(at)) / 1000));
+  return seconds < 60 ? t("memory.act.seconds", { count: seconds }) : t("memory.act.minutes", { count: Math.floor(seconds / 60) });
+}
+
+type ManyBase =
+  | "memory.act.readMany"
+  | "memory.act.historyMany"
+  | "memory.act.updateMany"
+  | "memory.act.createMany"
+  | "memory.act.moveMany"
+  | "memory.act.deleteMany"
+  | "memory.act.restoreMany"
+  | "memory.act.linkMany";
+
+/** « Lecture de « X » » for one named node, else « Lecture de 3 nœuds ». */
+function nodesText(a: ConsolidationAction, one: Key, many: ManyBase): string {
+  const count = Math.max(a.count, a.titles.length);
+  const [title] = a.titles;
+  return count <= 1 && title !== undefined ? t(one, { title }) : tn(many, count);
+}
+
+const WRITE_TEXTS: Record<string, [Key, ManyBase]> = {
+  create: ["memory.act.createOne", "memory.act.createMany"],
+  move: ["memory.act.moveOne", "memory.act.moveMany"],
+  delete: ["memory.act.deleteOne", "memory.act.deleteMany"],
+  restore: ["memory.act.restoreOne", "memory.act.restoreMany"],
+  link: ["memory.act.linkOne", "memory.act.linkMany"],
+  unlink: ["memory.act.linkOne", "memory.act.linkMany"],
+};
+
+/** What a consolidation's tool call does, in a few words, from what the server saw. */
+function actionText(a: ConsolidationAction): string {
+  switch (a.tool) {
+    case "memory_search":
+      return t("memory.act.search", { query: a.keywords.join(" ") });
+    case "memory_get":
+      return nodesText(a, "memory.act.readOne", "memory.act.readMany");
+    case "memory_tree":
+      return a.count === 0 ? t("memory.act.tree") : nodesText(a, "memory.act.readOne", "memory.act.readMany");
+    case "memory_history":
+      return a.count === 0 ? t("memory.act.historyAll") : nodesText(a, "memory.act.historyOne", "memory.act.historyMany");
+    case "memory_deleted":
+      return t("memory.act.deleted");
+    case "memory_write": {
+      const [from] = a.titles;
+      if (a.op === "merge" && a.target) {
+        return a.count <= 1 && from !== undefined
+          ? t("memory.act.mergeOne", { from, into: a.target })
+          : tn("memory.act.mergeMany", Math.max(a.count, 1), { into: a.target });
+      }
+      const [one, many] = WRITE_TEXTS[a.op ?? ""] ?? ["memory.act.updateOne", "memory.act.updateMany"];
+      return nodesText(a, one, many);
+    }
+    case "memory_entity":
+      return a.titles[0] ? t("memory.act.entity", { title: a.titles[0] }) : t("tool.memory_entity");
+    case "connector_list":
+      return t("memory.act.connectors");
+    case "connector_run": {
+      const action = a.action ?? "";
+      const connector = a.connector ?? t("memory.act.aConnection");
+      if (action.includes("search") || action.endsWith("_list")) return t("memory.act.checkSearch", { connector });
+      if (action.includes("read") || action.endsWith("_get")) {
+        return action.includes("mail") ? tn("memory.act.readMail", a.count) : t("memory.act.checkRead", { connector });
+      }
+      return t("memory.act.check", { connector });
+    }
+    case "source_list":
+      return t("memory.act.sources");
+    case "source_read":
+      return a.titles[0] ? t("memory.act.source", { title: a.titles[0] }) : t("tool.source_read");
+    case "consolidation_done":
+      return t("memory.act.done");
+    default: {
+      const key = `tool.${a.tool}`;
+      return isKey(key) ? t(key) : a.tool;
+    }
+  }
+}
+
+/** A running consolidation: its step, what it does now (live), and its last actions. */
+function ConsolidationProgress({ activity }: { activity: ConsolidationActivity }) {
+  const [open, setOpen] = useState(false);
+  const now = useNow(true);
+  const running = activity.recent.find((a) => a.finishedAt === null);
+  const counts: [Parameters<typeof tn>[0], number][] = [
+    ["memory.count.read", activity.reads],
+    ["memory.count.written", activity.writes],
+    ["memory.count.merged", activity.merged],
+    ["memory.count.searches", activity.searches],
+    ["memory.count.checks", activity.checks],
+  ];
+  return (
+    <>
+      <span className="row consolidation-running">
+        <Spinner />
+        {t("memory.consolidatingStepOf", { step: activity.turn, max: activity.maxTurns })}
+      </span>
+      <span className="consolidation-now">
+        <span className="consolidation-action">{running ? actionText(running) : t("memory.act.thinking")}</span>
+        <span className="muted">
+          {" · "}
+          {t("memory.act.since", { time: elapsed(running?.startedAt ?? activity.idleSince ?? activity.turnStartedAt, now) })}
+        </span>
+        <button type="button" className="consolidation-toggle" aria-expanded={open} title={t("memory.act.logHelp")} onClick={() => setOpen((o) => !o)}>
+          <Icon name={open ? "chevronDown" : "chevronRight"} size={13} />
+          {t("memory.act.log")}
+        </button>
+      </span>
+      {open && (
+        <div className="consolidation-log">
+          <ul>
+            {activity.recent.map((a) => (
+              <li key={a.id} className={a.failed ? "failed" : a.finishedAt === null ? "running" : undefined}>
+                <span className="consolidation-log-text">{actionText(a)}</span>
+                <span className="muted">
+                  {a.finishedAt === null ? t("memory.act.running") : a.failed ? t("memory.act.failed") : t("memory.act.ago", { time: elapsed(a.startedAt, now) })}
+                </span>
+              </li>
+            ))}
+          </ul>
+          <span className="small muted">
+            {counts
+              .filter(([, n]) => n > 0)
+              .map(([base, n]) => tn(base, n))
+              .join(" · ")}
+          </span>
+        </div>
+      )}
+    </>
+  );
+}
+
 /** How many nodes, what waits for the consolidation, the last one, and the actions. */
 function MemoryStatus({ workspace, data, onClear }: { workspace: Workspace; data: MemoryData; onClear: () => void }) {
   const [asking, setAsking] = useState(false);
   const [models, setModels] = useState(false);
   const [error, act] = useAct();
-  const { current, last, lastDone, deletedChanges } = data.consolidation;
+  const { current, last, lastDone, deletedChanges, activity } = data.consolidation;
   const topics = Object.values(data.nodes).filter((n) => n.kind === "topic");
   const pending = topics.reduce((sum, n) => sum + n.changes, 0) + Object.values(deletedChanges).reduce((sum, n) => sum + n, 0);
   const busy = asking || current !== null;
@@ -766,7 +912,9 @@ function MemoryStatus({ workspace, data, onClear }: { workspace: Workspace; data
           <span className="stat-label">{t("memory.statPending", { count: pending })}</span>
         </div>
         <div className="stat stat-wide">
-          {current ? (
+          {current?.status === "running" && activity ? (
+            <ConsolidationProgress activity={activity} />
+          ) : current ? (
             <span className="row consolidation-running">
               <Spinner />
               {current.status !== "running"

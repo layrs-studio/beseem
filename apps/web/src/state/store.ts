@@ -8,6 +8,7 @@ import type {
   Source,
   DomainEvent,
   Item,
+  ConsolidationActivity,
   ConsolidationState,
   LoginState,
   MemoryEdge,
@@ -85,7 +86,7 @@ const initial: State = {
 };
 
 /** A server that does not consolidate yet sends none. */
-const noConsolidation: ConsolidationState = { current: null, last: null, lastDone: null, deletedChanges: {} };
+const noConsolidation: ConsolidationState = { current: null, last: null, lastDone: null, deletedChanges: {}, activity: null };
 
 const byId = <T extends { id: string }>(list: T[]) => Object.fromEntries(list.map((x) => [x.id, x]));
 
@@ -138,6 +139,7 @@ class AppStore {
       if (push.kind === "event") this.apply(push.envelope.event);
       else if (push.kind === "login") this.set({ logins: { ...this.state.logins, [push.state.loginId]: push.state } });
       else if (push.kind === "activity") this.applyActivity(push.update);
+      else if (push.kind === "consolidation_activity") this.applyConsolidationActivity(push.activity);
       else this.set({ runtimes: { ...this.state.runtimes, [push.progress.provider]: push.progress } });
     });
     this.rpc.connect();
@@ -166,6 +168,13 @@ class AppStore {
     if (run && !(run.status === "queued" || run.status === "running")) return;
     this.activities.set(update.runId, update.activity);
     if (run) this.runListeners.forEach((l) => l(run));
+  }
+
+  /** What a running consolidation is doing (only for the one the page shows as current). */
+  private applyConsolidationActivity(activity: ConsolidationActivity): void {
+    this.patchMemory(activity.workspaceId, (d) =>
+      d.consolidation.current?.id === activity.consolidationId ? { ...d, consolidation: { ...d.consolidation, activity } } : d,
+    );
   }
 
   /** A run was queued, started or ended, or its activity changed (for open canvases). */
@@ -233,7 +242,7 @@ class AppStore {
   async loadMemory(workspaceId: string): Promise<void> {
     const snap = await this.rpc.call("memory.snapshot", { workspaceId });
     this.set({
-      memory: { ...this.state.memory, [workspaceId]: { nodes: byId(snap.nodes), edges: byId(snap.edges), consolidation: snap.consolidation ?? noConsolidation } },
+      memory: { ...this.state.memory, [workspaceId]: { nodes: byId(snap.nodes), edges: byId(snap.edges), consolidation: snap.consolidation ? { ...snap.consolidation, activity: snap.consolidation.activity ?? null } : noConsolidation } },
     });
   }
 
@@ -348,7 +357,8 @@ class AppStore {
           const current = active ? c : d.consolidation.current?.id === c.id ? null : d.consolidation.current;
           const last = active ? d.consolidation.last : c;
           const lastDone = c.status === "done" ? c : d.consolidation.lastDone;
-          return { ...d, consolidation: { ...d.consolidation, current, last, lastDone } };
+          const activity = current && d.consolidation.activity?.consolidationId === current.id ? d.consolidation.activity : null;
+          return { ...d, consolidation: { ...d.consolidation, current, last, lastDone, activity } };
         });
         return;
       }

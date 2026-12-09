@@ -8,6 +8,7 @@ import type {
   Source,
   Command,
   CommandResult,
+  ConsolidationActivity,
   IngestRequest,
   SiteLogin,
   LoginState,
@@ -36,6 +37,8 @@ export interface ConsolidationState {
   lastDone: MemoryConsolidation | null;
   /** Deleted nodes (not shown) and their changes waiting for the next consolidation. */
   deletedChanges: Record<string, number>;
+  /** What the running consolidation is doing now (pushed live afterwards). */
+  activity: ConsolidationActivity | null;
 }
 
 /** Everything the memory page shows for a workspace. */

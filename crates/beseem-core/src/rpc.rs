@@ -135,6 +135,65 @@ pub struct RunActivityUpdate {
     pub activity: RunActivity,
 }
 
+/// What a running consolidation is doing, from its tool calls (kept in memory by the
+/// server while it runs, not in the event log; pushed at most about once a second).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ConsolidationActivity {
+    pub consolidation_id: String,
+    pub workspace_id: String,
+    /// The step (model turn) it is at, from 1, and the most it may take.
+    pub turn: u32,
+    pub max_turns: u32,
+    pub turn_started_at: String,
+    /// Since when no tool call runs (it waits for the model); null while one runs.
+    pub idle_since: Option<String>,
+    /// Its last tool calls, newest first, those running included (a few at most).
+    pub recent: Vec<ConsolidationAction>,
+    /// Tool calls made so far, and what those that succeeded did.
+    pub calls: u32,
+    /// Nodes opened (memory_get, memory_tree with ids).
+    pub reads: u32,
+    /// Nodes created or changed (merges: the node that stays).
+    pub writes: u32,
+    /// Nodes folded into another.
+    pub merged: u32,
+    /// memory_search calls.
+    pub searches: u32,
+    /// Reads at the source: connections and scheduled sources.
+    pub checks: u32,
+    /// When it started.
+    pub since: String,
+}
+
+/// One tool call of a consolidation, as structured data the page words.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ConsolidationAction {
+    /// Its number in the consolidation.
+    pub id: u32,
+    pub tool: String,
+    /// memory_search: its keywords.
+    pub keywords: Vec<String>,
+    /// Titles of the nodes it names (a few at most), or the lexicon entry, the source.
+    pub titles: Vec<String>,
+    /// How many nodes it names (memory_write: the nodes it changes; merge: those folded).
+    pub count: u32,
+    /// memory_write: the operation of all its changes, or "mixed".
+    pub op: Option<String>,
+    /// memory_write merge: the title of the node that stays.
+    pub target: Option<String>,
+    /// connector_run: the connector's name and the action id.
+    pub connector: Option<String>,
+    pub action: Option<String>,
+    pub started_at: String,
+    /// Null while it runs.
+    pub finished_at: Option<String>,
+    pub failed: bool,
+}
+
 impl From<&Run> for TaskRunInfo {
     fn from(run: &Run) -> Self {
         let items = run
@@ -222,4 +281,6 @@ pub enum ServerPush {
     Runtime { progress: RuntimeProgress },
     /// A task run's live activity (not in the event log).
     Activity { update: RunActivityUpdate },
+    /// A running consolidation's live activity (not in the event log).
+    ConsolidationActivity { activity: ConsolidationActivity },
 }

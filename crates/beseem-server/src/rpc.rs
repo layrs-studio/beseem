@@ -293,6 +293,7 @@ async fn connection(ctx: Ctx, socket: WebSocket) {
     let mut logins = app.accounts.subscribe_logins();
     let mut runtimes = app.runtimes.subscribe();
     let mut activities = app.orch.activity().subscribe();
+    let mut consolidations = app.orch.consolidation_activity().subscribe();
     let pushes = {
         let (conn, app) = (conn.clone(), app.clone());
         tokio::spawn(async move {
@@ -307,6 +308,7 @@ async fn connection(ctx: Ctx, socket: WebSocket) {
                     Ok(state) = logins.recv() => conn.notify(&ServerPush::Login { state }),
                     Ok(progress) = runtimes.recv() => conn.notify(&ServerPush::Runtime { progress }),
                     Ok(update) = activities.recv() => conn.notify(&ServerPush::Activity { update }),
+                    Ok(activity) = consolidations.recv() => conn.notify(&ServerPush::ConsolidationActivity { activity }),
                     // A client that fell behind catches up once its queue drains.
                     _ = tick.tick() => if conn.behind.load(Ordering::Relaxed) { conn.catch_up(&app).await },
                 }
@@ -572,7 +574,7 @@ async fn handle(app: &Arc<App>, conn: &Conn, method: &str, params: Value) -> Res
         }
         "memory.snapshot" => {
             let workspace_id = id_param(&params, "workspaceId")?;
-            app.orch.read(|s| crate::memory::snapshot(s, workspace_id))
+            crate::memory::live_snapshot(&app.orch, workspace_id)
         }
         "memory.consolidate" => {
             let workspace_id = id_param(&params, "workspaceId")?;

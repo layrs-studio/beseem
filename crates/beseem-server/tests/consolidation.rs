@@ -57,6 +57,10 @@ struct Script {
     done_at: usize,
     /// Each consolidation step: its prompt, the conversation it resumed and its model.
     steps: Vec<(String, Option<String>, String)>,
+    /// Tool calls made on the first step, after memory_history and memory_deleted.
+    calls: Vec<(&'static str, Value)>,
+    /// Held: the step waits for it after its calls.
+    hold: Option<Arc<tokio::sync::Mutex<()>>>,
 }
 
 /// Records every turn (kind, prompt) when it starts; turns then wait for `gate`.
@@ -90,6 +94,16 @@ impl ProviderAdapter for Scripted {
             if input.toolkit.kind() == ToolkitKind::Consolidation {
                 let history = input.toolkit.call("memory_history", json!({})).await.text;
                 let deleted = input.toolkit.call("memory_deleted", json!({})).await.text;
+                let (calls, hold) = {
+                    let mut s = script.lock().unwrap();
+                    (std::mem::take(&mut s.calls), s.hold.take())
+                };
+                for (name, args) in calls {
+                    input.toolkit.call(name, args).await;
+                }
+                if let Some(hold) = hold {
+                    let _waited = hold.lock().await;
+                }
                 let (changes, fail, stop) = {
                     let mut s = script.lock().unwrap();
                     s.seen = vec![input.prompt.clone(), history, deleted];
@@ -547,5 +561,97 @@ async fn the_consolidation_merges_through_its_tools_and_reads_connections_withou
     assert!(merged.ok, "{merged:?}");
     let change = h.app.orch.read(|s| s.memory_history(&ids[0])).into_iter().rev().find(|c| c.op == ChangeOp::Merge).unwrap();
     assert_eq!((change.by, change.target.as_deref()), (MemoryAuthor::User, Some(more[0].as_str())));
+    h.close().await;
+}
+
+#[tokio::test]
+async fn a_consolidation_shows_what_it_does_live_and_forgets_it_at_the_end() {
+    use futures::StreamExt;
+    use tokio_tungstenite::tungstenite::Message as Frame;
+    let Setup { h, script, .. } = scripted().await;
+    let server = beseem_server::serve(
+        h.app.clone(),
+        beseem_server::ServeOptions { host: "127.0.0.1".into(), port: 0, web_dir: None, allowed_origins: vec![], token: None },
+    )
+    .await
+    .unwrap();
+    let (ws, _) = h.setup_workspace("Travail").await;
+    let tools = agent_tools(&h, &ws);
+    let ids = write(
+        &tools,
+        json!([
+            { "op": "create", "title": "Revolut Business", "short": "Banque" },
+            { "op": "create", "title": "Revolut", "short": "Doublon" },
+            { "op": "create", "title": "Arcadia", "short": "Client" },
+        ]),
+    )
+    .await;
+    let hold = Arc::new(tokio::sync::Mutex::new(()));
+    {
+        let mut s = script.lock().unwrap();
+        s.calls = vec![
+            ("memory_search", json!({ "keywords": ["revolut", "paiement"] })),
+            ("memory_get", json!({ "ids": [ids[0]] })),
+            ("memory_get", json!({ "ids": [ids[0], ids[1], ids[2]] })),
+            ("memory_write", json!({ "changes": [{ "op": "merge", "into": ids[0], "merge": [ids[1]], "title": "Revolut Business", "short": "Banque" }] })),
+            ("memory_write", json!({ "changes": [{ "op": "update", "id": ids[0], "short": "Banque pro" }, { "op": "update", "id": ids[2], "short": "Client industriel" }] })),
+            // Refused: it counts as a call, for nothing else.
+            ("memory_write", json!({ "changes": [{ "op": "update", "id": "missing", "short": "x" }] })),
+        ];
+        s.hold = Some(hold.clone());
+    }
+    let url = format!("{}/ws?token={}", server.url.replace("http", "ws"), server.token);
+    let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    let held = hold.lock().await;
+    let queued = h.app.memory.consolidate(&ws).unwrap();
+    let live = || h.app.orch.consolidation_activity().get(&queued.id);
+    // memory_history, memory_deleted and the six calls above.
+    wait_for(|| live().is_some_and(|a| a.calls == 8)).await;
+    let a = live().unwrap();
+    assert_eq!((a.workspace_id.as_str(), a.turn, a.max_turns), (ws.as_str(), 1, memory::consolidation::MAX_TURNS));
+    assert_eq!((a.reads, a.writes, a.merged, a.searches, a.checks), (4, 3, 1, 1, 0), "{a:?}");
+    assert!(a.idle_since.is_some(), "no call runs: it waits for the model");
+    assert_eq!(a.recent.len(), 8);
+    let by_tool = |tool: &str| a.recent.iter().filter(|x| x.tool == tool).cloned().collect::<Vec<_>>();
+    let newest = &a.recent[0];
+    assert!(newest.tool == "memory_write" && newest.failed && newest.finished_at.is_some(), "newest first, refused: {newest:?}");
+    assert_eq!(by_tool("memory_search")[0].keywords, vec!["revolut", "paiement"]);
+    let gets = by_tool("memory_get");
+    assert_eq!((gets[1].titles.clone(), gets[1].count), (vec!["Revolut Business".to_string()], 1));
+    assert_eq!((gets[0].titles.len(), gets[0].count), (3, 3));
+    let writes = by_tool("memory_write");
+    let merge = &writes[2];
+    assert_eq!((merge.op.as_deref(), merge.titles.clone(), merge.target.as_deref()), (Some("merge"), vec!["Revolut".to_string()], Some("Revolut Business")));
+    let update = &writes[1];
+    assert_eq!((update.op.as_deref(), update.count, update.titles.clone()), (Some("update"), 2, vec!["Revolut Business".to_string(), "Arcadia".to_string()]));
+    assert!(!update.failed);
+    assert!(by_tool("memory_history")[0].finished_at.is_some());
+
+    // A page opened meanwhile gets it with the snapshot.
+    let snapshot = memory::live_snapshot(&h.app.orch, &ws);
+    let activity = &snapshot["consolidation"]["activity"];
+    assert_eq!((activity["consolidationId"].as_str(), activity["calls"].as_u64()), (Some(queued.id.as_str()), Some(8)), "{activity}");
+    assert_eq!(activity["recent"][0]["tool"], "memory_write");
+
+    // Clients get it pushed, throttled, the latest state last.
+    let mut pushed: Vec<Value> = Vec::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(1500);
+    while let Ok(Some(Ok(Frame::Text(t)))) = tokio::time::timeout_at(deadline, socket.next()).await {
+        let frame: Value = serde_json::from_str(&t).unwrap();
+        if frame["kind"] == "consolidation_activity" {
+            pushed.push(frame["activity"].clone());
+        }
+    }
+    assert!(!pushed.is_empty() && pushed.len() <= 4, "throttled: {pushed:?}");
+    let last_push = pushed.last().unwrap();
+    assert_eq!((last_push["workspaceId"].as_str(), last_push["calls"].as_u64()), (Some(ws.as_str()), Some(8)), "{last_push}");
+
+    // Once it ended, it is forgotten.
+    drop(held);
+    h.drain().await;
+    assert_eq!(last(&h, &ws).status, ConsolidationStatus::Done);
+    assert!(live().is_none());
+    assert!(memory::live_snapshot(&h.app.orch, &ws)["consolidation"]["activity"].is_null());
+    server.shutdown.cancel();
     h.close().await;
 }

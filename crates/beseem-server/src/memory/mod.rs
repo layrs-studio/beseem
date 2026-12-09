@@ -424,3 +424,12 @@ pub fn snapshot(store: &Store, workspace_id: &str) -> serde_json::Value {
         },
     })
 }
+
+/// The memory snapshot with what its running consolidation is doing now (kept in memory,
+/// not in the store), so a page opened or reloaded meanwhile shows it at once.
+pub fn live_snapshot(orch: &Orchestrator, workspace_id: &str) -> serde_json::Value {
+    let (mut snap, current) = orch.read(|s| (snapshot(s, workspace_id), s.memory_consolidation_active(workspace_id)));
+    let activity = current.and_then(|c| orch.consolidation_activity().get(&c.id));
+    snap["consolidation"]["activity"] = json!(activity);
+    snap
+}

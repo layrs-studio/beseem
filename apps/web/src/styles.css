@@ -3364,3 +3364,96 @@ input[type="checkbox"] {
   margin-top: 14px;
   margin-bottom: 0;
 }
+
+/* ---- memory: a running consolidation's live activity ------------------------ */
+
+.consolidation-now {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 4px;
+  min-width: 0;
+  max-width: 100%;
+  font-size: 13px;
+  color: var(--text-2);
+}
+
+.consolidation-action {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.consolidation-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 8px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.consolidation-toggle:hover {
+  color: var(--text);
+}
+
+.consolidation-toggle:focus-visible {
+  outline: 2px solid var(--focus);
+}
+
+.consolidation-log {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  margin-top: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+}
+
+.consolidation-log ul {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12.5px;
+}
+
+.consolidation-log li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--text-2);
+}
+
+.consolidation-log li.running {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.consolidation-log li.failed .consolidation-log-text {
+  color: var(--danger);
+}
+
+.consolidation-log-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.consolidation-log li > .muted {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}

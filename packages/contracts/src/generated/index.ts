@@ -23,6 +23,8 @@ export type { ConnectorEvent } from "./ConnectorEvent";
 export type { ConnectorManifest } from "./ConnectorManifest";
 export type { ConnectorRun } from "./ConnectorRun";
 export type { ConnectorRunStatus } from "./ConnectorRunStatus";
+export type { ConsolidationAction } from "./ConsolidationAction";
+export type { ConsolidationActivity } from "./ConsolidationActivity";
 export type { ConsolidationStatus } from "./ConsolidationStatus";
 export type { ConsolidationTrigger } from "./ConsolidationTrigger";
 export type { DemoData } from "./DemoData";

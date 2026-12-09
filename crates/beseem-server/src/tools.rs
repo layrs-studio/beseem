@@ -842,11 +842,27 @@ impl ViewToolkit {
 
     pub async fn call(&self, name: &str, args: Value) -> ToolResult {
         let tracked = self.track_start(name, &args);
+        let consolidating = self.track_consolidation(name, &args);
         let result = self.call_untracked(name, args).await;
         if let Some(token) = tracked {
             self.orch.activity().finish(&self.run_id, token, !result.is_error);
         }
+        if let Some((id, token)) = consolidating {
+            self.orch.consolidation_activity().finish(&id, token, !result.is_error);
+        }
         result
+    }
+
+    /// A running consolidation's tool call, for its live activity (memory page).
+    fn track_consolidation(&self, name: &str, args: &Value) -> Option<(String, crate::activity::ActionToken)> {
+        let scope = self.consolidation.as_ref()?;
+        let workspace = self.memory.as_ref()?.workspace_id.clone();
+        let (action, counts) = self.orch.read(|s| {
+            let running = s.memory_consolidation(&scope.id).is_some_and(|c| c.status == ConsolidationStatus::Running);
+            running.then(|| crate::memory::consolidation::describe(s, &workspace, name, args))
+        })?;
+        let token = self.orch.consolidation_activity().start(&scope.id, action, counts)?;
+        Some((scope.id.clone(), token))
     }
 
     /// A task run's tool call, for its live activity (`tasks.active`).
