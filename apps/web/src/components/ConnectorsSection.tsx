@@ -3,7 +3,17 @@ import { useEffect, useMemo, useState } from "react";
 import { dateTimeFormat, t } from "../i18n/index.ts";
 import { navigate } from "../router.ts";
 import { store, useStore } from "../state/store.ts";
-import { ConnectGoogleCard, ConnectGoogleDialog, actionHelp, actionLabel, isGoogle, isMail, productsLabel } from "./GoogleConnect.tsx";
+import {
+  ConnectGoogleCard,
+  ConnectGoogleDialog,
+  actionHelp,
+  actionLabel,
+  connectionLabel,
+  isGoogle,
+  isMail,
+  productsLabel,
+  useGoogleStatus,
+} from "./GoogleConnect.tsx";
 import { ConfirmEachDialog } from "./Confirmations.tsx";
 import { ConnectMailCard, ConnectMailDialog } from "./MailConnect.tsx";
 import { ConnectOutlookCard, ConnectOutlookDialog, isOutlook } from "./OutlookConnect.tsx";
@@ -62,7 +72,7 @@ function ApproveDialog({ connector, onClose }: { connector: Connector; onClose: 
     }
   };
   return (
-    <Dialog title={t("connectors.approveTitle", { name: connector.name })} onClose={onClose}>
+    <Dialog title={t("connectors.approveTitle", { name: connectionLabel(connector) })} onClose={onClose}>
       <div className="stack">
         <p className="muted small">{t("connectors.approveIntro")}</p>
         {writes.length > 0 && (
@@ -119,7 +129,7 @@ function JournalDialog({ connector, onClose }: { connector: Connector; onClose: 
     return action ? actionLabel(connector, action) : id;
   };
   return (
-    <Dialog title={t("connectors.journalTitle", { name: connector.name })} onClose={onClose} wide>
+    <Dialog title={t("connectors.journalTitle", { name: connectionLabel(connector) })} onClose={onClose} wide>
       <ErrorNote error={error} />
       {runs === null ? (
         <Spinner />
@@ -144,6 +154,16 @@ function JournalDialog({ connector, onClose }: { connector: Connector; onClose: 
       )}
     </Dialog>
   );
+}
+
+/** The views of the workspace that may not use this connection (only when some may not). */
+function ViewsLine({ connector }: { connector: Connector }) {
+  const views = useStore((s) => s.views);
+  const barred = Object.values(views).filter(
+    (v) => !v.archivedAt && v.workspaceId === connector.workspaceId && v.connectorAccess.mode === "only" && !v.connectorAccess.connectorIds.includes(connector.id),
+  );
+  if (barred.length === 0) return null;
+  return <span className="muted small">{t("connectors.notAllowedIn", { views: barred.map((v) => v.title).join(", ") })}</span>;
 }
 
 function ConnectorCard({ connector, index }: { connector: Connector; index: number }) {
@@ -175,13 +195,13 @@ function ConnectorCard({ connector, index }: { connector: Connector; index: numb
       </span>
       <div className="stack tight grow">
         <div className="row gap wrap">
-          <strong className="login-label">{connector.name}</strong>
+          <strong className="login-label">{connectionLabel(connector)}</strong>
           <span className={`status-pill ${state.className}`}>{t(`connectors.status.${state.key}`)}</span>
           {!google && <span className="muted small">{t("connectors.version", { version: connector.version })}</span>}
         </div>
         <span className="muted small">
           {connector.service
-            ? `${connector.service.account} · ${productsLabel(connector.service.products)}`
+            ? productsLabel(connector.service.products)
             : login
               ? t("connectors.withLogin", { label: login.label, domain: login.domain })
               : connector.manifest.hosts.join(", ")}
@@ -197,6 +217,7 @@ function ConnectorCard({ connector, index }: { connector: Connector; index: numb
             );
           })}
         </div>
+        <ViewsLine connector={connector} />
         {connector.lastError && !connector.paused && <ErrorLine error={connector.lastError} />}
         <ErrorNote error={error} />
       </div>
@@ -269,7 +290,7 @@ function ConnectorCard({ connector, index }: { connector: Connector; index: numb
         />
       )}
       {dialog === "remove" && (
-        <Dialog title={t("connectors.deleteTitle", { name: connector.name })} onClose={() => setDialog(null)}>
+        <Dialog title={t("connectors.deleteTitle", { name: connectionLabel(connector) })} onClose={() => setDialog(null)}>
           <div className="stack">
             <p className="muted">{t("connectors.deleteConfirm")}</p>
             <div className="row end">
@@ -287,6 +308,38 @@ function ConnectorCard({ connector, index }: { connector: Connector; index: numb
   );
 }
 
+/**
+ * Once a workspace has a connection: one block to add another (a mailbox of any provider,
+ * Outlook included, or a Google account). Each kind can be connected several times.
+ */
+function AddConnectionCard({ workspaceId }: { workspaceId: string }) {
+  const google = useGoogleStatus();
+  const [open, setOpen] = useState<"mail" | "google" | null>(null);
+  return (
+    <article className="login-card service-offer">
+      <span className="login-mark service-mark">
+        <Icon name="plus" size={18} />
+      </span>
+      <div className="stack tight grow">
+        <strong className="login-label">{t("services.add")}</strong>
+        <span className="muted small">{t("services.addHint")}</span>
+      </div>
+      <div className="row gap wrap">
+        <Button size="sm" variant="primary" icon="inbox" onClick={() => setOpen("mail")}>
+          {t("services.addMail")}
+        </Button>
+        {google?.configured && (
+          <Button size="sm" icon="mail" onClick={() => setOpen("google")}>
+            {t("services.addGoogle")}
+          </Button>
+        )}
+      </div>
+      {open === "mail" && <ConnectMailDialog workspaceId={workspaceId} connectorId={null} initialAddress="" onClose={() => setOpen(null)} />}
+      {open === "google" && <ConnectGoogleDialog workspaceId={workspaceId} initial={[]} connectorId={null} onClose={() => setOpen(null)} />}
+    </article>
+  );
+}
+
 /** Built-in connectors (Google, mailboxes) of a workspace, on the Connections page. */
 export function ServicesSection({ workspaceId }: { workspaceId: string }) {
   const connectors = useStore((s) => s.connectors);
@@ -300,9 +353,15 @@ export function ServicesSection({ workspaceId }: { workspaceId: string }) {
         <h2>{t("services.title")}</h2>
         <span className="muted small">{t("services.intro")}</span>
       </div>
-      {list.some((c) => isMail(c) && !isOutlook(c)) ? null : <ConnectMailCard workspaceId={workspaceId} />}
-      {list.some(isOutlook) ? null : <ConnectOutlookCard workspaceId={workspaceId} />}
-      {list.some(isGoogle) ? null : <ConnectGoogleCard workspaceId={workspaceId} />}
+      {list.length === 0 ? (
+        <>
+          <ConnectMailCard workspaceId={workspaceId} />
+          <ConnectOutlookCard workspaceId={workspaceId} />
+          <ConnectGoogleCard workspaceId={workspaceId} />
+        </>
+      ) : (
+        <AddConnectionCard workspaceId={workspaceId} />
+      )}
       {list.map((connector, index) => (
         <ConnectorCard key={connector.id} connector={connector} index={index} />
       ))}

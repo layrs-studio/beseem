@@ -178,6 +178,9 @@ pub struct View {
     /// Actions of other views this view uses.
     #[serde(default)]
     pub uses: Vec<ActionLink>,
+    /// Which connections of the workspace this view may use (default: all of them).
+    #[serde(default)]
+    pub connector_access: crate::connectors::ConnectorAccess,
     pub created_at: String,
     pub updated_at: String,
     pub archived_at: Option<String>,

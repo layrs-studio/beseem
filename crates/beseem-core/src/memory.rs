@@ -17,6 +17,7 @@ pub struct MemoryModel {
     pub memory_nodes: HashMap<String, crate::memory_graph::MemoryNode>,
     pub memory_edges: HashMap<String, crate::memory_graph::MemoryEdge>,
     pub memory_history: Vec<crate::memory_graph::MemoryChange>,
+    pub connectors: HashMap<String, crate::connectors::Connector>,
 }
 
 impl MemoryModel {
@@ -30,6 +31,12 @@ impl MemoryModel {
             }
             DomainEvent::AccountRemoved { account_id } => {
                 self.accounts.remove(account_id);
+            }
+            DomainEvent::ConnectorUpserted { connector } => {
+                self.connectors.insert(connector.id.clone(), connector.clone());
+            }
+            DomainEvent::ConnectorRemoved { connector_id } => {
+                self.connectors.remove(connector_id);
             }
             DomainEvent::ViewUpserted { view } => {
                 self.views.insert(view.id.clone(), view.clone());
@@ -62,8 +69,6 @@ impl MemoryModel {
             DomainEvent::ViewVersionAdded { .. } | DomainEvent::ViewStoreChanged { .. } | DomainEvent::LoginUpserted { .. }
             | DomainEvent::MemoryConsolidationUpserted { .. }
             | DomainEvent::LoginRemoved { .. }
-            | DomainEvent::ConnectorUpserted { .. }
-            | DomainEvent::ConnectorRemoved { .. }
             | DomainEvent::ConnectorRunRecorded { .. }
             | DomainEvent::ConnectorConfirmationUpserted { .. }
             | DomainEvent::ConnectorEventsDetected { .. }
@@ -111,6 +116,9 @@ impl ReadModel for MemoryModel {
     }
     fn views_in_workspace(&self, workspace_id: &str) -> Vec<View> {
         self.views.values().filter(|v| v.workspace_id == workspace_id).cloned().collect()
+    }
+    fn connector(&self, id: &str) -> Option<crate::connectors::Connector> {
+        self.connectors.get(id).cloned()
     }
     fn memory_node(&self, id: &str) -> Option<crate::memory_graph::MemoryNode> {
         self.memory_nodes.get(id).cloned()

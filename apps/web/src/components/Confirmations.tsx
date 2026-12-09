@@ -2,7 +2,7 @@ import type { Connector, ConnectorConfirmation } from "@beseem/contracts";
 import { useMemo, useState } from "react";
 import { isKey, t } from "../i18n/index.ts";
 import { store, useStore } from "../state/store.ts";
-import { actionHelp, actionLabel } from "./GoogleConnect.tsx";
+import { actionHelp, actionLabel, connectionLabel } from "./GoogleConnect.tsx";
 import { Icon } from "./icons.tsx";
 import { Button, Dialog, ErrorNote, errorMessage } from "./ui.tsx";
 
@@ -50,8 +50,8 @@ function ConfirmationDialog({ confirmation, connector }: { confirmation: Connect
       <div className="stack">
         <p className="muted small">
           {view
-            ? t("confirm.introView", { connector: connector?.name ?? "", view: view.title })
-            : t("confirm.intro", { connector: connector?.name ?? "" })}
+            ? t("confirm.introView", { connector: connector ? connectionLabel(connector) : "", view: view.title })
+            : t("confirm.intro", { connector: connector ? connectionLabel(connector) : "" })}
         </p>
         {help && <p className="small">{help}</p>}
         {fields.length > 0 && (
@@ -101,7 +101,7 @@ export function ConfirmEachDialog({ connector, onClose }: { connector: Connector
       (e) => setError(errorMessage(e)),
     );
   return (
-    <Dialog title={t("confirm.settingsTitle", { name: connector.name })} onClose={onClose}>
+    <Dialog title={t("confirm.settingsTitle", { name: connectionLabel(connector) })} onClose={onClose}>
       <div className="stack">
         <p className="muted small">{t("confirm.settingsIntro")}</p>
         <div className="stack tight">

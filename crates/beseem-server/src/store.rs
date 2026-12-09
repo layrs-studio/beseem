@@ -770,6 +770,10 @@ impl Store<'_> {
 }
 
 impl ReadModel for Store<'_> {
+    fn connector(&self, id: &str) -> Option<Connector> {
+        Store::connector(self, id)
+    }
+
     fn memory_node(&self, id: &str) -> Option<MemoryNode> {
         self.one("SELECT data FROM memory_nodes WHERE id = ?1", id)
     }

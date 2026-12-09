@@ -1,11 +1,20 @@
-import type { ActionImpl, Connector, Run, TaskDefinition, TaskTrigger, View, ViewTask, Workspace } from "@beseem/contracts";
-import { useEffect, useState } from "react";
+import type { ActionImpl, Connector, ConnectorAccess, Run, TaskDefinition, TaskTrigger, View, ViewTask, Workspace } from "@beseem/contracts";
+import { useEffect, useMemo, useState } from "react";
 import { dateTimeFormat, isKey, t, tm, tn, type Key } from "../i18n/index.ts";
+import { navigate } from "../router.ts";
 import { newId, run, store, useStore } from "../state/store.ts";
+import { connectionLabel, isGoogle, isMail, productsLabel } from "./GoogleConnect.tsx";
+import { Icon } from "./icons.tsx";
+import { isOutlook } from "./OutlookConnect.tsx";
 import { TaskModelPicker } from "./ModelPicker.tsx";
 import { Button, Dialog, ErrorNote, Select, Spinner, Tabs, errorMessage } from "./ui.tsx";
 
-type Tab = "tasks" | "actions" | "links" | "data";
+type Tab = "tasks" | "actions" | "links" | "connections" | "data";
+
+/** Whether a view may use a connection (every one of its workspace by default). */
+export function allows(access: ConnectorAccess, connectorId: string): boolean {
+  return access.mode === "all" || access.connectorIds.includes(connectorId);
+}
 
 export function triggerLabel(trigger: TaskTrigger): string {
   switch (trigger.kind) {
@@ -41,11 +50,11 @@ const eventsOf = (connector: Connector) =>
     ? CONNECTOR_EVENTS.filter(([, product]) => connector.service?.products.includes(product)).map(([kind]) => kind)
     : connector.manifest.events.map((e) => e.id);
 
-/** The workspace's (connector, event) pairs a task can listen to. */
-function useEventSources(workspaceId: string) {
+/** The (connector, event) pairs a task of this view can listen to: its allowed connections'. */
+function useEventSources(view: View) {
   const connectors = useStore((s) => s.connectors);
   return Object.values(connectors)
-    .filter((c) => c.workspaceId === workspaceId)
+    .filter((c) => c.workspaceId === view.workspaceId && allows(view.connectorAccess, c.id))
     .flatMap((c) => eventsOf(c).map((event) => ({ connector: c, event })));
 }
 
@@ -69,8 +78,9 @@ function LastRun({ last }: { last: Run | undefined }) {
   );
 }
 
-function TriggerFields({ value, onChange, workspaceId }: { value: TaskTrigger; onChange: (value: TaskTrigger) => void; workspaceId: string }) {
-  const sources = useEventSources(workspaceId);
+function TriggerFields({ value, onChange, view }: { value: TaskTrigger; onChange: (value: TaskTrigger) => void; view: View }) {
+  const sources = useEventSources(view);
+  const current = useStore((s) => (value.kind === "connector_event" ? s.connectors[value.connectorId] : undefined));
   const sourceKey = (connectorId: string, event: string) => `${connectorId}|${event}`;
   return (
     <div className="row wrap">
@@ -112,8 +122,12 @@ function TriggerFields({ value, onChange, workspaceId }: { value: TaskTrigger; o
               })),
               ...sources.map(({ connector, event }) => ({
                 value: sourceKey(connector.id, event),
-                label: `${eventLabel(event, connector)} · ${connector.service?.account ?? connector.name}`,
+                label: `${eventLabel(event, connector)} · ${connectionLabel(connector)}`,
               })),
+              // A connection the view may no longer use stays visible (it starts nothing).
+              ...(current && !sources.some(({ connector }) => connector.id === current.id)
+                ? [{ value: sourceKey(current.id, value.event), label: `${eventLabel(value.event, current)} · ${connectionLabel(current)} · ${t("connections.notAllowed")}` }]
+                : []),
             ]}
             onChange={(next) => {
               const [connectorId = "", event = ""] = next.split("|");
@@ -156,12 +170,12 @@ function TriggerFields({ value, onChange, workspaceId }: { value: TaskTrigger; o
 /** Label, instructions and trigger of a task, edited by hand. */
 function TaskForm({
   initial,
-  workspaceId,
+  view,
   onSave,
   onCancel,
 }: {
   initial: TaskDefinition;
-  workspaceId: string;
+  view: View;
   onSave: (task: TaskDefinition) => Promise<void>;
   onCancel: () => void;
 }) {
@@ -202,7 +216,7 @@ function TaskForm({
       </label>
       <div className="field">
         <span>{t("task.trigger")}</span>
-        <TriggerFields value={task.trigger} workspaceId={workspaceId} onChange={(trigger) => setTask({ ...task, trigger })} />
+        <TriggerFields value={task.trigger} view={view} onChange={(trigger) => setTask({ ...task, trigger })} />
       </div>
       <ErrorNote error={error} />
       <div className="row end">
@@ -288,7 +302,7 @@ function TaskCard({ view, workspace, task, last }: { view: View; workspace: Work
       {editing && (
         <TaskForm
           initial={definition}
-          workspaceId={view.workspaceId}
+          view={view}
           onCancel={() => setEditing(false)}
           onSave={async (next) => {
             await saveTask(view.id, next);
@@ -333,7 +347,7 @@ function TasksTab({ view, workspace }: { view: View; workspace: Workspace }) {
       {adding ? (
         <TaskForm
           initial={blank()}
-          workspaceId={view.workspaceId}
+          view={view}
           onCancel={() => setAdding(false)}
           onSave={async (task) => {
             await saveTask(view.id, task);
@@ -466,6 +480,103 @@ function LinksTab({ view }: { view: View }) {
   );
 }
 
+/** The kind of a connection, in the user's words. */
+function kindLabel(connector: Connector): string {
+  if (isOutlook(connector)) return t("outlook.name");
+  if (isMail(connector)) return t("mail.name");
+  if (isGoogle(connector)) return t("google.name");
+  return t("connections.site");
+}
+
+/** Which connections of the workspace this view (its AI, tasks and canvas) may use. */
+function ConnectionsTab({ view, onClose }: { view: View; onClose: () => void }) {
+  const connectors = useStore((s) => s.connectors);
+  const logins = useStore((s) => s.siteLogins);
+  const list = useMemo(
+    () =>
+      Object.values(connectors)
+        .filter((c) => c.workspaceId === view.workspaceId)
+        .sort((a, b) => Number(!a.service) - Number(!b.service) || connectionLabel(a).localeCompare(connectionLabel(b))),
+    [connectors, view.workspaceId],
+  );
+  const [error, setError] = useState<string | null>(null);
+  const access = view.connectorAccess;
+  const save = async (next: ConnectorAccess) => {
+    setError(null);
+    try {
+      await run({ type: "view.connections.set", commandId: newId("cmd"), viewId: view.id, access: next });
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  };
+  // Switching to "only these" starts from what the view may use now: nothing is lost.
+  const only = () => void save({ mode: "only", connectorIds: list.map((c) => c.id) });
+  const toggle = (id: string, on: boolean) => {
+    if (access.mode !== "only") return;
+    const ids = access.connectorIds.filter((x) => x !== id && list.some((c) => c.id === x));
+    void save({ mode: "only", connectorIds: on ? [...ids, id] : ids });
+  };
+  const detail = (c: Connector) => {
+    if (c.service) return productsLabel(c.service.products);
+    const login = c.loginId ? logins[c.loginId] : undefined;
+    return login ? t("connectors.withLogin", { label: login.label, domain: login.domain }) : c.manifest.hosts.join(", ");
+  };
+  return (
+    <div className="stack">
+      <p className="muted small">{t("connections.help")}</p>
+      <div className="stack tight">
+        <label className="row small">
+          <input type="radio" name="connector-access" checked={access.mode === "all"} onChange={() => void save({ mode: "all" })} />
+          {t("connections.all")}
+        </label>
+        <label className="row small">
+          <input type="radio" name="connector-access" checked={access.mode === "only"} onChange={only} />
+          {t("connections.only")}
+        </label>
+      </div>
+      {list.length === 0 ? (
+        <p className="empty">{t("connections.none")}</p>
+      ) : (
+        <ul className="task-list">
+          {list.map((c) => (
+            <li key={c.id} className="task-card">
+              <label className="row between wrap">
+                <span className="row gap">
+                  <input
+                    type="checkbox"
+                    disabled={access.mode === "all"}
+                    checked={allows(access, c.id)}
+                    onChange={(e) => toggle(c.id, e.target.checked)}
+                  />
+                  <span className="stack tight">
+                    <strong>{connectionLabel(c)}</strong>
+                    <span className="muted small">
+                      {connectionLabel(c).startsWith(kindLabel(c)) ? detail(c) : `${kindLabel(c)} · ${detail(c)}`}
+                    </span>
+                  </span>
+                </span>
+              </label>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div>
+        <button
+          type="button"
+          className="link-btn small"
+          onClick={() => {
+            onClose();
+            navigate({ name: "logins" });
+          }}
+        >
+          <Icon name="link" size={13} /> {t("connections.manage")}
+        </button>
+      </div>
+      <ErrorNote error={error} />
+    </div>
+  );
+}
+
 /** What the page saved (its store), and a way to empty it. */
 function DataTab({ view }: { view: View }) {
   const [count, setCount] = useState<number | null>(null);
@@ -524,10 +635,18 @@ function DataTab({ view }: { view: View }) {
 /** Tasks, exposed actions, links and data of a view, editable by hand. */
 export function ViewSettings({ view, workspace, onClose }: { view: View; workspace: Workspace; onClose: () => void }) {
   const [tab, setTab] = useState<Tab>("tasks");
+  const connectors = useStore((s) => s.connectors);
   const tabs: { id: Tab; label: string }[] = [
     { id: "tasks", label: t("viewSettings.tasks", { count: view.tasks.length }) },
     { id: "actions", label: t("viewSettings.actions", { count: view.actions.length }) },
     { id: "links", label: t("viewSettings.links", { count: view.uses.length }) },
+    {
+      id: "connections",
+      label:
+        view.connectorAccess.mode === "all"
+          ? t("viewSettings.connectionsAll")
+          : t("viewSettings.connections", { count: view.connectorAccess.connectorIds.filter((id) => connectors[id]).length }),
+    },
     { id: "data", label: t("viewSettings.data") },
   ];
   return (
@@ -536,6 +655,7 @@ export function ViewSettings({ view, workspace, onClose }: { view: View; workspa
       {tab === "tasks" && <TasksTab view={view} workspace={workspace} />}
       {tab === "actions" && <ActionsTab view={view} />}
       {tab === "links" && <LinksTab view={view} />}
+      {tab === "connections" && <ConnectionsTab view={view} onClose={onClose} />}
       {tab === "data" && <DataTab view={view} />}
     </Dialog>
   );

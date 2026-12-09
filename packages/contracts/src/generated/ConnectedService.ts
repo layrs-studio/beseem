@@ -22,4 +22,9 @@ needsReconnect: boolean,
  * A mailbox signed in with Microsoft (Outlook.com, Hotmail, Microsoft 365) instead of
  * an app password: Microsoft refuses passwords over IMAP and SMTP.
  */
-microsoft: boolean, };
+microsoft: boolean, 
+/**
+ * When the user last signed in (or typed the password): tells a sign-in that just
+ * went through from the connector's other updates (its runs).
+ */
+connectedAt: string | null, };

@@ -128,6 +128,7 @@ async fn the_ai_asks_for_a_login_and_never_sees_its_secrets() {
         ("login_request", json!({ "site": "pas un site", "label": "x", "reason": "x" })),
         ("login_list", json!({})),
         ("login_request", json!({ "site": "portail.exemple.fr", "label": "Portail", "reason": "Encore." })),
+        ("login_request", json!({ "site": "portail.exemple.fr", "label": "Portail (Anne)", "reason": "Le compte d'Anne.", "another": true })),
     ]);
     let h = harness_with(Some(adapters)).await;
     let (ws, _) = h.setup_workspace("Travail").await;
@@ -141,6 +142,7 @@ async fn the_ai_asks_for_a_login_and_never_sees_its_secrets() {
     assert_eq!(listed[0]["status"], "requested");
     let login_id = listed[0]["id"].as_str().unwrap().to_string();
     assert!(first[3].starts_with("OK A card already asks"), "{}", first[3]);
+    assert!(first[4].starts_with("OK A card already asks"), "another account waits for the card already shown: {}", first[4]);
     let cards: Vec<Item> = h.items("v1").into_iter().filter(|i| i.kind == ItemKind::LoginRequest).collect();
     assert_eq!(cards.len(), 1, "no duplicate card");
     let card = cards[0].clone();
@@ -175,8 +177,15 @@ async fn the_ai_asks_for_a_login_and_never_sees_its_secrets() {
     h.send("v1", "r2", "Et maintenant ?");
     h.drain().await;
     let second = results.lock().unwrap().clone();
-    assert!(second[4].starts_with("OK Already connected"), "{}", second[4]);
-    assert_eq!(h.items("v1").iter().filter(|i| i.kind == ItemKind::LoginRequest).count(), 1);
+    assert!(second[5].starts_with("OK Already connected") && second[5].contains("another: true"), "{}", second[5]);
+    // Another account on the same site: a second login, with its own card.
+    assert!(second[9].starts_with("OK A card now asks"), "{}", second[9]);
+    assert!(second[9].contains(&login_id), "the first login is listed: {}", second[9]);
+    let logins: Vec<SiteLogin> = h.app.orch.read(|s| s.logins()).into_iter().filter(|l| l.domain == "portail.exemple.fr").collect();
+    assert_eq!(logins.len(), 2);
+    let anne = logins.iter().find(|l| l.id != login_id).unwrap();
+    assert_eq!((anne.label.as_str(), anne.status), ("Portail (Anne)", SiteLoginStatus::Requested));
+    assert_eq!(h.items("v1").iter().filter(|i| i.kind == ItemKind::LoginRequest).count(), 2);
 
     assert!(h.app.logins.decline(&login_id).is_err(), "only a request can be declined");
     h.app.logins.remove(&login_id).unwrap();
@@ -256,5 +265,66 @@ async fn a_task_keeps_its_own_records_under_its_result_key() {
     assert!(task_turn[4].starts_with("OK"), "{}", task_turn[4]);
     let stored: Vec<String> = h.app.orch.read(|s| s.store_entries("v1")).into_iter().map(|e| e.key).collect();
     assert!(stored.contains(&"inbox".to_string()) && stored.contains(&"inbox/msg/1".to_string()));
+    h.close().await;
+}
+
+#[tokio::test]
+async fn a_view_lists_and_runs_only_the_connections_it_may_use() {
+    let script = "connector({ name: 'Portail', start: 'https://portail.exemple.fr/', hosts: ['portail.exemple.fr'], \
+                  actions: { invoices: { kind: 'read', label: 'Factures', description: 'x', run() { return []; } } } })";
+    let (adapters, results, _) = scripted(vec![
+        ("connector_list", json!({})),
+        ("connector_run", json!({ "id": "connector_a", "action": "invoices" })),
+        ("connector_read", json!({ "id": "connector_a" })),
+        ("source_list", json!({})),
+        ("source_read", json!({ "id": "from_a" })),
+        ("connector_save", json!({ "script": script })),
+    ]);
+    let h = harness_with(Some(adapters)).await;
+    let (ws, _) = h.setup_workspace("Travail").await;
+    for id in ["connector_a", "connector_b"] {
+        let saved = h
+            .app
+            .connectors
+            .save(beseem_server::connectors::service::SaveRequest { connector_id: Some(id.into()), view_id: None, workspace_id: ws.clone(), login_id: None, script: script.into(), author: "user".into() })
+            .unwrap();
+        h.app.connectors.set_paused(&saved.id, true).unwrap();
+    }
+    let source = SourceDefinition {
+        id: "from_a".into(),
+        label: "A".into(),
+        connector_id: "connector_a".into(),
+        action_id: "invoices".into(),
+        input: json!({}),
+        shape: SourceShape::List,
+        fields: vec![],
+        key: None,
+        every_minutes: 60,
+    };
+    h.app.sources.define(&ws, source).unwrap();
+    // The view is created with every connection, then limited to B.
+    h.create_view(&ws, "v1", "r1", "Factures");
+    h.drain().await;
+    let first = results.lock().unwrap().clone();
+    assert!(first[0].contains("connector_a") && first[0].contains("connector_b") && !first[0].contains("not allowed"), "{}", first[0]);
+    assert!(first[1].contains("paused"), "{}", first[1]);
+    assert!(first[3].contains("from_a"), "{}", first[3]);
+    // A connector its own AI saved is one it may use (all of them here).
+    assert_eq!(h.view("v1").connector_access, ConnectorAccess::All);
+
+    assert!(h.dispatch(json!({ "type": "view.connections.set", "viewId": "v1", "access": { "mode": "only", "connectorIds": ["connector_b"] } })).ok);
+    h.send("v1", "r2", "Encore");
+    h.drain().await;
+    let second = results.lock().unwrap()[6..].to_vec();
+    assert!(!second[0].contains("connector_a") && second[0].contains("connector_b"), "{}", second[0]);
+    assert!(second[0].contains("other connection(s) of the workspace are not allowed for this view"), "{}", second[0]);
+    for refused in [&second[1], &second[2], &second[4]] {
+        assert!(refused.starts_with("ERR") && refused.contains("may not use"), "{refused}");
+    }
+    assert!(!second[3].contains("from_a") && second[3].contains("1 other source"), "{}", second[3]);
+    // The connector saved in this turn is allowed for the view at once.
+    let saved = second[5].trim_start_matches("OK Saved connector ").split(' ').next().unwrap().to_string();
+    let access = h.view("v1").connector_access;
+    assert!(access.allows(&saved) && access.allows("connector_b") && !access.allows("connector_a"), "{access:?}");
     h.close().await;
 }

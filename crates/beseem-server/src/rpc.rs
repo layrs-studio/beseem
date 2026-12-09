@@ -381,6 +381,14 @@ fn id_param<'a>(params: &'a Value, key: &str) -> Result<&'a str> {
     Ok(value)
 }
 
+/// The optional `viewId` of a connection made from a view's request card.
+fn view_param(params: &Value) -> Result<Option<String>> {
+    match params.get("viewId") {
+        None | Some(Value::Null) => Ok(None),
+        Some(_) => Ok(Some(id_param(params, "viewId")?.to_string())),
+    }
+}
+
 /// How long `tasks.run` and `actions.call` wait for a task before answering "still running".
 const TASK_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
 
@@ -584,7 +592,7 @@ async fn handle(app: &Arc<App>, conn: &Conn, method: &str, params: Value) -> Res
         "sources.get" => {
             let view_id = id_param(&params, "viewId")?;
             let view = app.orch.read(|s| s.view(view_id)).ok_or_else(|| rpc_error("not_found", "View not found."))?;
-            let (source, data) = app.sources.read(&view.workspace_id, id_param(&params, "sourceId")?).map_err(|e| rpc_error("not_found", &e.to_string()))?;
+            let (source, data) = app.sources.read_for_view(&view, id_param(&params, "sourceId")?).map_err(|e| rpc_error("not_found", &e.to_string()))?;
             json!({ "data": data, "syncedAt": source.synced_at, "status": source.status, "error": source.last_error })
         }
         "sources.sync" => {
@@ -600,8 +608,12 @@ async fn handle(app: &Arc<App>, conn: &Conn, method: &str, params: Value) -> Res
         "connectors.watch" => {
             let view_id = id_param(&params, "viewId")?;
             let view = app.orch.read(|s| s.view(view_id)).ok_or_else(|| rpc_error("not_found", "View not found."))?;
+            let connector_id = id_param(&params, "connectorId")?;
+            if !view.connector_access.allows(connector_id) {
+                bail!(rpc_error("not_allowed", "This view may not use this connection."));
+            }
             app.connectors
-                .watch(&view.workspace_id, id_param(&params, "connectorId")?, str_param(&params, "event")?)
+                .watch(&view.workspace_id, connector_id, str_param(&params, "event")?)
                 .map_err(|e| rpc_error("refused", &e.to_string()))?;
             json!({ "ok": true })
         }
@@ -640,7 +652,7 @@ async fn handle(app: &Arc<App>, conn: &Conn, method: &str, params: Value) -> Res
                 serde_json::from_value(params.get("mailbox").cloned().unwrap_or_default()).map_err(|_| rpc_error("invalid_params", "Invalid mailbox."))?;
             let connector_id = params.get("connectorId").and_then(Value::as_str).map(str::to_string);
             let start = params.get("start").and_then(Value::as_bool).unwrap_or(false);
-            let connector = app.connectors.mail_connect_from_clipboard(id_param(&params, "workspaceId")?, &input, connector_id, start).await.map_err(|e| {
+            let connector = app.connectors.mail_connect_from_clipboard(id_param(&params, "workspaceId")?, &input, connector_id, view_param(&params)?, start).await.map_err(|e| {
                 let code = e.to_string();
                 if code.starts_with("mail_") {
                     rpc_error(&code, &code)
@@ -654,7 +666,7 @@ async fn handle(app: &Arc<App>, conn: &Conn, method: &str, params: Value) -> Res
             let input: crate::services::mail::MailInput =
                 serde_json::from_value(params.get("mailbox").cloned().unwrap_or_default()).map_err(|_| rpc_error("invalid_params", "Invalid mailbox."))?;
             let connector_id = params.get("connectorId").and_then(Value::as_str).map(str::to_string);
-            let connector = app.connectors.mail_connect(id_param(&params, "workspaceId")?, &input, connector_id).await.map_err(|e| {
+            let connector = app.connectors.mail_connect_in_view(id_param(&params, "workspaceId")?, &input, connector_id, view_param(&params)?).await.map_err(|e| {
                 let code = e.to_string();
                 if code.starts_with("mail_") {
                     rpc_error(&code, &code)
@@ -672,7 +684,7 @@ async fn handle(app: &Arc<App>, conn: &Conn, method: &str, params: Value) -> Res
             let connector_id = params.get("connectorId").and_then(Value::as_str).map(str::to_string);
             let url = app
                 .connectors
-                .microsoft_authorize(id_param(&params, "workspaceId")?, connector_id, &redirect)
+                .microsoft_authorize(id_param(&params, "workspaceId")?, connector_id, view_param(&params)?, &redirect)
                 .map_err(|e| rpc_error("refused", &e.to_string()))?;
             json!({ "url": url })
         }
@@ -684,7 +696,7 @@ async fn handle(app: &Arc<App>, conn: &Conn, method: &str, params: Value) -> Res
             let redirect = format!("{}/oauth/google", app.base_url());
             let url = app
                 .connectors
-                .google_authorize(id_param(&params, "workspaceId")?, &products, connector_id, &redirect)
+                .google_authorize(id_param(&params, "workspaceId")?, &products, connector_id, view_param(&params)?, &redirect)
                 .map_err(|e| rpc_error("refused", &e.to_string()))?;
             json!({ "url": url })
         }

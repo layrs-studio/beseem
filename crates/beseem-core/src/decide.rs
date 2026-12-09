@@ -29,6 +29,8 @@ pub trait ReadModel {
     fn memory_edges(&self, node_id: &str) -> Vec<MemoryEdge>;
     /// Tree nodes filed under `parent_id` (none: the top level), deleted ones included.
     fn memory_children(&self, workspace_id: &str, parent_id: Option<&str>) -> Vec<MemoryNode>;
+    /// A connector (website or built-in connection), whatever its workspace.
+    fn connector(&self, id: &str) -> Option<crate::connectors::Connector>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -432,6 +434,7 @@ pub fn decide(read: &impl ReadModel, command: &Command, now: &str) -> Result<Dec
                 tasks: Vec::new(),
                 actions: Vec::new(),
                 uses: Vec::new(),
+                connector_access: Default::default(),
                 created_at: now.into(),
                 updated_at: now.into(),
                 archived_at: None,
@@ -620,6 +623,7 @@ pub fn decide(read: &impl ReadModel, command: &Command, now: &str) -> Result<Dec
                     tasks,
                     actions,
                     uses: Vec::new(),
+                    connector_access: Default::default(),
                     created_at: now.into(),
                     updated_at: now.into(),
                     archived_at: None,
@@ -776,6 +780,19 @@ pub fn decide(read: &impl ReadModel, command: &Command, now: &str) -> Result<Dec
             };
             link.approved = c.approved;
             upsert_view(&mut d, View { uses, ..view }, now);
+        }
+        Command::ViewConnectionsSet(c) => {
+            let view = live_view(read, &c.view_id)?;
+            if let crate::connectors::ConnectorAccess::Only { connector_ids } = &c.access {
+                // Connections of the view's own workspace only.
+                if connector_ids.iter().any(|id| read.connector(id).is_none_or(|k| k.workspace_id != view.workspace_id)) {
+                    return reject("connector_not_found");
+                }
+            }
+            if view.connector_access == c.access {
+                return Ok(d);
+            }
+            upsert_view(&mut d, View { connector_access: c.access.clone(), ..view }, now);
         }
         Command::MemoryFactSave(c) => {
             live_workspace(read, &c.workspace_id)?;

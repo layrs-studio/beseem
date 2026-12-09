@@ -214,18 +214,57 @@ impl ConnectorService {
     }
 
     /// The Google consent page for a workspace (or to sign in again for a connector).
-    pub fn google_authorize(&self, workspace_id: &str, products: &[String], connector_id: Option<String>, redirect_uri: &str) -> Result<String> {
+    /// `view_id`: the view whose card asks for it (the connection is then allowed for it).
+    pub fn google_authorize(&self, workspace_id: &str, products: &[String], connector_id: Option<String>, view_id: Option<String>, redirect_uri: &str) -> Result<String> {
         let live = self.orch.read(|s| s.workspace(workspace_id)).is_some_and(|w| w.archived_at.is_none());
         if !live {
             bail!("invalid_workspace");
         }
+        self.check_view(workspace_id, view_id.as_deref())?;
+        let mut hint = None;
         if let Some(id) = &connector_id {
-            let ok = self.connector(id).is_some_and(|c| c.workspace_id == workspace_id && c.service.as_ref().is_some_and(|s| s.provider == ServiceProvider::Google));
+            let connector = self.connector(id).filter(|c| c.workspace_id == workspace_id);
+            let service = connector.and_then(|c| c.service).filter(|s| s.provider == ServiceProvider::Google).ok_or_else(|| anyhow!("not_found"))?;
+            hint = Some(service.account);
+        }
+        self.google.authorize_url(workspace_id, products, connector_id, view_id, redirect_uri, hint.as_deref())
+    }
+
+    /// A view given with a sign-in must be a live view of that workspace.
+    fn check_view(&self, workspace_id: &str, view_id: Option<&str>) -> Result<()> {
+        if let Some(view_id) = view_id {
+            let ok = self.orch.read(|s| s.view(view_id)).is_some_and(|v| v.archived_at.is_none() && v.workspace_id == workspace_id);
             if !ok {
                 bail!("not_found");
             }
         }
-        self.google.authorize_url(workspace_id, products, connector_id, redirect_uri)
+        Ok(())
+    }
+
+    /// A connection made from a view's own request card: allowed for that view when it
+    /// uses only some connections (in "all" mode it already is).
+    pub fn allow_for_view(&self, view_id: &str, connector: &Connector) -> Result<()> {
+        self.orch.commit(|s| {
+            let Some(view) = s.view(view_id).filter(|v| v.archived_at.is_none() && v.workspace_id == connector.workspace_id) else { return Ok(None) };
+            let Some(access) = view.connector_access.with(&connector.id) else { return Ok(None) };
+            let view = View { connector_access: access, updated_at: now_iso(), ..view };
+            Ok(Some(Commit::events(vec![DomainEvent::ViewUpserted { view }])))
+        })
+    }
+
+    /// The view a call comes from ("view:<id>", or "ai:<run id>" for an AI turn of a view).
+    pub fn caller_view(&self, caller: &str) -> Option<View> {
+        let (kind, id) = caller.split_once(':')?;
+        self.orch.read(|s| match kind {
+            "view" => s.view(id),
+            "ai" => s.run(id).and_then(|r| s.view(&r.view_id)),
+            _ => None,
+        })
+    }
+
+    /// The connections of a workspace a view may use (all of them in "all" mode).
+    pub fn for_view(&self, view: &View) -> Vec<Connector> {
+        self.for_workspace(&view.workspace_id).into_iter().filter(|c| view.connector_access.allows(&c.id)).collect()
     }
 
     /// Google's answer: creates (or renews) the workspace's Google connector for that
@@ -238,6 +277,7 @@ impl ConnectorService {
             bail!("no_product");
         }
         let workspace_id = signed_in.pending.workspace_id.clone();
+        let view_id = signed_in.pending.view_id.clone();
         let existing = match &signed_in.pending.connector_id {
             Some(id) => self.connector(id),
             None => self.for_workspace(&workspace_id).into_iter().find(|c| {
@@ -249,10 +289,18 @@ impl ConnectorService {
         self.logins.vault()?.set(&id, SecretField::OAuth, &signed_in.refresh_token)?;
         self.google.remember(&id, &signed_in);
         let manifest = beseem_core::services::google_manifest(&signed_in.scopes);
+        let service = ConnectedService {
+            provider: ServiceProvider::Google,
+            account: signed_in.account.clone(),
+            products,
+            needs_reconnect: false,
+            microsoft: false,
+            connected_at: Some(now.clone()),
+        };
         let connector = Connector {
             id: id.clone(),
             workspace_id,
-            name: "Google".into(),
+            name: service.default_name(false),
             login_id: None,
             version: 1,
             manifest,
@@ -264,34 +312,45 @@ impl ConnectorService {
             origin_view_id: None,
             repair_run_id: None,
             auto_repair_spent: false,
-            service: Some(ConnectedService { provider: ServiceProvider::Google, account: signed_in.account.clone(), products, needs_reconnect: false, microsoft: false }),
+            service: Some(service),
             confirm_each: existing.as_ref().map(|c| c.confirm_each.clone()).unwrap_or_else(|| vec!["gmail_send".into()]),
             created_at: existing.as_ref().map(|c| c.created_at.clone()).unwrap_or_else(|| now.clone()),
             updated_at: now,
         };
-        self.publish(connector)
+        let connector = self.publish(connector)?;
+        if let Some(view_id) = view_id {
+            self.allow_for_view(&view_id, &connector)?;
+        }
+        Ok(connector)
     }
 
     /// Connects a mailbox (IMAP and SMTP with an app password) to a workspace, or connects
     /// it again. The password is checked with the server, then kept in the vault only.
     /// Errors are codes (`mail_refused`, `mail_hosts_needed`…), translated by the app.
     pub async fn mail_connect(&self, workspace_id: &str, input: &MailInput, connector_id: Option<String>) -> Result<Connector> {
+        self.mail_connect_in_view(workspace_id, input, connector_id, None).await
+    }
+
+    /// The same, from a view's request card: the mailbox is then allowed for that view.
+    pub async fn mail_connect_in_view(&self, workspace_id: &str, input: &MailInput, connector_id: Option<String>, view_id: Option<String>) -> Result<Connector> {
         let mut settings = crate::services::mail::settings_for(input)?;
-        self.save_mailbox(workspace_id, &mut settings, connector_id).await
+        self.save_mailbox(workspace_id, &mut settings, connector_id, view_id).await
     }
 
     /// Checks a mailbox's settings with its servers, keeps them in the vault, and creates
     /// (or renews) its connector. Connecting again: the same mailbox only (its approvals
     /// were given for it).
-    async fn save_mailbox(&self, workspace_id: &str, settings: &mut MailSettings, connector_id: Option<String>) -> Result<Connector> {
+    async fn save_mailbox(&self, workspace_id: &str, settings: &mut MailSettings, connector_id: Option<String>, view_id: Option<String>) -> Result<Connector> {
         let live = self.orch.read(|s| s.workspace(workspace_id)).is_some_and(|w| w.archived_at.is_none());
         if !live {
             bail!("invalid_workspace");
         }
+        self.check_view(workspace_id, view_id.as_deref())?;
         let microsoft = settings.microsoft;
         let is_mail = |c: &Connector| c.workspace_id == workspace_id && c.service.as_ref().is_some_and(|s| s.provider == ServiceProvider::Mail);
         let address = settings.address.clone();
-        let same_account = |c: &Connector| c.service.as_ref().is_some_and(|s| s.account == address);
+        let same_account = |c: &Connector| c.service.as_ref().is_some_and(|s| s.account.eq_ignore_ascii_case(&address));
+        let gmail = settings.imap.host.eq_ignore_ascii_case("imap.gmail.com");
         if let Some(id) = &connector_id {
             let connector = self.connector(id).filter(|c| is_mail(c)).ok_or_else(|| anyhow!("not_found"))?;
             if !same_account(&connector) {
@@ -327,10 +386,18 @@ impl ConnectorService {
                 _ => {}
             }
             let now = now_iso();
+            let service = ConnectedService {
+                provider: ServiceProvider::Mail,
+                account: address.clone(),
+                products: vec![beseem_core::services::MAIL_PRODUCT.into()],
+                needs_reconnect: false,
+                microsoft,
+                connected_at: Some(now.clone()),
+            };
             let connector = Connector {
                 id: id.clone(),
                 workspace_id: workspace_id.into(),
-                name: if microsoft { "Outlook".into() } else { "E-mail".into() },
+                name: service.default_name(gmail),
                 login_id: None,
                 version: 1,
                 manifest: beseem_core::services::mail_manifest(),
@@ -342,13 +409,7 @@ impl ConnectorService {
                 origin_view_id: None,
                 repair_run_id: None,
                 auto_repair_spent: false,
-                service: Some(ConnectedService {
-                    provider: ServiceProvider::Mail,
-                    account: address.clone(),
-                    products: vec![beseem_core::services::MAIL_PRODUCT.into()],
-                    needs_reconnect: false,
-                    microsoft,
-                }),
+                service: Some(service),
                 confirm_each: latest.as_ref().map(|c| c.confirm_each.clone()).unwrap_or_else(|| vec!["mail_send".into()]),
                 created_at: latest.as_ref().map(|c| c.created_at.clone()).unwrap_or_else(|| now.clone()),
                 updated_at: now,
@@ -363,15 +424,20 @@ impl ConnectorService {
             }
             return Err(error);
         }
-        published.ok_or_else(|| anyhow!("not_found"))
+        let connector = published.ok_or_else(|| anyhow!("not_found"))?;
+        if let Some(view_id) = view_id {
+            self.allow_for_view(&view_id, &connector)?;
+        }
+        Ok(connector)
     }
 
     /// Microsoft's sign-in page for a workspace's Outlook mailbox (or to sign in again).
-    pub fn microsoft_authorize(&self, workspace_id: &str, connector_id: Option<String>, redirect_uri: &str) -> Result<String> {
+    pub fn microsoft_authorize(&self, workspace_id: &str, connector_id: Option<String>, view_id: Option<String>, redirect_uri: &str) -> Result<String> {
         let live = self.orch.read(|s| s.workspace(workspace_id)).is_some_and(|w| w.archived_at.is_none());
         if !live {
             bail!("invalid_workspace");
         }
+        self.check_view(workspace_id, view_id.as_deref())?;
         let hint = match &connector_id {
             Some(id) => {
                 let connector = self.connector(id).filter(|c| c.workspace_id == workspace_id).ok_or_else(|| anyhow!("not_found"))?;
@@ -380,7 +446,7 @@ impl ConnectorService {
             }
             None => None,
         };
-        self.mail.microsoft.authorize_url(workspace_id, connector_id, redirect_uri, hint.as_deref())
+        self.mail.microsoft.authorize_url(workspace_id, connector_id, view_id, redirect_uri, hint.as_deref())
     }
 
     /// Microsoft's answer: checks the mailbox with its token, then creates (or renews) its
@@ -389,7 +455,7 @@ impl ConnectorService {
         let signed_in = self.mail.microsoft.complete(state, code).await?;
         let servers = self.mail.microsoft.servers(signed_in.consumer);
         let mut settings = MailSettings::microsoft(signed_in.address.clone(), &signed_in.refresh_token, servers);
-        self.save_mailbox(&signed_in.pending.workspace_id, &mut settings, signed_in.pending.connector_id.clone()).await
+        self.save_mailbox(&signed_in.pending.workspace_id, &mut settings, signed_in.pending.connector_id.clone(), signed_in.pending.view_id.clone()).await
     }
 
     /// Keeps a mailbox's settings back in the vault when a call changed them (Microsoft's
@@ -406,7 +472,7 @@ impl ConnectorService {
     /// Connects a mailbox with the app password the user just copied (see
     /// `ClipboardWatch`): `start` begins watching, each later call connects once a new
     /// app password is in the clipboard. None while there is none yet.
-    pub async fn mail_connect_from_clipboard(&self, workspace_id: &str, input: &MailInput, connector_id: Option<String>, start: bool) -> Result<Option<Connector>> {
+    pub async fn mail_connect_from_clipboard(&self, workspace_id: &str, input: &MailInput, connector_id: Option<String>, view_id: Option<String>, start: bool) -> Result<Option<Connector>> {
         if start {
             self.clipboard.start().await;
             return Ok(None);
@@ -417,7 +483,7 @@ impl ConnectorService {
         }
         let Some(password) = self.clipboard.new_password().await else { return Ok(None) };
         let input = MailInput { password: password.to_string(), ..input.clone() };
-        let connector = self.mail_connect(workspace_id, &input, connector_id).await?;
+        let connector = self.mail_connect_in_view(workspace_id, &input, connector_id, view_id).await?;
         self.clipboard.clear(&password).await;
         Ok(Some(connector))
     }
@@ -611,6 +677,12 @@ impl ConnectorService {
     pub async fn call(&self, request: CallRequest) -> Result<CallOutcome> {
         let connector = self.connector(&request.connector_id).filter(|c| c.workspace_id == request.workspace_id);
         let connector = connector.ok_or_else(|| anyhow!("No connector {} in this workspace.", request.connector_id))?;
+        // A view (its canvas, its AI, its tasks) reaches only the connections it may use.
+        if let Some(view) = self.caller_view(&request.caller) {
+            if view.workspace_id != connector.workspace_id || !view.connector_access.allows(&connector.id) {
+                bail!("{}", not_allowed(&connector));
+            }
+        }
         let action = connector.manifest.actions.iter().find(|a| a.id == request.action_id).cloned();
         let action = action.ok_or_else(|| anyhow!("The connector has no action {}.", request.action_id))?;
         let started_at = now_iso();
@@ -882,7 +954,9 @@ impl ConnectorService {
             .filter(|r| r.status == ConnectorRunStatus::Failed)
             .find_map(|r| r.caller.strip_prefix("view:").map(str::to_string));
         let live = |view: &String| {
-            self.orch.read(|s| s.view(view)).is_some_and(|v| v.archived_at.is_none() && v.workspace_id == connector.workspace_id)
+            self.orch
+                .read(|s| s.view(view))
+                .is_some_and(|v| v.archived_at.is_none() && v.workspace_id == connector.workspace_id && v.connector_access.allows(&connector.id))
         };
         let view = view_id.map(str::to_string).into_iter().chain(failed_in).chain(connector.origin_view_id.clone()).find(live);
         let view = view.ok_or_else(|| anyhow!("no_view"))?;
@@ -963,6 +1037,23 @@ impl ConnectorService {
         }
         let report = run_action(self.logins.clone(), RunSpec { script, action: action.into(), input, hosts, login, timeout: RUN_TIMEOUT, profiles: Some(self.profiles.clone()) }).await;
         Ok(outcome(String::new(), report, false))
+    }
+}
+
+/// Why a view cannot use a connection, for its AI and its canvas.
+pub fn not_allowed(connector: &Connector) -> String {
+    format!(
+        "This view may not use the connection {} ({}): the user can allow it in the view's settings (Connections tab).",
+        connector.id,
+        connection_label(connector)
+    )
+}
+
+/// A connection as the user knows it: its name, with its account or login.
+pub fn connection_label(connector: &Connector) -> String {
+    match &connector.service {
+        Some(service) if !connector.name.contains(&service.account) => format!("{} · {}", connector.name, service.account),
+        _ => connector.name.clone(),
     }
 }
 
