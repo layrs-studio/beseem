@@ -181,9 +181,24 @@ pub struct View {
     /// Which connections of the workspace this view may use (default: all of them).
     #[serde(default)]
     pub connector_access: crate::connectors::ConnectorAccess,
+    /// Example entries a preset put in the store until real data arrives. Cleared (those
+    /// still untouched) once a connection feeding the view is reachable or one of its
+    /// tasks completes.
+    #[serde(default)]
+    pub demo_data: Option<DemoData>,
     pub created_at: String,
     pub updated_at: String,
     pub archived_at: Option<String>,
+}
+
+/// The example entries of an imported preset, kept until real data replaces them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct DemoData {
+    pub keys: Vec<String>,
+    /// When they were written: an entry updated since then holds real data and is kept.
+    pub written_at: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]

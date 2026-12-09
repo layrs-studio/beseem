@@ -253,6 +253,33 @@ impl Connector {
     }
 }
 
+impl Connector {
+    /// Connected: not paused by the user, and its service account (if any) needs no new sign-in.
+    pub fn is_connected(&self) -> bool {
+        !self.paused && !self.service.as_ref().is_some_and(|s| s.needs_reconnect)
+    }
+}
+
+/// Whether a connection brings real data to a view: the view may use it, it is connected
+/// and, when the view's tasks listen to connector events (`mail.new`…), it reports one of
+/// them. A view without such tasks is fed by any connection it may use.
+pub fn feeds_view(view: &crate::entities::View, connector: &Connector) -> bool {
+    use crate::tasks::{TaskTrigger, ANY_CONNECTOR};
+    if connector.workspace_id != view.workspace_id || !view.connector_access.allows(&connector.id) || !connector.is_connected() {
+        return false;
+    }
+    let listened: Vec<(&String, &String)> = view
+        .tasks
+        .iter()
+        .filter_map(|t| match &t.definition.trigger {
+            TaskTrigger::ConnectorEvent { connector_id, event, .. } => Some((connector_id, event)),
+            _ => None,
+        })
+        .collect();
+    let events = connector.events();
+    listened.is_empty() || listened.iter().any(|(id, event)| (*id == ANY_CONNECTOR || **id == connector.id) && events.contains(&event.as_str()))
+}
+
 /// Something that happened in a connector: a new e-mail, a changed calendar event…
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]

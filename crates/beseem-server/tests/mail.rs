@@ -471,6 +471,32 @@ async fn a_new_email_starts_the_tasks_listening_to_it_once() {
     h.close().await;
 }
 
+#[tokio::test]
+async fn a_deleted_view_no_longer_listens_to_new_emails() {
+    let fake: Shared = Arc::new(Mutex::new(Fake { password: PASSWORD.into(), ..Default::default() }));
+    let (imap, smtp) = (imap_server(fake.clone()).await, smtp_server(fake.clone()).await);
+    let h = harness().await;
+    let (ws, _) = h.setup_workspace("Compta").await;
+    let service = h.app.connectors.clone();
+    service.mail_connect(&ws, &mailbox(PASSWORD, imap, smtp), None).await.unwrap();
+    assert!(h.create_view(&ws, "v1", "r1", "Factures").ok);
+    h.drain().await;
+    let save = h.dispatch(json!({
+        "type": "view.task.save", "viewId": "v1", "author": "ai",
+        "task": { "id": "tout", "label": "Tout", "instructions": "Range.", "outputKey": "tout",
+                  "trigger": { "kind": "connector_event", "connectorId": "*", "event": "mail.new", "filter": "" },
+                  "model": { "mode": "fast" } }
+    }));
+    assert!(save.ok, "{save:?}");
+    assert_eq!(service.check_events().await, 0, "the first check notes where the inbox is");
+
+    assert!(h.dispatch(json!({ "type": "view.archive", "viewId": "v1" })).ok);
+    fake.lock().unwrap().arrived = vec![43, 44];
+    assert_eq!(service.check_events().await, 0);
+    assert!(h.app.orch.read(|s| s.last_task_runs("v1")).is_empty());
+    h.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_open_canvas_gets_new_emails_without_any_task() {
     let fake: Shared = Arc::new(Mutex::new(Fake { password: PASSWORD.into(), ..Default::default() }));

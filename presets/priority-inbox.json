@@ -75,7 +75,8 @@
     "nextStep": "Signer le contrat Altéa",
     "deadline": "2026-12-11",
     "analyzedAt": "2026-12-08T08:42:00+01:00"
-   }
+   },
+   "demo": true
   },
   {
    "key": "inbox/msg/demo:2",
@@ -95,7 +96,8 @@
     "nextStep": "Répondre à Marc sur l'arbitrage à présenter",
     "deadline": null,
     "analyzedAt": "2026-12-08T09:15:00+01:00"
-   }
+   },
+   "demo": true
   },
   {
    "key": "inbox/msg/demo:3",
@@ -115,7 +117,8 @@
     "nextStep": "Remplir et envoyer la grille de Julien",
     "deadline": "2026-12-18",
     "analyzedAt": "2026-12-07T16:20:00+01:00"
-   }
+   },
+   "demo": true
   },
   {
    "key": "inbox/msg/demo:4",
@@ -135,7 +138,8 @@
     "nextStep": "Répondre à Paul Delmas sur le déplacement",
     "deadline": null,
     "analyzedAt": "2026-12-07T11:05:00+01:00"
-   }
+   },
+   "demo": true
   },
   {
    "key": "inbox/msg/demo:5",
@@ -155,7 +159,8 @@
     "nextStep": "",
     "deadline": null,
     "analyzedAt": "2026-12-06T18:30:00+01:00"
-   }
+   },
+   "demo": true
   },
   {
    "key": "inbox/msg/demo:6",
@@ -175,7 +180,8 @@
     "nextStep": "",
     "deadline": null,
     "analyzedAt": "2026-12-08T06:00:00+01:00"
-   }
+   },
+   "demo": true
   },
   {
    "key": "inbox/msg/demo:7",
@@ -195,7 +201,8 @@
     "nextStep": "",
     "deadline": null,
     "analyzedAt": "2026-12-05T10:00:00+01:00"
-   }
+   },
+   "demo": true
   },
   {
    "key": "inbox/msg/demo:8",
@@ -215,7 +222,8 @@
     "nextStep": "Rappeler Hélène Roux",
     "deadline": null,
     "analyzedAt": "2026-12-04T14:40:00+01:00"
-   }
+   },
+   "demo": true
   },
   {
    "key": "inbox/handled/demo:8",
@@ -223,7 +231,8 @@
     "by": "reply",
     "at": "2026-12-05T09:10:00+01:00",
     "note": "Répondu le 05/12."
-   }
+   },
+   "demo": true
   },
   {
    "key": "inbox",
@@ -248,7 +257,8 @@
      }
     ],
     "open": []
-   }
+   },
+   "demo": true
   },
   {
    "key": "prefs",

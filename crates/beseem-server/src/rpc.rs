@@ -399,7 +399,8 @@ async fn handle(app: &Arc<App>, conn: &Conn, method: &str, params: Value) -> Res
             let snapshot = app.orch.read(|s| ShellSnapshot {
                 sequence,
                 workspaces: s.workspaces(),
-                views: s.views(),
+                // Archived views are deleted for the user.
+                views: s.views().into_iter().filter(|v| v.archived_at.is_none()).collect(),
                 accounts: s.accounts(),
                 logins: s.logins(),
                 connectors: s.connectors(),

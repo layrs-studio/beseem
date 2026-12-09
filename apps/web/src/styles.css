@@ -3338,3 +3338,15 @@ input[type="checkbox"] {
     max-height: 40vh;
   }
 }
+
+/* Deleting a view, at the bottom of its settings */
+.danger-zone {
+  margin-top: 12px;
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
+}
+.danger-zone h3 {
+  color: var(--danger);
+  margin-top: 14px;
+  margin-bottom: 0;
+}

@@ -25,6 +25,7 @@ export type { ConnectorRun } from "./ConnectorRun";
 export type { ConnectorRunStatus } from "./ConnectorRunStatus";
 export type { ConsolidationStatus } from "./ConsolidationStatus";
 export type { ConsolidationTrigger } from "./ConsolidationTrigger";
+export type { DemoData } from "./DemoData";
 export type { DomainEvent } from "./DomainEvent";
 export type { EdgeKind } from "./EdgeKind";
 export type { EdgeStatus } from "./EdgeStatus";

@@ -27,6 +27,17 @@ impl Commit {
     }
 }
 
+/// Appends an event to the log and applies it to the projections.
+fn record(tx: &rusqlite::Transaction, store: &Store, at: &str, event: DomainEvent) -> Result<EventEnvelope> {
+    let sequence: i64 = tx.query_row(
+        "INSERT INTO events (at, type, payload) VALUES (?1, ?2, ?3) RETURNING sequence",
+        params![at, event.type_name(), serde_json::to_string(&event)?],
+        |r| r.get(0),
+    )?;
+    store.apply(&event)?;
+    Ok(EventEnvelope { sequence: sequence as u64, at: at.into(), event })
+}
+
 type SignalHandler = Box<dyn Fn(Signal) + Send + Sync>;
 
 pub struct Orchestrator {
@@ -158,13 +169,15 @@ impl Orchestrator {
         }
         let mut envelopes = Vec::with_capacity(commit.events.len());
         for event in commit.events {
-            let sequence: i64 = tx.query_row(
-                "INSERT INTO events (at, type, payload) VALUES (?1, ?2, ?3) RETURNING sequence",
-                params![at, event.type_name(), serde_json::to_string(&event)?],
-                |r| r.get(0),
-            )?;
-            store.apply(&event)?;
-            envelopes.push(EventEnvelope { sequence: sequence as u64, at: at.clone(), event });
+            envelopes.push(record(&tx, &store, &at, event)?);
+        }
+        // Example data of presets goes once real data can arrive (same transaction).
+        let (writes, events) = crate::demo::cleanup(&store, envelopes.iter().map(|e| &e.event), &at);
+        for write in &writes {
+            store.write(write)?;
+        }
+        for event in events {
+            envelopes.push(record(&tx, &store, &at, event)?);
         }
         let now = now_ms();
         for effect in &commit.effects {

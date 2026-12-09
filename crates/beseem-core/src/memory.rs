@@ -120,6 +120,9 @@ impl ReadModel for MemoryModel {
     fn connector(&self, id: &str) -> Option<crate::connectors::Connector> {
         self.connectors.get(id).cloned()
     }
+    fn connectors_in_workspace(&self, workspace_id: &str) -> Vec<crate::connectors::Connector> {
+        self.connectors.values().filter(|c| c.workspace_id == workspace_id).cloned().collect()
+    }
     fn memory_node(&self, id: &str) -> Option<crate::memory_graph::MemoryNode> {
         self.memory_nodes.get(id).cloned()
     }

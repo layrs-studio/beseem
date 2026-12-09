@@ -29,12 +29,38 @@ pub struct ExportedView {
     pub actions: Vec<ActionDefinition>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Deserialize, TS)]
 #[ts(export)]
 pub struct ExportedEntry {
     pub key: String,
     #[ts(type = "unknown")]
     pub value: serde_json::Value,
+    /// Example data shown until real data arrives: not imported when a connection feeding
+    /// the view is already there, and cleared once one is (see [`crate::connectors::feeds_view`]).
+    #[serde(default)]
+    #[ts(optional)]
+    pub demo: Option<bool>,
+}
+
+/// By hand, to leave `demo` out of the file when it is not set (ts-rs reads no
+/// `skip_serializing_if`).
+impl Serialize for ExportedEntry {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut entry = serializer.serialize_struct("ExportedEntry", 2 + usize::from(self.demo.is_some()))?;
+        entry.serialize_field("key", &self.key)?;
+        entry.serialize_field("value", &self.value)?;
+        if let Some(demo) = self.demo {
+            entry.serialize_field("demo", &demo)?;
+        }
+        entry.end()
+    }
+}
+
+impl ExportedEntry {
+    pub fn is_demo(&self) -> bool {
+        self.demo == Some(true)
+    }
 }
 
 /// Shown in the catalog for presets.

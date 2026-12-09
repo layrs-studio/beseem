@@ -289,3 +289,45 @@ async fn a_canvas_sees_the_task_runs_of_its_view() {
     server.shutdown.cancel();
     h.close().await;
 }
+
+#[tokio::test]
+async fn a_deleted_view_stops_everything_and_leaves_the_lists() {
+    use beseem_core::RunStatus;
+    use chrono::TimeZone;
+    let h = harness().await;
+    let server = start(&h).await;
+    let (ws, _) = h.setup_workspace("Travail").await;
+    assert!(h.create_view(&ws, "v1", "r1", "Notes").ok);
+    assert!(h.create_view(&ws, "v2", "r2", "Autre").ok);
+    h.drain().await;
+    let save = |id: &str, instructions: &str, trigger: Value| {
+        let result = h.dispatch(json!({
+            "type": "view.task.save", "viewId": "v1", "author": "user",
+            "task": { "id": id, "label": "Tâche", "instructions": instructions, "input": {}, "outputKey": id,
+                      "trigger": trigger, "model": { "mode": "fast" } }
+        }));
+        assert!(result.ok, "{result:?}");
+    };
+    save("hourly", "Refresh.", json!({ "kind": "interval", "minutes": 60 }));
+    save("slow", "Take your time [slow]", json!({ "kind": "manual" }));
+    let mut client = connect(&server, None).await.unwrap();
+    client.call("store.set", json!({ "viewId": "v1", "key": "k", "value": 1 })).await;
+    assert!(h.dispatch(json!({ "type": "view.task.run", "viewId": "v1", "taskId": "slow", "runId": "t1" })).ok);
+    h.wait_run("t1", RunStatus::Running).await;
+
+    assert!(h.dispatch(json!({ "type": "view.archive", "viewId": "v1" })).ok);
+    // Its running task is stopped, its data is gone.
+    h.wait_run("t1", RunStatus::Interrupted).await;
+    assert!(h.app.orch.read(|s| s.store_entries("v1")).is_empty());
+    // Its scheduled tasks no longer start, and nothing more can run in it.
+    let ten = chrono::Local.with_ymd_and_hms(2026, 11, 25, 10, 0, 0).unwrap();
+    assert_eq!(h.app.schedule_tasks(ten), 0);
+    let refused = h.dispatch(json!({ "type": "view.task.run", "viewId": "v1", "taskId": "slow", "runId": "t2" }));
+    assert_eq!(refused.code.as_deref(), Some("view_archived"));
+    // It leaves the lists; the other view stays.
+    let snapshot = client.call("shell.snapshot", json!({})).await;
+    let ids: Vec<&str> = snapshot["views"].as_array().unwrap().iter().map(|v| v["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, vec!["v2"]);
+    server.shutdown.cancel();
+    h.close().await;
+}
