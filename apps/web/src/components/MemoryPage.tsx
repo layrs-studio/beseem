@@ -1,8 +1,9 @@
-import type { EdgeKind, EntityKind, MemoryAuthor, MemoryEdge, MemoryNode, Workspace } from "@beseem/contracts";
+import type { ChangeOp, EdgeKind, EntityKind, MemoryAuthor, MemoryEdge, MemoryHistoryEntry, MemoryNode, Workspace } from "@beseem/contracts";
 import { useEffect, useMemo, useState } from "react";
 import { dateTimeFormat, t, type Key } from "../i18n/index.ts";
 import { newId, run, store, useStore, type MemoryData } from "../state/store.ts";
 import { Icon } from "./icons.tsx";
+import { GraphLegend, MemoryGraph } from "./MemoryGraph.tsx";
 import { Button, Dialog, ErrorNote, IconButton, Spinner, Tabs, errorMessage } from "./ui.tsx";
 
 type Tab = "profile" | "lexicon" | "tree" | "review";
@@ -14,7 +15,23 @@ const AUTHOR_KEYS: Record<MemoryAuthor, Key> = {
   user: "memory.byYou",
   ai: "memory.byAi",
   ingest: "memory.byIngest",
-  cleanup: "memory.byCleanup",
+  consolidation: "memory.byConsolidation",
+};
+/** Who made a change, in a word (history). */
+const WHO_KEYS: Record<MemoryAuthor, Key> = {
+  user: "memory.who.user",
+  ai: "memory.who.ai",
+  ingest: "memory.who.ingest",
+  consolidation: "memory.who.consolidation",
+};
+const OP_KEYS: Record<ChangeOp, Key> = {
+  create: "memory.op.create",
+  edit: "memory.op.edit",
+  move: "memory.op.move",
+  delete: "memory.op.delete",
+  restore: "memory.op.restore",
+  link: "memory.op.link",
+  unlink: "memory.op.unlink",
 };
 const authorKey = (by: MemoryAuthor): Key => AUTHOR_KEYS[by];
 const relation = (edge: MemoryEdge) => (edge.kind === "related" && edge.label ? edge.label : t(`edge.${edge.kind}` as Key));
@@ -66,7 +83,7 @@ function Links({
             <li key={edge.id} className="row small">
               <span className="grow">
                 {outgoing ? relation(edge) : t("memory.linkedFrom", { relation: relation(edge) })}{" "}
-                {onOpen && other.kind === "topic" ? (
+                {onOpen ? (
                   <button className="link-btn small" onClick={() => onOpen(other.id)}>
                     <strong>{other.title}</strong>
                   </button>
@@ -472,7 +489,88 @@ function NodeDetail({ workspace, data, node, onOpen }: { workspace: Workspace; d
           </ul>
         </div>
       )}
+      <NodeHistory workspace={workspace} data={data} node={node} onOpen={onOpen} />
       <ErrorNote error={error} />
+    </div>
+  );
+}
+
+/** A node's changes since the last consolidation, and that consolidation's own. */
+function NodeHistory({ workspace, data, node, onOpen }: { workspace: Workspace; data: MemoryData; node: MemoryNode; onOpen: (id: string) => void }) {
+  const [entries, setEntries] = useState<MemoryHistoryEntry[] | null>(null);
+  const [shown, setShown] = useState<number | null>(null);
+  useEffect(() => {
+    let alive = true;
+    store.rpc
+      .call("memory.history", { workspaceId: workspace.id, nodeId: node.id })
+      .then((list) => alive && setEntries(list))
+      .catch(() => alive && setEntries([]));
+    return () => {
+      alive = false;
+    };
+  }, [workspace.id, node.id, node.updatedAt, node.changes]);
+  if (!entries || entries.length === 0) return null;
+  const title = (id: string | null) => (id ? (data.nodes[id]?.title ?? t("memory.goneNode")) : t("memory.topLevel"));
+  return (
+    <div className="stack tight">
+      <span className="muted small">{t("memory.history")}</span>
+      <ol className="history-list">
+        {[...entries].reverse().map((entry, i) => {
+          const { change } = entry;
+          const before = change.before;
+          const open = shown === i;
+          const target = change.target ? data.nodes[change.target] : undefined;
+          return (
+            <li key={`${change.at}-${i}`} className={`history-item ${entry.reviewed ? "reviewed" : ""}`}>
+              <div className="row wrap history-head">
+                <span className={`who-chip who-${change.by}`}>{t(WHO_KEYS[change.by])}</span>
+                <span className="history-op">{t(OP_KEYS[change.op])}</span>
+                {target && (
+                  <button className="link-btn small" onClick={() => onOpen(target.id)}>
+                    {target.title}
+                  </button>
+                )}
+                <span className="muted small grow">{dateTimeFormat.format(new Date(change.at))}</span>
+                {before && (
+                  <button className="link-btn small" aria-expanded={open} onClick={() => setShown(open ? null : i)}>
+                    {t(open ? "memory.hideBefore" : "memory.showBefore")}
+                  </button>
+                )}
+              </div>
+              {change.reason && <span className="small muted">{t("memory.reason", { reason: change.reason })}</span>}
+              {entry.reviewed && <span className="small muted">{t("memory.reviewedNote")}</span>}
+              {open && before && (
+                <div className="history-before small">
+                  {change.op === "move" ? (
+                    <span>{t("memory.wasUnder", { place: title(before.parentId) })}</span>
+                  ) : (
+                    <>
+                      <strong>{before.title}</strong>
+                      <p className="pre-line">{before.short}</p>
+                      {before.body && <p className="pre-line muted">{before.body}</p>}
+                    </>
+                  )}
+                </div>
+              )}
+            </li>
+          );
+        })}
+      </ol>
+    </div>
+  );
+}
+
+/** A lexicon entry opened from the graph. */
+function EntityPanel({ workspace, data, node, onOpen }: { workspace: Workspace; data: MemoryData; node: MemoryNode; onOpen: (id: string) => void }) {
+  return (
+    <div className="stack">
+      <div className="stack tight">
+        <span className="muted small">{t("memory.lexiconEntry", { kind: t(`entityKind.${node.entityKind ?? "other"}` as Key) })}</span>
+        <h2 className="topic-title">{node.title}</h2>
+        {node.aliases.length > 0 && <span className="muted small">{t("memory.aliases", { aliases: node.aliases.join(", ") })}</span>}
+      </div>
+      {node.body && <p className="topic-summary">{node.body}</p>}
+      <Links workspace={workspace} data={data} nodeId={node.id} onOpen={onOpen} />
     </div>
   );
 }
@@ -570,7 +668,7 @@ function TreeTab({ workspace, data }: { workspace: Workspace; data: MemoryData }
     const node = data.nodes[id];
     if (!node) return;
     setSelected(id);
-    setOpen((was) => new Set([...was, ...ancestors(data, node).map((a) => a.id)]));
+    if (node.kind === "topic") setOpen((was) => new Set([...was, ...ancestors(data, node).map((a) => a.id)]));
   };
 
   return (
@@ -580,19 +678,23 @@ function TreeTab({ workspace, data }: { workspace: Workspace; data: MemoryData }
       {nodes.length === 0 ? (
         <p className="empty">{t("memory.treeEmpty")}</p>
       ) : (
-        <div className="memory-split">
-          <div className="stack tight memory-tree">
+        <div className="knowledge-grid">
+          <nav className="stack tight memory-tree" aria-label={t("memory.treeLabel")}>
             <input className="input" placeholder={t("memory.search")} value={filter} onChange={(e) => setFilter(e.target.value)} />
             {needle ? (
-              <ul className="tree-list">
-                {matches.map((node) => (
-                  <li key={node.id}>
-                    <button className={`side-item ${current?.id === node.id ? "active" : ""}`} title={node.short} onClick={() => select(node.id)}>
-                      <span className="side-label">{node.title}</span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
+              matches.length === 0 ? (
+                <p className="muted small">{t("memory.noMatch")}</p>
+              ) : (
+                <ul className="tree-list">
+                  {matches.map((node) => (
+                    <li key={node.id}>
+                      <button className={`side-item ${current?.id === node.id ? "active" : ""}`} title={node.short} onClick={() => select(node.id)}>
+                        <span className="side-label">{node.title}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )
             ) : (
               <ul className="tree-list">
                 {roots.map((node) => (
@@ -609,14 +711,93 @@ function TreeTab({ workspace, data }: { workspace: Workspace; data: MemoryData }
                 ))}
               </ul>
             )}
-          </div>
+          </nav>
           {current && (
-            <div className="topic-detail" key={current.id}>
-              <NodeDetail workspace={workspace} data={data} node={current} onOpen={select} />
-            </div>
+            <section className="topic-detail" key={current.id} aria-live="polite">
+              {current.kind === "entity" ? (
+                <EntityPanel workspace={workspace} data={data} node={current} onOpen={select} />
+              ) : (
+                <NodeDetail workspace={workspace} data={data} node={current} onOpen={select} />
+              )}
+            </section>
+          )}
+          {current && (
+            <section className="graph-panel" aria-label={t("memory.graphTitle")}>
+              <div className="row between wrap">
+                <h3 className="graph-title">{t("memory.graphTitle")}</h3>
+              </div>
+              <MemoryGraph data={data} nodeId={current.id} onOpen={select} />
+              <GraphLegend />
+            </section>
           )}
         </div>
       )}
+    </div>
+  );
+}
+
+/** How many nodes, what waits for the consolidation, the last one, and the actions. */
+function MemoryStatus({ workspace, data, onClear }: { workspace: Workspace; data: MemoryData; onClear: () => void }) {
+  const [asking, setAsking] = useState(false);
+  const [error, act] = useAct();
+  const { current, last, lastDone, deletedChanges } = data.consolidation;
+  const topics = Object.values(data.nodes).filter((n) => n.kind === "topic");
+  const pending = topics.reduce((sum, n) => sum + n.changes, 0) + Object.values(deletedChanges).reduce((sum, n) => sum + n, 0);
+  const busy = asking || current !== null;
+  const date = (at: string | null) => (at ? dateTimeFormat.format(new Date(at)) : "");
+  return (
+    <div className="memory-status">
+      <div className="status-stats">
+        <div className="stat">
+          <span className="stat-value">{topics.length}</span>
+          <span className="stat-label">{t("memory.statNodes", { count: topics.length })}</span>
+        </div>
+        <div className="stat">
+          <span className="stat-value">{pending}</span>
+          <span className="stat-label">{t("memory.statPending", { count: pending })}</span>
+        </div>
+        <div className="stat stat-wide">
+          {current ? (
+            <span className="row consolidation-running">
+              <Spinner />
+              {t(current.status === "running" ? "memory.consolidating" : "memory.consolidationQueued")}
+            </span>
+          ) : lastDone ? (
+            <>
+              <span className="stat-label">{t("memory.lastConsolidation", { date: date(lastDone.finishedAt) })}</span>
+              <span className="status-summary">
+                {lastDone.reviewed === 0 ? t("memory.consolidationNothing") : lastDone.summary || t("memory.consolidationDone")}
+              </span>
+            </>
+          ) : (
+            <span className="stat-label">{t("memory.neverConsolidated")}</span>
+          )}
+          {!current && last?.status === "failed" && (
+            <span className="small error-text" title={last.error ?? ""}>
+              {t("memory.consolidationFailed", { date: date(last.finishedAt) })}
+            </span>
+          )}
+        </div>
+      </div>
+      <div className="row wrap status-actions">
+        <Button
+          variant="secondary"
+          icon={busy ? undefined : "sparkle"}
+          disabled={busy}
+          title={t("memory.consolidateHelp")}
+          onClick={() => {
+            setAsking(true);
+            void act(() => store.rpc.call("memory.consolidate", { workspaceId: workspace.id })).finally(() => setAsking(false));
+          }}
+        >
+          {busy && <Spinner />}
+          {t("memory.consolidate")}
+        </Button>
+        <Button variant="ghost" icon="trash" onClick={onClear}>
+          {t("memory.clear")}
+        </Button>
+      </div>
+      <ErrorNote error={error} />
     </div>
   );
 }
@@ -738,7 +919,7 @@ export function MemoryPage({ workspace }: { workspace: Workspace }) {
   ];
   return (
     <div className="memory-page page">
-      <div className="memory-inner">
+      <div className={`memory-inner ${tab === "tree" ? "wide" : ""}`}>
         <div className="page-head">
           <span className="page-icon">
             <Icon name="memory" size={22} />
@@ -747,10 +928,8 @@ export function MemoryPage({ workspace }: { workspace: Workspace }) {
             <h1>{t("memory.title", { workspace: workspace.name })}</h1>
             <span className="muted">{t("memory.intro")}</span>
           </div>
-          <Button variant="ghost" icon="trash" onClick={() => setClearing(true)}>
-            {t("memory.clear")}
-          </Button>
         </div>
+        <MemoryStatus workspace={workspace} data={data} onClear={() => setClearing(true)} />
         {clearing && <ClearMemory workspace={workspace} onClose={() => setClearing(false)} />}
         <Tabs tabs={tabs.map((x) => ({ id: x.id, label: t(x.key, { count: counts[x.id] }) }))} value={tab} onChange={setTab} />
         <div key={tab} className="page">

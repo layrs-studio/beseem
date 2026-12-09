@@ -1,7 +1,9 @@
-//! The memory of each workspace: retrieval (no AI), and the ingestion agent (the fast
-//! model with the memory tools, in the background, on one lane per workspace).
+//! The memory of each workspace: retrieval (no AI), the ingestion agent (the fast
+//! model with the memory tools, in the background, on one lane per workspace) and the
+//! daily consolidation (the balanced model, on the same lane).
 
 pub mod agent;
+pub mod consolidation;
 pub mod retrieval;
 
 use crate::mcp::McpGateway;
@@ -23,7 +25,7 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 /// How long one turn of the ingestion agent may take (it reads and writes the tree).
-const TURN_TIMEOUT: Duration = Duration::from_secs(900);
+pub const TURN_TIMEOUT: Duration = Duration::from_secs(900);
 
 /// How a turn of the agent ended.
 pub struct TurnOutcome {
@@ -69,6 +71,7 @@ impl ModelCaller {
         prompt: &str,
         resume: Option<String>,
         toolkit: Arc<ViewToolkit>,
+        timeout: Duration,
     ) -> Result<TurnOutcome> {
         let adapter = self.adapters.get(&account.provider).ok_or_else(|| anyhow!("provider unavailable"))?;
         let executable = self.accounts.executable(account.provider).await?;
@@ -122,7 +125,7 @@ impl ModelCaller {
             let text = order.last().and_then(|k| texts.get(k)).cloned().unwrap_or_default();
             TurnOutcome { session_id, text, failed }
         };
-        tokio::time::timeout(TURN_TIMEOUT, collect).await.map_err(|_| anyhow!("the memory agent did not finish in time"))
+        tokio::time::timeout(timeout, collect).await.map_err(|_| anyhow!("the memory agent did not finish in time"))
     }
 }
 
@@ -150,6 +153,20 @@ impl MemoryService {
 
     pub fn queue_ingest(&self, workspace_id: &str, request: IngestRequest) -> Result<String> {
         agent::queue(&self.orch, workspace_id, request)
+    }
+
+    fn consolidator(&self) -> consolidation::Consolidator<'_> {
+        consolidation::Consolidator { orch: &self.orch, models: &self.models }
+    }
+
+    /// Queues a consolidation of a workspace's memory now (or returns the one queued).
+    pub fn consolidate(&self, workspace_id: &str) -> Result<MemoryConsolidation> {
+        consolidation::queue(&self.orch, workspace_id, ConsolidationTrigger::Manual)
+    }
+
+    /// Queues the daily consolidations that are due at `now`.
+    pub fn schedule_consolidations(&self, now: chrono::DateTime<chrono::Local>) -> usize {
+        consolidation::schedule(&self.orch, now)
     }
 
     fn requeue(&self, effect: &EffectRow) {
@@ -205,6 +222,10 @@ pub struct EffectRouter {
     pub memory: Arc<MemoryService>,
 }
 
+fn consolidation_id(effect: &EffectRow) -> Option<String> {
+    effect.payload.get("consolidationId").and_then(|v| v.as_str()).map(str::to_string)
+}
+
 /// The workspace of a memory effect.
 fn effect_workspace(effect: &EffectRow) -> Option<String> {
     effect.payload.get("workspaceId").and_then(|v| v.as_str()).map(str::to_string)
@@ -222,14 +243,22 @@ impl EffectHandler for EffectRouter {
                     _ = cancel.cancelled() => bail!("stopped"),
                 }
             }
+            EffectKind::MemoryConsolidate => {
+                let (Some(workspace_id), Some(id)) = (effect_workspace(&effect), consolidation_id(&effect)) else { return Ok(()) };
+                let consolidator = self.memory.consolidator();
+                tokio::select! {
+                    result = consolidator.run(&workspace_id, &id) => result,
+                    _ = cancel.cancelled() => bail!("stopped"),
+                }
+            }
         }
     }
 
     async fn recover(&self, effect: EffectRow) {
         match effect.kind {
             EffectKind::RunStart => self.runs.recover(effect).await,
-            // Memory work can simply start again.
-            EffectKind::MemoryIngest => self.memory.requeue(&effect),
+            // Memory work can simply start again (a consolidation from the start).
+            EffectKind::MemoryIngest | EffectKind::MemoryConsolidate => self.memory.requeue(&effect),
         }
     }
 
@@ -239,6 +268,11 @@ impl EffectHandler for EffectRouter {
             EffectKind::MemoryIngest => {
                 if let Some(workspace_id) = effect_workspace(&effect) {
                     self.memory.give_up(&workspace_id, &error);
+                }
+            }
+            EffectKind::MemoryConsolidate => {
+                if let Some(id) = consolidation_id(&effect) {
+                    consolidation::fail(&self.memory.orch, &id, &error, 0);
                 }
             }
         }
@@ -333,5 +367,18 @@ pub fn snapshot(store: &Store, workspace_id: &str) -> serde_json::Value {
     nodes.extend(store.memory_nodes(workspace_id, NodeKind::Entity, 5000));
     nodes.extend(store.memory_nodes(workspace_id, NodeKind::Topic, 20_000).into_iter().filter(|n| n.deleted_at.is_none()));
     let edges = store.memory_all_edges(workspace_id, 10_000);
-    json!({ "workspaceId": workspace_id, "nodes": nodes, "edges": edges })
+    // Deleted nodes are not shown, but their changes wait for the consolidation too.
+    let deleted_changes: serde_json::Map<String, serde_json::Value> =
+        store.memory_tombstones(workspace_id).into_iter().map(|n| (n.id, json!(n.changes))).collect();
+    json!({
+        "workspaceId": workspace_id,
+        "nodes": nodes,
+        "edges": edges,
+        "consolidation": {
+            "current": store.memory_consolidation_active(workspace_id),
+            "last": store.memory_consolidation_last(workspace_id, false),
+            "lastDone": store.memory_consolidation_last(workspace_id, true),
+            "deletedChanges": deleted_changes,
+        },
+    })
 }

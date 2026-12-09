@@ -30,10 +30,11 @@ parentId: string | null,
  */
 sources: Array<SourceRef>, 
 /**
- * Changes recorded since the last cleanup (kept apart, see `MemoryChange`).
+ * Changes recorded since the last consolidation (kept apart, see `MemoryChange`).
+ * The consolidation's own changes are not counted: they are not for it to review.
  */
 changes: number, 
 /**
- * Deleted: hidden everywhere, kept with its history until a cleanup decides.
+ * Deleted: hidden everywhere, kept with its history until a consolidation decides.
  */
 deletedAt: string | null, createdBy: MemoryAuthor, createdAt: string, updatedAt: string, };

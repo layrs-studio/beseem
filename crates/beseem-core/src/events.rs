@@ -37,6 +37,9 @@ pub enum DomainEvent {
     /// Every node of these kinds was removed from the workspace's memory, with its links.
     #[serde(rename = "memory.cleared", rename_all = "camelCase")]
     MemoryCleared { workspace_id: String, kinds: Vec<crate::memory_graph::NodeKind> },
+    /// A consolidation of a workspace's memory was queued, started or ended.
+    #[serde(rename = "memory.consolidation.upserted")]
+    MemoryConsolidationUpserted { consolidation: crate::memory_graph::MemoryConsolidation },
     /// A login's record; never any secret.
     #[serde(rename = "login.upserted")]
     LoginUpserted { login: crate::logins::SiteLogin },
@@ -87,6 +90,7 @@ impl DomainEvent {
             DomainEvent::SourceRemoved { .. } => "source.removed",
             DomainEvent::MemoryEdgeRemoved { .. } => "memory.edge.removed",
             DomainEvent::MemoryCleared { .. } => "memory.cleared",
+            DomainEvent::MemoryConsolidationUpserted { .. } => "memory.consolidation.upserted",
         }
     }
 }

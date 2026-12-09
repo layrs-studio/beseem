@@ -11,7 +11,9 @@ import type {
   IngestRequest,
   SiteLogin,
   LoginState,
+  MemoryConsolidation,
   MemoryEdge,
+  MemoryHistoryEntry,
   MemoryNode,
   ModelOption,
   ProviderKind,
@@ -23,11 +25,24 @@ import type {
   ViewVersion,
 } from "./generated/index";
 
+/** The consolidations of a workspace's memory, as the memory page shows them. */
+export interface ConsolidationState {
+  /** The one queued or running. */
+  current: MemoryConsolidation | null;
+  /** The latest that ended (done or failed). */
+  last: MemoryConsolidation | null;
+  /** The latest that succeeded. */
+  lastDone: MemoryConsolidation | null;
+  /** Deleted nodes (not shown) and their changes waiting for the next consolidation. */
+  deletedChanges: Record<string, number>;
+}
+
 /** Everything the memory page shows for a workspace. */
 export interface MemorySnapshot {
   workspaceId: string;
   nodes: MemoryNode[];
   edges: MemoryEdge[];
+  consolidation: ConsolidationState;
 }
 
 /** Request/response methods. Params and results are JSON. */
@@ -61,6 +76,10 @@ export interface RpcMethods {
   /** The presets shipped with Beseem. */
   "catalog.list": { params: Record<string, never>; result: CatalogEntry[] };
   "memory.snapshot": { params: { workspaceId: string }; result: MemorySnapshot };
+  /** Consolidates the workspace's memory now (or returns the consolidation already queued). */
+  "memory.consolidate": { params: { workspaceId: string }; result: MemoryConsolidation };
+  /** A node's changes since the last consolidation (and that consolidation's own), oldest first. */
+  "memory.history": { params: { workspaceId: string; nodeId: string }; result: MemoryHistoryEntry[] };
   /** Hands content to the workspace's memory: summarized and filed in the background. */
   /** Secrets go straight to the server's vault. Omitted: kept; "": removed. */
   "logins.save": {

@@ -174,6 +174,8 @@ impl App {
         self.executor.reconcile(|key| worker.status_of(key));
         let mut tasks = vec![self.worker.start()];
         self.schedule_tasks(chrono::Local::now());
+        // A daily consolidation missed while Beseem was closed runs now.
+        self.memory.schedule_consolidations(chrono::Local::now());
         let app = self.clone();
         tasks.push(tokio::spawn(async move {
             let mut ticks: u64 = 0;
@@ -186,6 +188,7 @@ impl App {
                 let worker = app.worker.clone();
                 app.executor.reconcile(|key| worker.status_of(key));
                 app.schedule_tasks(chrono::Local::now());
+                app.memory.schedule_consolidations(chrono::Local::now());
                 // Connector events: checked in the background, one check at a time.
                 let connectors = app.connectors.clone();
                 tokio::spawn(async move { connectors.check_events().await });

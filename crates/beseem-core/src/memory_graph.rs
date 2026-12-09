@@ -52,8 +52,8 @@ pub enum MemoryAuthor {
     Ai,
     /// The ingestion agent, from content it was given.
     Ingest,
-    /// The daily cleanup of the tree.
-    Cleanup,
+    /// The consolidation: the daily pass that reorganizes and improves the tree.
+    Consolidation,
 }
 
 /// Where an ingested item comes from. The content itself stays at the source.
@@ -107,10 +107,11 @@ pub struct MemoryNode {
     /// Tree nodes: the ingested items that fed it, latest last (at most `MAX_NODE_SOURCES`).
     #[serde(default)]
     pub sources: Vec<SourceRef>,
-    /// Changes recorded since the last cleanup (kept apart, see `MemoryChange`).
+    /// Changes recorded since the last consolidation (kept apart, see `MemoryChange`).
+    /// The consolidation's own changes are not counted: they are not for it to review.
     #[serde(default)]
     pub changes: u32,
-    /// Deleted: hidden everywhere, kept with its history until a cleanup decides.
+    /// Deleted: hidden everywhere, kept with its history until a consolidation decides.
     #[serde(default)]
     pub deleted_at: Option<String>,
     pub created_by: MemoryAuthor,
@@ -217,7 +218,7 @@ impl NodeState {
     }
 }
 
-/// One change of a tree node, kept until the next cleanup so it can see and undo it.
+/// One change of a tree node, kept until the next consolidation so it can see and undo it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
@@ -273,6 +274,95 @@ pub struct MemorySession {
     /// Characters sent and read in the conversation so far (prompts and tool results).
     pub chars: u64,
     pub started_at: String,
+}
+
+/// One change of a node's history, as the memory page shows it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct MemoryHistoryEntry {
+    pub change: MemoryChange,
+    /// Already seen by the last consolidation (its own changes): not waiting for the next.
+    pub reviewed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ConsolidationStatus {
+    Queued,
+    Running,
+    Done,
+    Failed,
+}
+
+impl ConsolidationStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ConsolidationStatus::Queued => "queued",
+            ConsolidationStatus::Running => "running",
+            ConsolidationStatus::Done => "done",
+            ConsolidationStatus::Failed => "failed",
+        }
+    }
+
+    /// Queued or running.
+    pub fn is_active(self) -> bool {
+        matches!(self, ConsolidationStatus::Queued | ConsolidationStatus::Running)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ConsolidationTrigger {
+    /// The daily pass, when something changed since the last one.
+    Daily,
+    /// Asked by the user.
+    Manual,
+}
+
+/// One consolidation of a workspace's tree: the balanced model goes back over what
+/// changed since the last one and reorganizes, merges, restructures and improves it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct MemoryConsolidation {
+    pub id: String,
+    pub workspace_id: String,
+    pub status: ConsolidationStatus,
+    pub trigger: ConsolidationTrigger,
+    pub queued_at: String,
+    #[serde(default)]
+    pub started_at: Option<String>,
+    #[serde(default)]
+    pub finished_at: Option<String>,
+    /// The model that did it.
+    #[serde(default)]
+    pub model: String,
+    /// What it did, in its own words (one line).
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub error: Option<String>,
+    /// Changes it was given to review.
+    #[serde(default)]
+    pub reviewed: u32,
+    /// Changes it made.
+    #[serde(default)]
+    pub changed: u32,
+    /// Deleted nodes it brought back.
+    #[serde(default)]
+    pub restored: u32,
+    /// Deleted nodes removed for good once it confirmed them.
+    #[serde(default)]
+    pub purged: u32,
+    #[serde(default)]
+    pub duration_ms: u32,
+    /// The last change of the history it was given (the review stops there).
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub through_seq: i64,
 }
 
 /// One id per (from, kind, to): a link proposed twice is the same link.

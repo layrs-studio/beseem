@@ -416,6 +416,13 @@ impl<'c> Store<'c> {
             DomainEvent::MemoryEdgeRemoved { edge_id, .. } => {
                 self.conn.execute("DELETE FROM memory_edges WHERE id = ?1", [edge_id])?;
             }
+            DomainEvent::MemoryConsolidationUpserted { consolidation: c } => {
+                self.conn.execute(
+                    "INSERT INTO memory_consolidations (id, workspace_id, status, queued_at, data) VALUES (?1, ?2, ?3, ?4, ?5) \
+                     ON CONFLICT(id) DO UPDATE SET status = excluded.status, data = excluded.data",
+                    params![c.id, c.workspace_id, c.status.as_str(), c.queued_at, json(c)],
+                )?;
+            }
         }
         Ok(())
     }
@@ -491,6 +498,20 @@ impl<'c> Store<'c> {
             Write::ClearMemoryWork { workspace_id } => {
                 self.conn.execute("DELETE FROM memory_ingests WHERE workspace_id = ?1 AND status = 'queued'", [workspace_id])?;
                 self.conn.execute("DELETE FROM memory_sessions WHERE workspace_id = ?1", [workspace_id])?;
+                // A consolidation under way stops writing; it reports itself failed when it ends.
+                self.conn.execute(
+                    "UPDATE memory_consolidations SET status = 'failed', \
+                     data = json_set(data, '$.status', 'failed', '$.error', 'The memory was cleared.') \
+                     WHERE workspace_id = ?1 AND status IN ('queued', 'running')",
+                    [workspace_id],
+                )?;
+            }
+            Write::SettleMemoryHistory { workspace_id, through_seq } => {
+                self.conn.execute("DELETE FROM memory_history WHERE workspace_id = ?1 AND seq <= ?2", params![workspace_id, through_seq])?;
+                self.conn.execute(
+                    "UPDATE memory_history SET reviewed = 1 WHERE workspace_id = ?1 AND json_extract(data, '$.by') = 'consolidation'",
+                    [workspace_id],
+                )?;
             }
         }
         Ok(())
@@ -628,9 +649,113 @@ impl Store<'_> {
         self.one("SELECT data FROM memory_sessions WHERE workspace_id = ?1", workspace_id)
     }
 
-    /// Changes of a node since the last cleanup, oldest first.
+    /// Changes of a node since the last consolidation, oldest first.
     pub fn memory_history(&self, node_id: &str) -> Vec<MemoryChange> {
         self.many("SELECT data FROM memory_history WHERE node_id = ?1 ORDER BY seq", [node_id])
+    }
+
+    /// A node's history as the memory page shows it, oldest first.
+    pub fn memory_history_entries(&self, node_id: &str) -> Vec<MemoryHistoryEntry> {
+        let result = (|| -> rusqlite::Result<Vec<(String, bool)>> {
+            let mut stmt = self.conn.prepare_cached("SELECT data, reviewed FROM memory_history WHERE node_id = ?1 ORDER BY seq")?;
+            let rows = stmt.query_map([node_id], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0)))?;
+            rows.collect()
+        })();
+        match result {
+            Ok(rows) => rows.into_iter().filter_map(|(data, reviewed)| Some(MemoryHistoryEntry { change: decode(data)?, reviewed })).collect(),
+            Err(error) => {
+                self.failed(&error, "memory_history");
+                Vec::new()
+            }
+        }
+    }
+
+    /// The last change recorded in a workspace's history (0: none).
+    pub fn memory_history_last_seq(&self, workspace_id: &str) -> i64 {
+        self.conn
+            .query_row("SELECT coalesce(max(seq), 0) FROM memory_history WHERE workspace_id = ?1", [workspace_id], |r| r.get(0))
+            .unwrap_or(0)
+    }
+
+    /// Changes waiting for a consolidation, oldest first, up to `through_seq`: what
+    /// others did since the last one (a failed one's partial work included).
+    pub fn memory_pending_changes(&self, workspace_id: &str, through_seq: i64) -> Vec<MemoryChange> {
+        self.many(
+            "SELECT data FROM memory_history WHERE workspace_id = ?1 AND reviewed = 0 AND seq <= ?2 ORDER BY seq",
+            params![workspace_id, through_seq],
+        )
+    }
+
+    /// How many changes by others than the consolidation wait for it, and when the
+    /// oldest was made.
+    pub fn memory_pending_summary(&self, workspace_id: &str) -> (u32, Option<String>) {
+        self.conn
+            .query_row(
+                "SELECT count(*), min(at) FROM memory_history WHERE workspace_id = ?1 AND reviewed = 0 \
+                 AND json_extract(data, '$.by') <> 'consolidation'",
+                [workspace_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap_or((0, None))
+    }
+
+    /// Changes after `seq` waiting for the next consolidation, per node.
+    pub fn memory_pending_after(&self, workspace_id: &str, seq: i64) -> std::collections::HashMap<String, u32> {
+        let result = (|| -> rusqlite::Result<Vec<(String, u32)>> {
+            let mut stmt = self.conn.prepare_cached(
+                "SELECT node_id, count(*) FROM memory_history WHERE workspace_id = ?1 AND seq > ?2 AND reviewed = 0 \
+                 AND json_extract(data, '$.by') <> 'consolidation' GROUP BY node_id",
+            )?;
+            let rows = stmt.query_map(params![workspace_id, seq], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect()
+        })();
+        result.unwrap_or_default().into_iter().collect()
+    }
+
+    /// Changes made by the consolidation after `seq`: (all, restorations).
+    pub fn memory_consolidation_work(&self, workspace_id: &str, seq: i64) -> (u32, u32) {
+        self.conn
+            .query_row(
+                "SELECT count(*), coalesce(sum(json_extract(data, '$.op') = 'restore'), 0) FROM memory_history \
+                 WHERE workspace_id = ?1 AND seq > ?2 AND json_extract(data, '$.by') = 'consolidation'",
+                params![workspace_id, seq],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap_or((0, 0))
+    }
+
+    /// Deleted nodes of the tree still kept (a consolidation decides), latest first.
+    pub fn memory_tombstones(&self, workspace_id: &str) -> Vec<MemoryNode> {
+        self.many(
+            "SELECT data FROM memory_nodes WHERE workspace_id = ?1 AND kind = 'topic' AND json_extract(data, '$.deletedAt') IS NOT NULL \
+             ORDER BY json_extract(data, '$.deletedAt') DESC",
+            [workspace_id],
+        )
+    }
+
+    pub fn memory_consolidation(&self, id: &str) -> Option<MemoryConsolidation> {
+        self.one("SELECT data FROM memory_consolidations WHERE id = ?1", id)
+    }
+
+    /// The queued or running consolidation of a workspace.
+    pub fn memory_consolidation_active(&self, workspace_id: &str) -> Option<MemoryConsolidation> {
+        self.many(
+            "SELECT data FROM memory_consolidations WHERE workspace_id = ?1 AND status IN ('queued', 'running') ORDER BY queued_at DESC LIMIT 1",
+            [workspace_id],
+        )
+        .into_iter()
+        .next()
+    }
+
+    /// The latest consolidation that ended (`done`: the latest that succeeded).
+    pub fn memory_consolidation_last(&self, workspace_id: &str, done: bool) -> Option<MemoryConsolidation> {
+        let statuses = if done { "('done')" } else { "('done', 'failed')" };
+        self.many(
+            &format!("SELECT data FROM memory_consolidations WHERE workspace_id = ?1 AND status IN {statuses} ORDER BY queued_at DESC LIMIT 1"),
+            [workspace_id],
+        )
+        .into_iter()
+        .next()
     }
 
     pub fn ingest_request(&self, id: &str) -> Option<(String, IngestRequest, String)> {

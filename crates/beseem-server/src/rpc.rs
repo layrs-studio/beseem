@@ -530,6 +530,19 @@ async fn handle(app: &Arc<App>, conn: &Conn, method: &str, params: Value) -> Res
             let workspace_id = id_param(&params, "workspaceId")?;
             app.orch.read(|s| crate::memory::snapshot(s, workspace_id))
         }
+        "memory.consolidate" => {
+            let workspace_id = id_param(&params, "workspaceId")?;
+            serde_json::to_value(app.memory.consolidate(workspace_id).map_err(|e| rpc_error("refused", &e.to_string()))?)?
+        }
+        "memory.history" => {
+            let workspace_id = id_param(&params, "workspaceId")?;
+            let node_id = id_param(&params, "nodeId")?;
+            let entries = app.orch.read(|s| {
+                let node = s.memory_node(node_id).filter(|n| n.workspace_id == workspace_id);
+                node.map(|_| s.memory_history_entries(node_id)).unwrap_or_default()
+            });
+            serde_json::to_value(entries)?
+        }
         // Secrets arrive here from Beseem's own forms and go straight to the vault: they
         // are never logged, never put in an event, and never sent back.
         // A view's canvas calls a connector of its workspace.

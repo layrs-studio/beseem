@@ -242,7 +242,7 @@ const MIGRATIONS: &[(u32, &str, &str)] = &[
         updated_at TEXT NOT NULL
     );
     CREATE INDEX memory_ingests_queued ON memory_ingests(workspace_id, status, created_at);
-    -- Changes of tree nodes since the last cleanup.
+    -- Changes of tree nodes since the last consolidation.
     CREATE TABLE memory_history (
         seq INTEGER PRIMARY KEY AUTOINCREMENT,
         workspace_id TEXT NOT NULL,
@@ -254,6 +254,25 @@ const MIGRATIONS: &[(u32, &str, &str)] = &[
     CREATE INDEX memory_history_by_workspace ON memory_history(workspace_id, seq);
     -- The ingestion agent's ongoing conversation, per workspace.
     CREATE TABLE memory_sessions (workspace_id TEXT PRIMARY KEY, data TEXT NOT NULL);
+    "#,
+    ),
+    (
+        10,
+        "memory_consolidation",
+        r#"
+    -- The consolidation's own changes stay visible after it, marked as reviewed.
+    ALTER TABLE memory_history ADD COLUMN reviewed INTEGER NOT NULL DEFAULT 0;
+    UPDATE memory_history SET data = json_set(data, '$.by', 'consolidation') WHERE json_extract(data, '$.by') = 'cleanup';
+    UPDATE memory_nodes SET data = json_set(data, '$.createdBy', 'consolidation') WHERE json_extract(data, '$.createdBy') = 'cleanup';
+    UPDATE memory_edges SET data = json_set(data, '$.createdBy', 'consolidation') WHERE json_extract(data, '$.createdBy') = 'cleanup';
+    CREATE TABLE memory_consolidations (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        queued_at TEXT NOT NULL,
+        data TEXT NOT NULL
+    );
+    CREATE INDEX memory_consolidations_by_workspace ON memory_consolidations(workspace_id, queued_at);
     "#,
     ),
 ];

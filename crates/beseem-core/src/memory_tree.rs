@@ -35,6 +35,9 @@ pub enum TreeChange {
         /// Ids of the items the information comes from.
         #[serde(default)]
         items: Vec<String>,
+        /// Nodes whose sources it takes too (a node split or merged keeps its provenance).
+        #[serde(default)]
+        sources_from: Vec<String>,
     },
     Update {
         id: String,
@@ -46,6 +49,8 @@ pub enum TreeChange {
         long: Option<String>,
         #[serde(default)]
         items: Vec<String>,
+        #[serde(default)]
+        sources_from: Vec<String>,
     },
     Move {
         id: String,
@@ -236,8 +241,11 @@ impl<'r, R: ReadModel> TreeTx<'r, R> {
         };
         change(&mut entry);
         self.history.push(entry);
+        let counted = self.by != MemoryAuthor::Consolidation;
         if let Some(node) = self.nodes.get_mut(node_id) {
-            node.changes += 1;
+            if counted {
+                node.changes += 1;
+            }
             node.updated_at = self.now.clone();
         }
     }
@@ -253,6 +261,21 @@ impl<'r, R: ReadModel> TreeTx<'r, R> {
                 self.items.get(item).cloned().ok_or_else(|| invalid(format!("Unknown item id `{item}`: cite the ids of the items you were given.")))
             })
             .collect()
+    }
+
+    /// The sources of the items cited, then those of the nodes named in `from`.
+    fn sources_with(&self, items: &[String], from: &[String]) -> Result<Vec<SourceRef>, TreeError> {
+        let mut sources = self.sources_for(items)?;
+        for id in from {
+            let id = self.resolve(id);
+            let node = self.node(&id).filter(|n| n.kind == NodeKind::Topic).ok_or_else(|| not_found(format!("No node of the tree has the id [{id}] (sources_from).")))?;
+            for source in node.sources {
+                if !sources.iter().any(|s| s.key() == source.key()) {
+                    sources.push(source);
+                }
+            }
+        }
+        Ok(sources)
     }
 
     /// Checks that `parent` can hold `node_id` (none: a new node): a live node of the
@@ -284,7 +307,7 @@ impl<'r, R: ReadModel> TreeTx<'r, R> {
 
     pub fn apply(&mut self, change: TreeChange) -> Result<(), TreeError> {
         match change {
-            TreeChange::Create { temp_id, parent, title, short, long, links, items } => {
+            TreeChange::Create { temp_id, parent, title, short, long, links, items, sources_from } => {
                 let title = check_title(&title)?;
                 let short = check_short(&short)?;
                 let parent = match parent.as_deref().map(str::trim).filter(|p| !p.is_empty() && *p != "null") {
@@ -294,7 +317,7 @@ impl<'r, R: ReadModel> TreeTx<'r, R> {
                     }
                     None => None,
                 };
-                let sources = self.sources_for(&items)?;
+                let sources = self.sources_with(&items, &sources_from)?;
                 let Some(make) = self.new_id.as_mut() else { return Err(invalid("Nodes cannot be created here.".into())) };
                 let id = make();
                 if let Some(temp) = temp_id.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()) {
@@ -328,10 +351,10 @@ impl<'r, R: ReadModel> TreeTx<'r, R> {
                     self.link(&id, &link.to, &link.label)?;
                 }
             }
-            TreeChange::Update { id, title, short, long, items } => {
+            TreeChange::Update { id, title, short, long, items, sources_from } => {
                 let id = self.resolve(&id);
                 let mut node = self.live_topic(&id)?;
-                if title.is_none() && short.is_none() && long.is_none() {
+                if title.is_none() && short.is_none() && long.is_none() && sources_from.is_empty() {
                     return Err(invalid("Give at least one of title, short, long.".into()));
                 }
                 let before = NodeState::of(&node);
@@ -344,12 +367,14 @@ impl<'r, R: ReadModel> TreeTx<'r, R> {
                 if let Some(long) = long {
                     node.body = long.trim().to_string();
                 }
-                if NodeState::of(&node) == before {
+                let sources = self.sources_with(&items, &sources_from)?;
+                let known = node.sources.len();
+                add_sources(&mut node, &sources);
+                // A source already there only moves to the end: that is no change.
+                if NodeState::of(&node) == before && node.sources.len() == known {
                     self.notes.push(format!("[{id}] unchanged (same text)."));
                     return Ok(());
                 }
-                let sources = self.sources_for(&items)?;
-                add_sources(&mut node, &sources);
                 let title = node.title.clone();
                 self.put(node);
                 self.record(&id, ChangeOp::Edit, Some(before), |c| c.sources = sources);
@@ -654,6 +679,29 @@ mod tests {
         // A node cannot go under its own child.
         let cycle = apply(&mut m, serde_json::json!([{ "op": "move", "id": "n1", "parent": "n2" }]));
         assert!(cycle.unwrap_err().message.contains("cannot be filed under itself"));
+    }
+
+    #[test]
+    fn a_merge_keeps_the_sources_and_the_consolidation_does_not_count_as_pending() {
+        let mut m = MemoryModel::default();
+        apply(&mut m, serde_json::json!([{ "op": "create", "title": "Arcadia", "short": "Client" }, { "op": "create", "title": "Arcadia SA", "short": "Doublon" }])).unwrap();
+        let mut twin = m.memory_node("n2").unwrap();
+        twin.sources = vec![SourceRef { kind: "email".into(), reference: "m7".into(), url: None, thread_key: None }];
+        m.memory_nodes.insert("n2".into(), twin);
+        let changes: Vec<TreeChange> = serde_json::from_value(serde_json::json!([{ "op": "update", "id": "n1", "sources_from": ["n2"] }])).unwrap();
+        let mut t = TreeTx::new(&m, "w", MemoryAuthor::Consolidation, NOW);
+        t.apply_all(changes).unwrap();
+        let (events, writes) = t.finish();
+        for e in &events {
+            m.apply(e);
+        }
+        for w in &writes {
+            m.write(w);
+        }
+        let kept = m.memory_node("n1").unwrap();
+        assert_eq!(kept.sources.iter().map(|s| s.reference.as_str()).collect::<Vec<_>>(), vec!["m7"]);
+        assert_eq!(kept.changes, 1, "only the creation waits for the consolidation");
+        assert_eq!(m.memory_history.last().unwrap().by, MemoryAuthor::Consolidation);
     }
 
     #[test]

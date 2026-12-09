@@ -8,6 +8,7 @@ import type {
   Source,
   DomainEvent,
   Item,
+  ConsolidationState,
   LoginState,
   MemoryEdge,
   MemoryNode,
@@ -36,6 +37,7 @@ export interface ViewData {
 export interface MemoryData {
   nodes: Record<string, MemoryNode>;
   edges: Record<string, MemoryEdge>;
+  consolidation: ConsolidationState;
 }
 
 export interface State {
@@ -79,6 +81,9 @@ const initial: State = {
   runtimes: {},
   memory: {},
 };
+
+/** A server that does not consolidate yet sends none. */
+const noConsolidation: ConsolidationState = { current: null, last: null, lastDone: null, deletedChanges: {} };
 
 const byId = <T extends { id: string }>(list: T[]) => Object.fromEntries(list.map((x) => [x.id, x]));
 
@@ -203,7 +208,9 @@ class AppStore {
   /** Loads a workspace's memory; events keep it live afterwards. */
   async loadMemory(workspaceId: string): Promise<void> {
     const snap = await this.rpc.call("memory.snapshot", { workspaceId });
-    this.set({ memory: { ...this.state.memory, [workspaceId]: { nodes: byId(snap.nodes), edges: byId(snap.edges) } } });
+    this.set({
+      memory: { ...this.state.memory, [workspaceId]: { nodes: byId(snap.nodes), edges: byId(snap.edges), consolidation: snap.consolidation ?? noConsolidation } },
+    });
   }
 
   private patchMemory(workspaceId: string, patch: (data: MemoryData) => MemoryData): void {
@@ -283,27 +290,42 @@ class AppStore {
         return;
       case "memory.node.upserted":
         this.patchMemory(event.node.workspaceId, (d) => {
-          // A deleted node of the tree is kept on the server for its cleanup, not shown.
+          // A deleted node of the tree is kept on the server for its consolidation, not
+          // shown; its changes still wait for the consolidation.
+          const { [event.node.id]: _was, ...deletedChanges } = d.consolidation.deletedChanges;
           if (event.node.deletedAt) {
             const { [event.node.id]: _gone, ...nodes } = d.nodes;
-            return { ...d, nodes };
+            return { ...d, nodes, consolidation: { ...d.consolidation, deletedChanges: { ...deletedChanges, [event.node.id]: event.node.changes } } };
           }
-          return { ...d, nodes: { ...d.nodes, [event.node.id]: event.node } };
+          return { ...d, nodes: { ...d.nodes, [event.node.id]: event.node }, consolidation: { ...d.consolidation, deletedChanges } };
         });
         return;
       case "memory.cleared":
         this.patchMemory(event.workspaceId, (d) => {
           const nodes = Object.fromEntries(Object.entries(d.nodes).filter(([, n]) => !event.kinds.includes(n.kind)));
           const edges = Object.fromEntries(Object.entries(d.edges).filter(([, e]) => nodes[e.from] && nodes[e.to]));
-          return { nodes, edges };
+          const deletedChanges = event.kinds.includes("topic") ? {} : d.consolidation.deletedChanges;
+          return { nodes, edges, consolidation: { ...d.consolidation, deletedChanges } };
         });
         return;
       case "memory.node.removed":
         this.patchMemory(event.workspaceId, (d) => {
           const { [event.nodeId]: _gone, ...nodes } = d.nodes;
-          return { ...d, nodes };
+          const { [event.nodeId]: _waiting, ...deletedChanges } = d.consolidation.deletedChanges;
+          return { ...d, nodes, consolidation: { ...d.consolidation, deletedChanges } };
         });
         return;
+      case "memory.consolidation.upserted": {
+        const c = event.consolidation;
+        this.patchMemory(c.workspaceId, (d) => {
+          const active = c.status === "queued" || c.status === "running";
+          const current = active ? c : d.consolidation.current?.id === c.id ? null : d.consolidation.current;
+          const last = active ? d.consolidation.last : c;
+          const lastDone = c.status === "done" ? c : d.consolidation.lastDone;
+          return { ...d, consolidation: { ...d.consolidation, current, last, lastDone } };
+        });
+        return;
+      }
       case "memory.edge.upserted":
         this.patchMemory(event.edge.workspaceId, (d) => ({ ...d, edges: { ...d.edges, [event.edge.id]: event.edge } }));
         return;

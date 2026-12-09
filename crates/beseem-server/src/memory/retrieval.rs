@@ -252,12 +252,12 @@ pub fn search(store: &Store, workspace_id: &str, keywords: &[String], page: usiz
     out.trim_end().to_string()
 }
 
-fn author(by: MemoryAuthor) -> &'static str {
+pub fn author(by: MemoryAuthor) -> &'static str {
     match by {
         MemoryAuthor::User => "the user",
         MemoryAuthor::Ai => "the AI of a view",
         MemoryAuthor::Ingest => "the ingestion agent",
-        MemoryAuthor::Cleanup => "the cleanup",
+        MemoryAuthor::Consolidation => "the consolidation",
     }
 }
 
@@ -289,7 +289,7 @@ pub fn node_detail(store: &Store, workspace_id: &str, id: &str, with_deleted: bo
             }
             out.push_str(&format!("in: {}\n", path_text(store, &node)));
             out.push_str(&format!(
-                "updated: {} · created by {} on {} · {} changes since the last cleanup\n",
+                "updated: {} · created by {} on {} · {} changes since the last consolidation\n",
                 node.updated_at,
                 author(node.created_by),
                 node.created_at,
