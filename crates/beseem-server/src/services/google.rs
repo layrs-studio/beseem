@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
-pub(crate) use super::{addresses, cut, encode_header, html_entities, html_to_text, is_address, max_input, required, str_input};
+pub(crate) use super::{addresses, cut, encode_header, html_entities, html_to_text, is_address, link_requests, max_input, percent, required, str_input};
 
 /// Where Google's endpoints are (tests point them all to a local fake).
 #[derive(Debug, Clone)]
@@ -797,6 +797,42 @@ impl Api<'_> {
     }
 }
 
+// ---- links to Gmail --------------------------------------------------------------------
+
+/// Where a Gmail e-mail opens, in the connected account (its thread's id, else its own:
+/// Gmail opens the thread either way).
+pub fn gmail_web_link(account: &str, id: &str) -> Option<String> {
+    let id = id.trim();
+    (!id.is_empty()).then(|| format!("https://mail.google.com/mail/u/?authuser={}#all/{}", percent(account), percent(id)))
+}
+
+fn link_of(account: &str, mail: &serde_json::Map<String, Value>) -> Option<String> {
+    let id = |key: &str| mail.get(key).and_then(Value::as_str).filter(|s| !s.trim().is_empty());
+    gmail_web_link(account, id("threadId").or(id("id"))?)
+}
+
+/// gmail_search and gmail_read answer with each e-mail's link (the client does not know
+/// the account: the connector does).
+pub fn add_web_links(account: &str, action: &str, output: &mut Value) {
+    let add = |mail: &mut Value| {
+        if let Some(mail) = mail.as_object_mut() {
+            let link = link_of(account, mail);
+            mail.insert("webLink".into(), json!(link));
+        }
+    };
+    match (action, output) {
+        ("gmail_search", Value::Array(mails)) => mails.iter_mut().for_each(add),
+        ("gmail_read", mail) => add(mail),
+        _ => {}
+    }
+}
+
+/// gmail_links: the links of e-mails already known, without calling Google.
+pub fn gmail_links(account: &str, input: &Value) -> GResult<Value> {
+    let found = link_requests(input)?.into_iter().map(|mail| json!({ "id": mail.get("id").cloned().unwrap_or(Value::Null), "webLink": link_of(account, mail) }));
+    Ok(Value::Array(found.collect()))
+}
+
 // ---- helpers ---------------------------------------------------------------------------
 
 fn header(message: &Value, name: &str) -> Option<String> {
@@ -950,6 +986,26 @@ mod tests {
         let mut text = String::new();
         doc_text(&doc, &mut text);
         assert_eq!(text, "Budget\nLoyer | 1200\n");
+    }
+
+    #[test]
+    fn links_to_gmail() {
+        let account = "anne@entreprise.fr";
+        assert_eq!(gmail_web_link(account, "18c2f").as_deref(), Some("https://mail.google.com/mail/u/?authuser=anne%40entreprise.fr#all/18c2f"));
+        assert_eq!(gmail_web_link(account, "a/../b").as_deref(), Some("https://mail.google.com/mail/u/?authuser=anne%40entreprise.fr#all/a%2F..%2Fb"));
+        assert_eq!(gmail_web_link(account, " "), None);
+        let mut found = json!([{ "id": "m1", "threadId": "t1" }, { "id": "m2" }]);
+        add_web_links(account, "gmail_search", &mut found);
+        assert_eq!(found[0]["webLink"], "https://mail.google.com/mail/u/?authuser=anne%40entreprise.fr#all/t1");
+        assert_eq!(found[1]["webLink"], "https://mail.google.com/mail/u/?authuser=anne%40entreprise.fr#all/m2");
+        let mut read = json!({ "id": "m1", "threadId": "t1", "text": "…" });
+        add_web_links(account, "gmail_read", &mut read);
+        assert_eq!(read["webLink"], "https://mail.google.com/mail/u/?authuser=anne%40entreprise.fr#all/t1");
+        let mut other = json!({ "id": "d1" });
+        add_web_links(account, "drive_read", &mut other);
+        assert!(other.get("webLink").is_none());
+        let links = gmail_links(account, &json!({ "mails": [{ "id": "m3" }, { "id": "" }] })).unwrap();
+        assert_eq!(links, json!([{ "id": "m3", "webLink": "https://mail.google.com/mail/u/?authuser=anne%40entreprise.fr#all/m3" }, { "id": "", "webLink": null }]));
     }
 
     #[test]

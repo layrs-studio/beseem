@@ -16,6 +16,7 @@ export type CanvasRequestMethod =
   | "store.set"
   | "store.list"
   | "ask"
+  | "open"
   | "tasks.run"
   | "tasks.active"
   | "views.call"
@@ -64,6 +65,7 @@ export const CANVAS_API_DOC = `window.beseem (available in the canvas):
 - await beseem.store.list()              -> [{ key, value, updatedAt }]
 - beseem.store.onChange((key) => {...})  -> called when a value changes (from the AI or another window)
 - await beseem.ask(text)                 -> sends a request to the view's AI; only allowed right after a user click, never automatically
+- await beseem.open(url)                 -> opens an https link (an e-mail's webLink…) in a new tab of the user's browser; only right after a user click
 - await beseem.tasks.run(taskId, input)  -> runs one of this view's tasks in the background and resolves with its result (also saved under the task's output key); can take a minute
 - await beseem.tasks.active()            -> this view's task runs queued or running, plus those that ended in the last 10 minutes, oldest first: [{ runId, taskId, status ("queued"|"running"|"completed"|"failed"|"interrupted"|"cancelled"), createdAt, startedAt, finishedAt, items, activity }]; items = how many entries its \`events\` input holds when connector events started it, else null; activity (while it runs, else null) = what the server saw it do: { current: { tool, action, connector, startedAt, running } (the tool call running now, else the last one; action and connector name for connector_run, e.g. "gmail_search"), calls, searches, reads (items read by connector actions), ingestsPending, ingestsDone (memory_ingest), storeWrites, since }. Use it (with store.list()'s updatedAt, set by the server) to show progress computed from facts rather than from what the AI reports.
 - beseem.tasks.onChange((run) => {...})  -> called with a run (same shape) each time a task run of this view is queued, starts or ends, whatever started it (a click, a schedule, a connector event), and when its activity changes (about once a second at most); returns a function that stops listening
@@ -72,7 +74,7 @@ export const CANVAS_API_DOC = `window.beseem (available in the canvas):
 - await beseem.sources.get(sourceId)      -> { data, syncedAt, status, error } of a workspace source (source_list): data a connector refreshes on a schedule, shared by the workspace's views; data is null before its first refresh
 - beseem.sources.onChange((sourceId) => {...}) -> called when a source of the workspace has new data
 - beseem.connectors.on(connectorId, event, (items) => {...}) -> while the view is open, called with the new items when a connector reports an event ("mail.new", "calendar.changed", "drive.changed"; connector_list gives each connector's events), checked every minute, without any AI; returns a function that stops listening. For work that must happen even when the view is closed, use a task with a connector_event trigger instead.
-The canvas has no network access and cannot submit forms to a server or navigate away: all data goes through beseem.store. Handle form submit events in JS (event.preventDefault()).`;
+The canvas has no network access and cannot submit forms to a server or navigate away (beseem.open opens links outside): all data goes through beseem.store. Handle form submit events in JS (event.preventDefault()).`;
 
 /** Script injected at the top of every canvas document. Must stay dependency-free. */
 export function canvasBridgeScript(nonce: string): string {
@@ -113,6 +115,7 @@ export function canvasBridgeScript(nonce: string): string {
       onChange: (fn) => { listeners.add(fn); return () => listeners.delete(fn); },
     }),
     ask: (text) => call("ask", { text }),
+    open: (url) => call("open", { url }),
     tasks: Object.freeze({
       run: (taskId, input) => call("tasks.run", { taskId, input }),
       active: () => call("tasks.active", {}),

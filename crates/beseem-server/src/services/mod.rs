@@ -70,6 +70,26 @@ pub(crate) fn html_to_text(html: &str) -> String {
     blank.replace_all(&html_entities(&text), "\n\n").trim().to_string()
 }
 
+/// Percent-encodes everything but RFC 3986's unreserved characters (for a URL's path,
+/// query or fragment).
+pub(crate) fn percent(text: &str) -> String {
+    text.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// The e-mails asked for links (mail_links, gmail_links): `{mails: [{…}]}`, 100 at most.
+pub(crate) fn link_requests(input: &Value) -> GResult<Vec<&serde_json::Map<String, Value>>> {
+    let mails = input.get("mails").and_then(Value::as_array).ok_or_else(|| ServiceError::Failed("missing `mails` in the input".into()))?;
+    if mails.len() > 100 {
+        return Err(ServiceError::Failed("100 e-mails at most per call".into()));
+    }
+    Ok(mails.iter().filter_map(Value::as_object).collect())
+}
+
 pub(crate) fn encode_header(text: &str) -> String {
     use base64::Engine;
     if text.is_ascii() {
@@ -109,5 +129,6 @@ mod tests {
         assert_eq!(addresses(&json!({ "to": "a@x.fr; b@y.fr" }), "to").unwrap().as_deref(), Some("a@x.fr, b@y.fr"));
         assert!(addresses(&json!({ "to": "a@x.fr\r\nBcc: evil@x.fr" }), "to").is_err());
         assert_eq!(encode_header("Facture réglée"), "=?UTF-8?B?RmFjdHVyZSByw6lnbMOpZQ==?=");
+        assert_eq!(percent("a+b@x.fr <é>"), "a%2Bb%40x.fr%20%3C%C3%A9%3E");
     }
 }

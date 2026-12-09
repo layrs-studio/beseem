@@ -212,7 +212,7 @@ async fn google_signs_in_once_and_runs_its_actions_without_showing_tokens() {
     assert!(service.google_callback(&q["state"], "code-1").await.is_err(), "a sign-in answer is used once");
     let account = google.service.clone().unwrap();
     assert_eq!((account.account.as_str(), account.products.len()), ("compta@exemple.fr", 3));
-    assert_eq!(google.manifest.actions.len(), 15);
+    assert_eq!(google.manifest.actions.len(), 16);
 
     let call = |action: &str, input: Value| {
         service.call(CallRequest {
@@ -231,6 +231,13 @@ async fn google_signs_in_once_and_runs_its_actions_without_showing_tokens() {
     assert_eq!((mails[0]["subject"].as_str(), mails[0]["unread"].as_bool(), mails[0]["snippet"].as_str()), (Some("Facture F-118"), Some(true), Some("Bonjour & merci")));
     let read = call("gmail_read", json!({ "id": "m1" })).await.unwrap().output.unwrap();
     assert_eq!((read["text"].as_str(), read["attachments"].clone()), (Some("Montant : 1 240 €"), json!(["facture.pdf"])));
+    // Each e-mail opens in Gmail, in the account connected.
+    let link = |id: &str| format!("https://mail.google.com/mail/u/?authuser=compta%40exemple.fr#all/{id}");
+    let thread = mails[0]["threadId"].as_str().or(mails[0]["id"].as_str()).unwrap().to_string();
+    assert_eq!(mails[0]["webLink"].as_str(), Some(link(&thread).as_str()));
+    assert!(read["webLink"].as_str().is_some_and(|l| l.starts_with("https://mail.google.com/mail/u/?authuser=compta%40exemple.fr#all/")));
+    let links = call("gmail_links", json!({ "mails": [{ "id": "m9" }] })).await.unwrap().output.unwrap();
+    assert_eq!(links, json!([{ "id": "m9", "webLink": link("m9") }]));
 
     // Sending waits for the user's approval, then goes; nothing can sneak into the headers.
     let refused = call("gmail_send", json!({ "to": "anne@exemple.fr", "subject": "Règlement", "body": "Bonjour" })).await.unwrap();

@@ -247,7 +247,7 @@ async fn a_mailbox_connects_with_an_app_password_and_runs_its_actions_without_sh
     let account = connector.service.clone().unwrap();
     assert_eq!((account.provider, account.account.as_str(), account.products.clone()), (ServiceProvider::Mail, ADDRESS, vec!["mail".to_string()]));
     let ids: Vec<&str> = connector.manifest.actions.iter().map(|a| a.id.as_str()).collect();
-    assert_eq!(ids, ["mail_search", "mail_read", "mail_draft", "mail_send"]);
+    assert_eq!(ids, ["mail_search", "mail_read", "mail_links", "mail_draft", "mail_send"]);
 
     let call = |action: &str, input: Value| {
         service.call(CallRequest {
@@ -270,6 +270,8 @@ async fn a_mailbox_connects_with_an_app_password_and_runs_its_actions_without_sh
     assert_eq!((mails[0]["subject"].as_str(), mails[0]["unread"].as_bool()), (Some("Facture F-118"), Some(true)));
     assert_eq!((mails[0]["from"].as_str(), mails[0]["snippet"].as_str()), (Some("Anne Martin <anne@fournisseur.fr>"), Some("Montant : 1 240 €")));
     assert_eq!((mails[1]["subject"].as_str(), mails[1]["unread"].as_bool()), (Some("Réunion"), Some(false)));
+    // A server Beseem does not know has no webmail: the link is there, empty.
+    assert_eq!(mails[0].get("webLink"), Some(&Value::Null));
 
     // A Gmail mailbox gets Gmail's own search.
     fake.lock().unwrap().gmail = true;
@@ -292,6 +294,17 @@ async fn a_mailbox_connects_with_an_app_password_and_runs_its_actions_without_sh
 
     let read = call("mail_read", json!({ "id": id })).await.unwrap().output.unwrap();
     assert_eq!((read["text"].as_str(), read["attachments"].clone()), (Some("Montant : 1 240 €"), json!(["facture.pdf"])));
+    assert_eq!(read.get("webLink"), Some(&Value::Null));
+
+    // Links for e-mails already recorded, without reaching the server; a reading action, so
+    // a connection made before it existed gets it too.
+    let searches = fake.lock().unwrap().searches.len();
+    let mut older = service.connector(&connector.id).unwrap();
+    older.manifest.actions.retain(|a| a.id != "mail_links");
+    h.app.orch.commit(|_| Ok(Some(beseem_server::orchestrator::Commit::events(vec![DomainEvent::ConnectorUpserted { connector: older }])))).unwrap();
+    let links = call("mail_links", json!({ "mails": [{ "id": id, "messageId": "f118@fournisseur.fr", "subject": "Facture F-118" }] })).await.unwrap();
+    assert_eq!(links.output, Some(json!([{ "id": id, "webLink": null }])), "{links:?}");
+    assert_eq!(fake.lock().unwrap().searches.len(), searches);
     let stale = call("mail_read", json!({ "id": id.replace(".7.42", ".6.42") })).await.unwrap();
     assert!(stale.error.unwrap().contains("no longer valid"));
 

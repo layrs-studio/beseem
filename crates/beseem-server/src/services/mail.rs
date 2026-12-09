@@ -4,7 +4,7 @@
 //! `beseem_core::services`). The password stays in the vault; neither the AI nor a
 //! canvas ever sees it. Every action opens its own connection and closes it.
 
-use super::{addresses, cut, encode_header, html_to_text, max_input, required, str_input, GResult, ServiceError};
+use super::{addresses, cut, encode_header, html_to_text, link_requests, max_input, percent, required, str_input, GResult, ServiceError};
 use anyhow::{anyhow, bail, Result};
 use async_imap::types::{Fetch, Flag, NameAttribute};
 use base64::Engine;
@@ -176,6 +176,64 @@ impl MailSettings {
     pub fn microsoft(address: String, refresh_token: &str, (imap, smtp): (Server, Server)) -> Self {
         Self { address, password: refresh_token.to_string(), imap, smtp, microsoft: true, bearer: false }
     }
+}
+
+// ---- links to the webmail ------------------------------------------------------------
+
+/// Where a mailbox's e-mails open in a browser, found from its settings (no network).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Webmail {
+    /// Gmail, gmail.com or Google Workspace: a search on the Message-ID finds the e-mail.
+    Gmail,
+    /// Yahoo Mail: a search on the subject, the closest its addresses come to one e-mail.
+    Yahoo,
+    /// No address opens one e-mail. Outlook: over IMAP there is no Outlook id, which its
+    /// reading links need, and its search links are not documented (reported broken).
+    /// iCloud has none; other providers are unknown.
+    None,
+}
+
+impl MailSettings {
+    pub fn webmail(&self) -> Webmail {
+        if self.microsoft {
+            return Webmail::None;
+        }
+        let host = self.imap.host.to_ascii_lowercase();
+        match host.as_str() {
+            "imap.gmail.com" | "imap.googlemail.com" => Webmail::Gmail,
+            _ if host.ends_with(".yahoo.com") => Webmail::Yahoo,
+            _ => Webmail::None,
+        }
+    }
+
+    /// Where one e-mail opens in the mailbox's webmail (None: read it in Beseem).
+    pub fn web_link(&self, message_id: Option<&str>, subject: Option<&str>) -> Option<String> {
+        web_link(self.webmail(), &self.address, message_id, subject)
+    }
+}
+
+fn filled(text: Option<&str>) -> Option<&str> {
+    text.map(str::trim).filter(|t| !t.is_empty())
+}
+
+pub fn web_link(webmail: Webmail, address: &str, message_id: Option<&str>, subject: Option<&str>) -> Option<String> {
+    match webmail {
+        Webmail::Gmail => {
+            let id = filled(message_id)?.trim_start_matches('<').trim_end_matches('>');
+            (!id.is_empty()).then(|| format!("https://mail.google.com/mail/u/?authuser={}#search/rfc822msgid:{}", percent(address), percent(id)))
+        }
+        Webmail::Yahoo => filled(subject).map(|s| format!("https://mail.yahoo.com/d/search/keyword={}", percent(s))),
+        Webmail::None => None,
+    }
+}
+
+/// mail_links: the links of e-mails already known (their Message-ID and subject).
+fn links(settings: &MailSettings, input: &Value) -> GResult<Value> {
+    let found = link_requests(input)?.into_iter().map(|mail| {
+        let text = |key: &str| mail.get(key).and_then(Value::as_str);
+        json!({ "id": mail.get("id").cloned().unwrap_or(Value::Null), "webLink": settings.web_link(text("messageId"), text("subject")) })
+    });
+    Ok(Value::Array(found.collect()))
 }
 
 /// XOAUTH2 for IMAP's AUTHENTICATE (async-imap encodes it in base64).
@@ -551,7 +609,7 @@ fn snippet(text: &str) -> String {
     out
 }
 
-fn summary(fetch: &Fetch, folder: &str, validity: u32) -> Option<Value> {
+fn summary(fetch: &Fetch, folder: &str, validity: u32, settings: &MailSettings) -> Option<Value> {
     let uid = fetch.uid?;
     let raw = fetch.body()?;
     let message = mail_parser::MessageParser::default().parse(raw)?;
@@ -565,6 +623,7 @@ fn summary(fetch: &Fetch, folder: &str, validity: u32) -> Option<Value> {
         "date": message.date().map(|d| d.to_rfc3339()),
         "snippet": snippet(&text_of(&message)),
         "unread": unread,
+        "webLink": settings.web_link(message.message_id(), message.subject()),
     }))
 }
 
@@ -642,7 +701,7 @@ impl MailClient {
             let set = uids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
             let query = format!("(UID FLAGS BODY.PEEK[]<0.{SEARCH_BYTES}>)");
             let fetches: Vec<Fetch> = timed(async { session.uid_fetch(&set, &query).await?.try_collect::<Vec<_>>().await }).await?;
-            let mut found: Vec<(u32, Value)> = fetches.iter().filter_map(|f| Some((f.uid?, summary(f, "INBOX", validity)?))).collect();
+            let mut found: Vec<(u32, Value)> = fetches.iter().filter_map(|f| Some((f.uid?, summary(f, "INBOX", validity, settings)?))).collect();
             found.sort_by_key(|(uid, _)| *uid);
             Ok((now, found.into_iter().map(|(_, v)| v).collect()))
         }
@@ -652,6 +711,10 @@ impl MailClient {
     }
 
     pub async fn run(&self, settings: &mut MailSettings, action: &str, input: &Value) -> GResult<Value> {
+        // Computed from the settings: no sign-in (nor Microsoft token) needed.
+        if action == "mail_links" {
+            return links(settings, input);
+        }
         let settings = &self.signed(settings).await?;
         match action {
             "mail_search" => self.search(settings, input).await,
@@ -664,7 +727,7 @@ impl MailClient {
 
     async fn search(&self, settings: &MailSettings, input: &Value) -> GResult<Value> {
         let mut session = sign_in(settings).await?;
-        let result = search_in(&mut session, input).await;
+        let result = search_in(&mut session, input, settings).await;
         close(session).await;
         result
     }
@@ -687,6 +750,7 @@ impl MailClient {
             "date": message.date().map(|d| d.to_rfc3339()),
             "text": cut(text_of(&message).trim().to_string(), MAX_MAIL_CHARS),
             "attachments": attachments,
+            "webLink": settings.web_link(message.message_id(), message.subject()),
         }))
     }
 
@@ -739,7 +803,7 @@ impl MailClient {
     }
 }
 
-async fn search_in(session: &mut Session, input: &Value) -> GResult<Value> {
+async fn search_in(session: &mut Session, input: &Value, settings: &MailSettings) -> GResult<Value> {
     let gmail = is_gmail(session).await?;
     let found = folders(session).await?;
     // Gmail understands "in:sent" itself; elsewhere it means searching the sent folder.
@@ -760,7 +824,7 @@ async fn search_in(session: &mut Session, input: &Value) -> GResult<Value> {
     let set = uids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
     let query = format!("(UID FLAGS BODY.PEEK[]<0.{SEARCH_BYTES}>)");
     let fetches: Vec<Fetch> = timed(async { session.uid_fetch(&set, &query).await?.try_collect::<Vec<_>>().await }).await?;
-    let mut found: Vec<(u32, Value)> = fetches.iter().filter_map(|f| Some((f.uid?, summary(f, &folder, validity)?))).collect();
+    let mut found: Vec<(u32, Value)> = fetches.iter().filter_map(|f| Some((f.uid?, summary(f, &folder, validity, settings)?))).collect();
     found.sort_by_key(|(uid, _)| std::cmp::Reverse(*uid));
     Ok(Value::Array(found.into_iter().map(|(_, v)| v).collect()))
 }
@@ -918,5 +982,40 @@ mod tests {
         assert!(raw.contains("In-Reply-To: <m1@x>\r\n") && raw.contains("@b.fr>\r\n"));
         let parsed = mail_parser::MessageParser::default().parse(raw.as_bytes()).unwrap();
         assert_eq!((parsed.subject(), parsed.body_text(0).as_deref()), (Some("Réglé"), Some("Bonjour\r\nMerci")));
+    }
+
+    fn mailbox(address: &str, imap_host: Option<&str>) -> MailSettings {
+        let hosts = imap_host.map(|h| (Some(h.to_string()), Some(format!("smtp.{h}"))));
+        let (imap_host, smtp_host) = hosts.unwrap_or_default();
+        settings_for(&MailInput { address: address.into(), password: "x".into(), imap_host, smtp_host, ..Default::default() }).unwrap()
+    }
+
+    #[test]
+    fn links_to_the_webmail() {
+        // Gmail over IMAP: a search on the Message-ID, in the right account.
+        let gmail = mailbox("anne+pro@gmail.com", None);
+        assert_eq!(gmail.webmail(), Webmail::Gmail);
+        assert_eq!(
+            gmail.web_link(Some("<CAB+x=1@mail.gmail.com>"), Some("Facture")).as_deref(),
+            Some("https://mail.google.com/mail/u/?authuser=anne%2Bpro%40gmail.com#search/rfc822msgid:CAB%2Bx%3D1%40mail.gmail.com")
+        );
+        assert_eq!(gmail.web_link(None, Some("Facture")), None, "no Message-ID, no link");
+        // Google Workspace: Google's servers typed by the user.
+        assert_eq!(mailbox("compta@entreprise.fr", Some("imap.gmail.com")).webmail(), Webmail::Gmail);
+        // Yahoo: a search on the subject.
+        let yahoo = mailbox("a@yahoo.fr", None);
+        assert_eq!(yahoo.web_link(Some("m1@yahoo.com"), Some("Réunion lundi")).as_deref(), Some("https://mail.yahoo.com/d/search/keyword=R%C3%A9union%20lundi"));
+        // Outlook (signed in with Microsoft), iCloud, any other: none, the e-mail is read in Beseem.
+        let outlook = MailSettings::microsoft("a@outlook.fr".into(), "token", (tls("outlook.office365.com", 993), tls("smtp-mail.outlook.com", 587)));
+        assert_eq!(outlook.web_link(Some("m1@x"), Some("Hello")), None);
+        assert_eq!(mailbox("a@icloud.com", None).web_link(Some("m1@x"), Some("Hello")), None);
+        assert_eq!(mailbox("a@free.fr", None).webmail(), Webmail::None);
+        // mail_links: the same, for e-mails already recorded.
+        let found = links(&gmail, &json!({ "mails": [{ "id": "SU5CT1g.7.42", "messageId": "m1@x.fr" }, { "id": "b" }] })).unwrap();
+        assert_eq!(found, json!([
+            { "id": "SU5CT1g.7.42", "webLink": "https://mail.google.com/mail/u/?authuser=anne%2Bpro%40gmail.com#search/rfc822msgid:m1%40x.fr" },
+            { "id": "b", "webLink": null },
+        ]));
+        assert!(links(&gmail, &json!({})).is_err());
     }
 }
