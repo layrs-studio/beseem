@@ -25,9 +25,11 @@ use crate::providers::is_lost_session;
 use crate::orchestrator::{Commit, Orchestrator};
 use crate::store::Store;
 use crate::tools::{ConsolidationScope, ViewToolkit};
+use crate::activity::Counts;
 use crate::util::now_iso;
 use anyhow::{anyhow, bail, Result};
 use beseem_core::decide::{consolidation_lane, EffectKind, EffectRequest, ReadModel, Write};
+use beseem_core::rpc::ConsolidationAction;
 use beseem_core::*;
 use chrono::{TimeZone, Timelike};
 use serde_json::json;
@@ -414,6 +416,104 @@ pub fn continue_prompt(store: &Store, workspace_id: &str, through_seq: i64, done
     out
 }
 
+/// Of the nodes a call names, how many titles its activity shows.
+const ACTION_TITLES: usize = 3;
+
+/// A consolidation's tool call as its live activity shows it: structured data the page
+/// words (tool, keywords, node titles…), and what it counts for once it succeeded.
+pub fn describe(store: &Store, workspace_id: &str, tool: &str, args: &serde_json::Value) -> (ConsolidationAction, Counts) {
+    use serde_json::Value;
+    let strings = |value: Option<&Value>| -> Vec<String> {
+        match value {
+            Some(Value::String(one)) => vec![one.clone()],
+            Some(Value::Array(list)) => list.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+            _ => vec![],
+        }
+    };
+    let clean = |id: &str| id.trim().trim_start_matches('[').trim_end_matches(']').to_string();
+    let node_title = |id: &str| store.memory_node(&clean(id)).filter(|n| n.workspace_id == workspace_id).map(|n| n.title);
+    let titles = |ids: &[String]| -> Vec<String> { ids.iter().filter_map(|id| node_title(id)).take(ACTION_TITLES).collect() };
+    let mut action = ConsolidationAction { tool: tool.to_string(), ..Default::default() };
+    let mut counts = Counts::default();
+    match tool {
+        "memory_search" => {
+            action.keywords = strings(args.get("keywords")).into_iter().take(8).collect();
+            counts.searches = 1;
+        }
+        "memory_get" | "memory_tree" | "memory_history" => {
+            let ids = strings(args.get("ids"));
+            action.titles = titles(&ids);
+            action.count = ids.len() as u32;
+            if tool != "memory_history" {
+                counts.reads = ids.len() as u32;
+            }
+        }
+        "memory_write" => {
+            let changes: Vec<&Value> = args.get("changes").and_then(Value::as_array).into_iter().flatten().collect();
+            let op = |c: &Value| c.get("op").and_then(Value::as_str).unwrap_or_default().to_string();
+            let first = changes.first().map(|c| op(c)).unwrap_or_default();
+            action.op = Some(if changes.iter().all(|c| op(c) == first) { first.clone() } else { "mixed".into() });
+            // The nodes it changes, in order, once each (a new node by its title).
+            let mut nodes: Vec<String> = Vec::new();
+            let mut named: Vec<String> = Vec::new();
+            let mut merged: Vec<String> = Vec::new();
+            for change in &changes {
+                let ids: Vec<String> = match op(change).as_str() {
+                    "create" => {
+                        let title = change.get("title").and_then(Value::as_str).unwrap_or_default().to_string();
+                        if !title.is_empty() {
+                            named.push(title);
+                        }
+                        nodes.push(format!("new:{}", nodes.len()));
+                        continue;
+                    }
+                    "merge" => {
+                        merged.extend(strings(change.get("merge")).iter().map(|id| clean(id)));
+                        if action.target.is_none() {
+                            action.target = change.get("into").and_then(Value::as_str).and_then(node_title);
+                        }
+                        strings(change.get("into"))
+                    }
+                    "link" | "unlink" => strings(change.get("from")),
+                    _ => strings(change.get("id")),
+                };
+                for id in ids.into_iter().map(|id| clean(&id)) {
+                    if !nodes.contains(&id) {
+                        if let Some(title) = node_title(&id) {
+                            named.push(title);
+                        }
+                        nodes.push(id);
+                    }
+                }
+            }
+            counts.writes = nodes.len() as u32;
+            counts.merged = merged.len() as u32;
+            if first == "merge" && action.op.as_deref() == Some("merge") {
+                action.titles = titles(&merged);
+                action.count = merged.len() as u32;
+            } else {
+                action.titles = named.into_iter().take(ACTION_TITLES).collect();
+                action.count = nodes.len() as u32;
+            }
+        }
+        "memory_entity" => action.titles = strings(args.get("name")),
+        "connector_run" => {
+            let id = args.get("id").and_then(Value::as_str).unwrap_or_default();
+            action.connector = store.connector(id).filter(|c| c.workspace_id == workspace_id).map(|c| c.name);
+            action.action = args.get("action").and_then(Value::as_str).map(str::to_string);
+            action.count = args.get("input").and_then(|i| i.get("ids")).and_then(Value::as_array).map_or(1, |ids| ids.len().max(1) as u32);
+            counts.checks = 1;
+        }
+        "source_read" => {
+            let id = args.get("id").and_then(Value::as_str).unwrap_or_default();
+            action.titles = store.source(workspace_id, id).map(|s| s.definition.label).into_iter().collect();
+            counts.checks = 1;
+        }
+        _ => {}
+    }
+    (action, counts)
+}
+
 /// The last non-empty line of a text, at most `max` characters.
 fn last_line(text: &str, max: usize) -> String {
     text.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default().chars().take(max).collect()
@@ -428,6 +528,13 @@ impl Consolidator<'_> {
     /// Runs a queued consolidation. Its failure is recorded, not retried: the next
     /// daily one (or the user) tries again with everything kept.
     pub async fn run(&self, workspace_id: &str, id: &str) -> Result<()> {
+        let result = self.run_steps(workspace_id, id).await;
+        // Its live activity ends with it, however it ended.
+        self.orch.consolidation_activity().end(id);
+        result
+    }
+
+    async fn run_steps(&self, workspace_id: &str, id: &str) -> Result<()> {
         let clock = Instant::now();
         let elapsed = || clock.elapsed().as_millis().min(u32::MAX as u128) as u32;
         let (account, model) = match self.models.model_for(workspace_id, MemoryRole::Consolidation).await {
@@ -490,6 +597,7 @@ impl Consolidator<'_> {
                 // Cleared meanwhile: the record says so already.
                 return self.finish(&record, "", elapsed(), false);
             }
+            self.orch.consolidation_activity().turn(id, workspace_id, turns, MAX_TURNS);
             let timeout = TURN_TIMEOUT.min(left);
             let mut outcome = self.models.turn(&account, &model, workspace_id, INSTRUCTIONS, &text, session.clone(), toolkit.clone(), timeout).await;
             // A conversation the provider no longer knows: start it again, with where it stands.

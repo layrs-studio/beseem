@@ -47,17 +47,24 @@ pub struct Orchestrator {
     signal_handler: Mutex<Option<SignalHandler>>,
     /// What running task runs are doing (memory only).
     activity: Arc<crate::activity::Activities>,
+    /// What running consolidations are doing (memory only).
+    consolidation_activity: Arc<crate::activity::ConsolidationActivities>,
 }
 
 impl Orchestrator {
     pub fn new(db: Arc<Database>) -> Self {
         let (events, _) = broadcast::channel(4096);
-        Self { db, events, effects: Arc::new(Notify::new()), signal_handler: Mutex::new(None), activity: Arc::default() }
+        Self { db, events, effects: Arc::new(Notify::new()), signal_handler: Mutex::new(None), activity: Arc::default(), consolidation_activity: Arc::default() }
     }
 
     /// What running task runs are doing, from their tool calls.
     pub fn activity(&self) -> &Arc<crate::activity::Activities> {
         &self.activity
+    }
+
+    /// What running consolidations are doing, from their tool calls.
+    pub fn consolidation_activity(&self) -> &Arc<crate::activity::ConsolidationActivities> {
+        &self.consolidation_activity
     }
 
     pub fn db(&self) -> &Arc<Database> {
