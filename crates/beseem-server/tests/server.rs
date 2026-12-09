@@ -331,3 +331,84 @@ async fn a_deleted_view_stops_everything_and_leaves_the_lists() {
     server.shutdown.cancel();
     h.close().await;
 }
+
+#[tokio::test]
+async fn a_running_task_reports_what_it_is_doing_from_its_tool_calls() {
+    use beseem_core::RunStatus;
+    use beseem_server::tools::ToolkitKind;
+    let h = harness().await;
+    let server = start(&h).await;
+    let (ws, _) = h.setup_workspace("Travail").await;
+    assert!(h.create_view(&ws, "v1", "r1", "Messages").ok);
+    h.drain().await;
+    let task = json!({ "id": "rattraper", "label": "Rattraper", "instructions": "Catch up [slow]", "input": {}, "outputKey": "inbox",
+                       "trigger": { "kind": "manual" }, "model": { "mode": "fast" } });
+    assert!(h.dispatch(json!({ "type": "view.task.save", "viewId": "v1", "author": "user", "task": task })).ok);
+    let script = "connector({ name: 'Boîte pro', start: 'https://mail.exemple.fr/', hosts: ['mail.exemple.fr'], \
+                  actions: { mail_search: { kind: 'read', label: 'Chercher', description: 'x', run() { return []; } }, \
+                             mail_read: { kind: 'read', label: 'Lire', description: 'y', run() { return {}; } } } })";
+    let saved = h
+        .app
+        .connectors
+        .save(beseem_server::connectors::service::SaveRequest { connector_id: Some("box".into()), view_id: None, workspace_id: ws.clone(), login_id: None, script: script.into(), author: "user".into() })
+        .unwrap();
+    h.app.connectors.set_paused(&saved.id, true).unwrap();
+    let mut client = connect(&server, None).await.unwrap();
+    assert!(h.dispatch(json!({ "type": "view.task.run", "viewId": "v1", "taskId": "rattraper", "runId": "t1" })).ok);
+    h.wait_run("t1", RunStatus::Running).await;
+    // No tool call yet: no activity.
+    let active = client.call("tasks.active", json!({ "viewId": "v1" })).await;
+    assert_eq!(active[0]["activity"], Value::Null, "{active}");
+
+    let tools = ViewToolkit::new(h.app.orch.clone(), "t1".into(), ToolkitKind::Task)
+        .with_connectors(h.app.connectors.clone())
+        .with_ingest_wait(Duration::from_millis(300));
+    assert!(!tools.call("store_list", json!({ "prefix": "inbox/" })).await.is_error);
+    for input in [json!({ "query": "in:inbox" }), json!({ "query": "from:claire" })] {
+        tools.call("connector_run", json!({ "id": "box", "action": "mail_search", "input": input })).await;
+    }
+    tools.call("connector_run", json!({ "id": "box", "action": "mail_read", "input": { "id": "m1" } })).await;
+    for key in ["inbox/msg/a", "inbox/msg/b", "inbox/group/x"] {
+        let out = tools.call("store_set", json!({ "key": key, "value": { "k": key } })).await;
+        assert!(!out.is_error, "{}", out.text);
+    }
+    let refused = tools.call("store_set", json!({ "key": "elsewhere", "value": 1 })).await;
+    assert!(refused.is_error, "outside the output key: {}", refused.text);
+    assert!(!tools.call("memory_ingest", json!({ "content": "Relance fournisseur" })).await.is_error);
+
+    let active = client.call("tasks.active", json!({ "viewId": "v1" })).await;
+    let activity = &active[0]["activity"];
+    assert_eq!(activity["calls"], 9, "{activity}");
+    assert_eq!(activity["storeWrites"], 3, "a refused write does not count: {activity}");
+    assert_eq!((activity["ingestsPending"].clone(), activity["ingestsDone"].clone()), (json!(0), json!(1)), "{activity}");
+    let current = &activity["current"];
+    assert_eq!((current["tool"].as_str(), current["running"].as_bool()), (Some("memory_ingest"), Some(false)), "{activity}");
+    assert!(activity["since"].is_string());
+    // The connector calls: searches and reads, by action.
+    let ran = tools.call("connector_run", json!({ "id": "box", "action": "mail_search", "input": {} })).await;
+    let active = client.call("tasks.active", json!({ "viewId": "v1" })).await;
+    let activity = &active[0]["activity"];
+    assert_eq!(activity["current"]["action"], "mail_search", "{activity}");
+    assert_eq!(activity["current"]["connector"], "Boîte pro", "{activity}");
+    // (A paused connection answers that it is paused: the call still went through.)
+    assert!(!ran.is_error, "{}", ran.text);
+    assert_eq!((activity["searches"].clone(), activity["reads"].clone()), (json!(3), json!(1)), "{activity}");
+
+    // Open canvases get the activity pushed, throttled.
+    client.collect(Duration::from_millis(1300)).await;
+    let pushed: Vec<&Value> = client.frames.iter().filter(|f| f["kind"] == "activity").collect();
+    assert!(!pushed.is_empty() && pushed.len() <= 4, "{pushed:?}");
+    let last = pushed.last().unwrap();
+    assert_eq!((last["update"]["viewId"].as_str(), last["update"]["runId"].as_str()), (Some("v1"), Some("t1")));
+    assert_eq!(last["update"]["activity"]["calls"], 10, "the last push carries the latest state: {last}");
+
+    // Once the run ended, it is forgotten.
+    assert!(h.dispatch(json!({ "type": "run.interrupt", "runId": "t1" })).ok);
+    h.wait_run("t1", RunStatus::Interrupted).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let active = client.call("tasks.active", json!({ "viewId": "v1" })).await;
+    assert_eq!(active[0]["activity"], Value::Null, "{active}");
+    assert!(h.app.orch.activity().get("t1").is_none());
+    server.shutdown.cancel();
+    h.close().await;
+}

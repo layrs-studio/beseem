@@ -1,5 +1,5 @@
 import { CANVAS_THEME_CSS } from "./canvasTheme";
-import type { Run, TaskRunInfo } from "./generated/index";
+import type { Run, RunActivity, TaskRunInfo } from "./generated/index";
 
 /**
  * The bridge between a view's canvas (a sandboxed iframe, opaque origin, no network
@@ -41,8 +41,9 @@ export type CanvasPush =
   | { beseem: 1; nonce: string; push: "source.changed"; sourceId: string }
   | { beseem: 1; nonce: string; push: "task.changed"; run: TaskRunInfo };
 
-/** A task run as a canvas sees it (same shape as the server's `tasks.active`). */
-export function taskRunInfo(run: Run): TaskRunInfo {
+/** A task run as a canvas sees it (same shape as the server's `tasks.active`), with
+ * its live activity while it runs. */
+export function taskRunInfo(run: Run, activity: RunActivity | null = null): TaskRunInfo {
   const events = (run.taskInput as { events?: unknown } | null | undefined)?.events;
   return {
     runId: run.id,
@@ -52,6 +53,7 @@ export function taskRunInfo(run: Run): TaskRunInfo {
     startedAt: run.startedAt,
     finishedAt: run.completedAt,
     items: Array.isArray(events) ? events.length : null,
+    activity: run.status === "queued" || run.status === "running" ? activity : null,
   };
 }
 
@@ -63,8 +65,8 @@ export const CANVAS_API_DOC = `window.beseem (available in the canvas):
 - beseem.store.onChange((key) => {...})  -> called when a value changes (from the AI or another window)
 - await beseem.ask(text)                 -> sends a request to the view's AI; only allowed right after a user click, never automatically
 - await beseem.tasks.run(taskId, input)  -> runs one of this view's tasks in the background and resolves with its result (also saved under the task's output key); can take a minute
-- await beseem.tasks.active()            -> this view's task runs queued or running, plus those that ended in the last 10 minutes, oldest first: [{ runId, taskId, status ("queued"|"running"|"completed"|"failed"|"interrupted"|"cancelled"), createdAt, startedAt, finishedAt, items }]; items = how many entries its \`events\` input holds when connector events started it, else null. Use it (with store.list()'s updatedAt, set by the server) to show progress computed from facts rather than from what the AI reports.
-- beseem.tasks.onChange((run) => {...})  -> called with a run (same shape) each time a task run of this view is queued, starts or ends, whatever started it (a click, a schedule, a connector event); returns a function that stops listening
+- await beseem.tasks.active()            -> this view's task runs queued or running, plus those that ended in the last 10 minutes, oldest first: [{ runId, taskId, status ("queued"|"running"|"completed"|"failed"|"interrupted"|"cancelled"), createdAt, startedAt, finishedAt, items, activity }]; items = how many entries its \`events\` input holds when connector events started it, else null; activity (while it runs, else null) = what the server saw it do: { current: { tool, action, connector, startedAt, running } (the tool call running now, else the last one; action and connector name for connector_run, e.g. "gmail_search"), calls, searches, reads (items read by connector actions), ingestsPending, ingestsDone (memory_ingest), storeWrites, since }. Use it (with store.list()'s updatedAt, set by the server) to show progress computed from facts rather than from what the AI reports.
+- beseem.tasks.onChange((run) => {...})  -> called with a run (same shape) each time a task run of this view is queued, starts or ends, whatever started it (a click, a schedule, a connector event), and when its activity changes (about once a second at most); returns a function that stops listening
 - await beseem.views.call(viewId, actionId, input) -> calls an action another view exposes (declare it first with action_use)
 - await beseem.connectors.call(connectorId, actionId, input, { idempotencyKey }) -> runs an action of a connection this view may use (connector_list) (can take up to a minute; a writing action needs the user's approval; pass an idempotencyKey for writes so a repeated click never acts twice)
 - await beseem.sources.get(sourceId)      -> { data, syncedAt, status, error } of a workspace source (source_list): data a connector refreshes on a schedule, shared by the workspace's views; data is null before its first refresh

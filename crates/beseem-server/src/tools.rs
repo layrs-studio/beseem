@@ -834,6 +834,30 @@ impl ViewToolkit {
     }
 
     pub async fn call(&self, name: &str, args: Value) -> ToolResult {
+        let tracked = self.track_start(name, &args);
+        let result = self.call_untracked(name, args).await;
+        if let Some(token) = tracked {
+            self.orch.activity().finish(&self.run_id, token, !result.is_error);
+        }
+        result
+    }
+
+    /// A task run's tool call, for its live activity (`tasks.active`).
+    fn track_start(&self, name: &str, args: &Value) -> Option<crate::activity::StepToken> {
+        if self.kind != ToolkitKind::Task || self.run_id.is_empty() {
+            return None;
+        }
+        let action = (name == "connector_run").then(|| args.get("action").and_then(Value::as_str).map(str::to_string)).flatten();
+        let connector_id = (name == "connector_run").then(|| args.get("id").and_then(Value::as_str)).flatten();
+        let (view_id, connector) = self.orch.read(|s| {
+            let view_id = s.run(&self.run_id).map(|r| r.view_id)?;
+            Some((view_id, connector_id.and_then(|id| s.connector(id)).map(|c| c.name)))
+        })?;
+        let kind = crate::activity::StepKind::of(name, action.as_deref(), args.get("input"));
+        Some(self.orch.activity().start(&self.run_id, &view_id, crate::activity::step(name, action, connector), kind))
+    }
+
+    async fn call_untracked(&self, name: &str, args: Value) -> ToolResult {
         self.note_ids(name, &args);
         let connector_tool = CONNECTOR_TOOLS.contains(&name) && definitions(self.kind).iter().any(|t| t.name == name);
         let result = if connector_tool && self.kind == ToolkitKind::Consolidation {

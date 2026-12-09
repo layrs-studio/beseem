@@ -162,7 +162,7 @@ export function Canvas({ viewId, html }: { viewId: string; html: string }) {
     });
     const offRuns = store.onRunChange((run) => {
       if (run.viewId === viewId && run.kind === "task") {
-        frame.current?.contentWindow?.postMessage({ beseem: 1, nonce, push: "task.changed", run: taskRunInfo(run) }, "*");
+        frame.current?.contentWindow?.postMessage({ beseem: 1, nonce, push: "task.changed", run: taskRunInfo(run, store.runActivity(run.id)) }, "*");
       }
     });
     const offEvents = store.onConnectorEvents((events) => {

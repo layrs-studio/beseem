@@ -15,6 +15,8 @@ import type {
   Message,
   Run,
   RuntimeProgress,
+  RunActivity,
+  RunActivityUpdate,
   SiteLogin,
   View,
   ViewVersionInfo,
@@ -121,6 +123,8 @@ class AppStore {
   private readonly connectorEventListeners = new Set<(events: ConnectorEvent[]) => void>();
   private readonly sourceListeners = new Set<(source: Source) => void>();
   private readonly runListeners = new Set<(run: Run) => void>();
+  /** What running task runs are doing (pushed by the server, outside the event log). */
+  private readonly activities = new Map<string, RunActivity>();
   private readonly openViews = new Set<string>();
   readonly rpc: RpcClient;
 
@@ -133,6 +137,7 @@ class AppStore {
     this.rpc.onPush((push) => {
       if (push.kind === "event") this.apply(push.envelope.event);
       else if (push.kind === "login") this.set({ logins: { ...this.state.logins, [push.state.loginId]: push.state } });
+      else if (push.kind === "activity") this.applyActivity(push.update);
       else this.set({ runtimes: { ...this.state.runtimes, [push.progress.provider]: push.progress } });
     });
     this.rpc.connect();
@@ -151,7 +156,19 @@ class AppStore {
     return () => this.sourceListeners.delete(listener);
   }
 
-  /** A run was queued, started or ended (for open canvases). */
+  /** A running task run's activity, if the server reported one. */
+  runActivity(runId: string): RunActivity | null {
+    return this.activities.get(runId) ?? null;
+  }
+
+  private applyActivity(update: RunActivityUpdate): void {
+    const run = this.state.runs[update.runId];
+    if (run && !(run.status === "queued" || run.status === "running")) return;
+    this.activities.set(update.runId, update.activity);
+    if (run) this.runListeners.forEach((l) => l(run));
+  }
+
+  /** A run was queued, started or ended, or its activity changed (for open canvases). */
   onRunChange(listener: (run: Run) => void): () => void {
     this.runListeners.add(listener);
     return () => this.runListeners.delete(listener);
@@ -271,6 +288,7 @@ class AppStore {
         return;
       }
       case "run.upserted": {
+        if (event.run.status !== "queued" && event.run.status !== "running") this.activities.delete(event.run.id);
         const runs = { ...s.runs, [event.run.id]: event.run };
         const data = s.viewData[event.run.viewId];
         if (event.run.kind === "task" && event.run.taskId && data) {
