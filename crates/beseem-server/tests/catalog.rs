@@ -273,3 +273,28 @@ async fn a_completed_task_clears_the_example_data() {
     assert!(!left.iter().any(|k| k.contains("demo") || k == "inbox"), "{left:?}");
     h.close().await;
 }
+
+#[tokio::test]
+async fn a_view_made_from_a_preset_is_upgraded_in_place_and_keeps_its_data() {
+    let h = harness().await;
+    let (ws, _) = h.setup_workspace("Travail").await;
+    let mut old = inbox_preset();
+    old.view.html = "<p>ancienne</p>".into();
+    old.view.tasks.truncate(1);
+    old.view.tasks[0].instructions = "Anciennes consignes.".into();
+    assert!(import(&h, &ws, "v1", &old, true).ok);
+    h.app.orch.commit(|_| Ok(Some(Commit { writes: vec![Write::SetStoreValue { view_id: "v1".into(), key: "inbox/msg/real".into(), value: json!({"id": "real"}), at: "2026-12-09T10:00:00Z".into() }], ..Default::default() }))).unwrap();
+    let before = h.app.orch.read(|s| s.store_entries("v1")).len();
+
+    let version = catalog::upgrade_view(&h.app.orch, "v1", "priority-inbox").unwrap();
+    let preset = inbox_preset();
+    let view = h.view("v1");
+    assert_eq!((version, view.current_version), (2, 2));
+    assert_eq!(h.version_html("v1", 2), preset.view.html);
+    assert_eq!(view.tasks.len(), preset.view.tasks.len());
+    assert_eq!(view.tasks[0].definition.instructions, preset.view.tasks[0].instructions);
+    assert_eq!(h.app.orch.read(|s| s.store_entries("v1")).len(), before, "the data stays");
+    assert!(catalog::upgrade_view(&h.app.orch, "v1", "nope").is_err());
+    assert!(catalog::upgrade_view(&h.app.orch, "missing", "priority-inbox").is_err());
+    h.close().await;
+}
