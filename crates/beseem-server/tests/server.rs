@@ -227,3 +227,65 @@ async fn a_view_reaches_only_the_connections_it_may_use() {
     server.shutdown.cancel();
     h.close().await;
 }
+
+#[tokio::test]
+async fn a_canvas_sees_the_task_runs_of_its_view() {
+    use beseem_core::{DomainEvent, ModelSelection, Run, RunKind, RunStatus};
+    let h = harness().await;
+    let server = start(&h).await;
+    let (ws, _) = h.setup_workspace("Travail").await;
+    assert!(h.create_view(&ws, "v1", "r1", "Mails").ok);
+    assert!(h.create_view(&ws, "v2", "r2", "Notes").ok);
+    h.drain().await;
+    let ago = |minutes: i64| (chrono::Utc::now() - chrono::Duration::minutes(minutes)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let run = |id: &str, view: &str, status: RunStatus, input: Value, ended_minutes_ago: Option<i64>| Run {
+        id: id.into(),
+        view_id: view.into(),
+        workspace_id: ws.clone(),
+        kind: RunKind::Task,
+        parent_run_id: None,
+        status,
+        prompt: String::new(),
+        model_selection: ModelSelection { account_id: "a".into(), model: String::new() },
+        error: None,
+        task_id: Some(if id.contains("event") { "nouveaux" } else { "rattraper" }.into()),
+        task_input: Some(input),
+        created_at: ago(ended_minutes_ago.unwrap_or(0) + 1),
+        started_at: (status != RunStatus::Queued).then(|| ago(ended_minutes_ago.unwrap_or(0) + 1)),
+        completed_at: ended_minutes_ago.map(ago),
+    };
+    let events = |n: usize| json!({ "events": (0..n).map(|i| json!({ "kind": "mail.new", "connectorId": "c", "data": { "id": i } })).collect::<Vec<_>>() });
+    let runs = vec![
+        run("run-event-a", "v1", RunStatus::Running, events(20), None),
+        run("run-event-b", "v1", RunStatus::Queued, events(10), None),
+        run("run-catchup", "v1", RunStatus::Completed, json!({}), Some(2)),
+        run("run-failed", "v1", RunStatus::Failed, json!({}), Some(5)),
+        run("run-old", "v1", RunStatus::Completed, json!({}), Some(60)),
+        run("run-other-view", "v2", RunStatus::Running, events(3), None),
+    ];
+    h.app
+        .orch
+        .commit(|_| Ok(Some(beseem_server::orchestrator::Commit::events(runs.into_iter().map(|run| DomainEvent::RunUpserted { run }).collect()))))
+        .unwrap();
+    let mut client = connect(&server, None).await.unwrap();
+    let active = client.call("tasks.active", json!({ "viewId": "v1" })).await;
+    let seen: Vec<(&str, &str, Value)> =
+        active.as_array().unwrap().iter().map(|r| (r["runId"].as_str().unwrap(), r["status"].as_str().unwrap(), r["items"].clone())).collect();
+    let mut ids: Vec<&str> = seen.iter().map(|r| r.0).collect();
+    ids.sort();
+    assert_eq!(ids, vec!["run-catchup", "run-event-a", "run-event-b", "run-failed"], "{active}");
+    assert!(seen.contains(&("run-event-a", "running", json!(20))));
+    assert!(seen.contains(&("run-event-b", "queued", json!(10))));
+    assert!(seen.contains(&("run-catchup", "completed", Value::Null)), "no events input: no count");
+    let catchup = active.as_array().unwrap().iter().find(|r| r["runId"] == "run-catchup").unwrap();
+    assert_eq!(catchup["taskId"], "rattraper");
+    assert!(catchup["finishedAt"].is_string() && catchup["startedAt"].is_string() && catchup["createdAt"].is_string());
+    // A longer window reaches the older run; an unknown view is refused.
+    let wide = client.call("tasks.active", json!({ "viewId": "v1", "withinMinutes": 120 })).await;
+    assert_eq!(wide.as_array().unwrap().len(), 5);
+    assert_eq!(client.call_raw("tasks.active", json!({ "viewId": "nope" })).await["error"]["code"], "not_found");
+    let other = client.call("tasks.active", json!({ "viewId": "v2" })).await;
+    assert_eq!(other.as_array().unwrap().iter().map(|r| r["runId"].as_str().unwrap()).collect::<Vec<_>>(), vec!["run-other-view"]);
+    server.shutdown.cancel();
+    h.close().await;
+}

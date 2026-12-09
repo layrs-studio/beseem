@@ -1,4 +1,5 @@
 import { CANVAS_THEME_CSS } from "./canvasTheme";
+import type { Run, TaskRunInfo } from "./generated/index";
 
 /**
  * The bridge between a view's canvas (a sandboxed iframe, opaque origin, no network
@@ -16,6 +17,7 @@ export type CanvasRequestMethod =
   | "store.list"
   | "ask"
   | "tasks.run"
+  | "tasks.active"
   | "views.call"
   | "connectors.call"
   | "connectors.watch"
@@ -36,7 +38,22 @@ export type CanvasResponse =
 export type CanvasPush =
   | { beseem: 1; nonce: string; push: "store.changed"; key: string }
   | { beseem: 1; nonce: string; push: "connector.event"; connectorId: string; event: string; items: unknown[] }
-  | { beseem: 1; nonce: string; push: "source.changed"; sourceId: string };
+  | { beseem: 1; nonce: string; push: "source.changed"; sourceId: string }
+  | { beseem: 1; nonce: string; push: "task.changed"; run: TaskRunInfo };
+
+/** A task run as a canvas sees it (same shape as the server's `tasks.active`). */
+export function taskRunInfo(run: Run): TaskRunInfo {
+  const events = (run.taskInput as { events?: unknown } | null | undefined)?.events;
+  return {
+    runId: run.id,
+    taskId: run.taskId,
+    status: run.status,
+    createdAt: run.createdAt,
+    startedAt: run.startedAt,
+    finishedAt: run.completedAt,
+    items: Array.isArray(events) ? events.length : null,
+  };
+}
 
 /** API description given to the AI so it can use the bridge from the canvas. */
 export const CANVAS_API_DOC = `window.beseem (available in the canvas):
@@ -46,6 +63,8 @@ export const CANVAS_API_DOC = `window.beseem (available in the canvas):
 - beseem.store.onChange((key) => {...})  -> called when a value changes (from the AI or another window)
 - await beseem.ask(text)                 -> sends a request to the view's AI; only allowed right after a user click, never automatically
 - await beseem.tasks.run(taskId, input)  -> runs one of this view's tasks in the background and resolves with its result (also saved under the task's output key); can take a minute
+- await beseem.tasks.active()            -> this view's task runs queued or running, plus those that ended in the last 10 minutes, oldest first: [{ runId, taskId, status ("queued"|"running"|"completed"|"failed"|"interrupted"|"cancelled"), createdAt, startedAt, finishedAt, items }]; items = how many entries its \`events\` input holds when connector events started it, else null. Use it (with store.list()'s updatedAt, set by the server) to show progress computed from facts rather than from what the AI reports.
+- beseem.tasks.onChange((run) => {...})  -> called with a run (same shape) each time a task run of this view is queued, starts or ends, whatever started it (a click, a schedule, a connector event); returns a function that stops listening
 - await beseem.views.call(viewId, actionId, input) -> calls an action another view exposes (declare it first with action_use)
 - await beseem.connectors.call(connectorId, actionId, input, { idempotencyKey }) -> runs an action of a connection this view may use (connector_list) (can take up to a minute; a writing action needs the user's approval; pass an idempotencyKey for writes so a repeated click never acts twice)
 - await beseem.sources.get(sourceId)      -> { data, syncedAt, status, error } of a workspace source (source_list): data a connector refreshes on a schedule, shared by the workspace's views; data is null before its first refresh
@@ -62,11 +81,13 @@ export function canvasBridgeScript(nonce: string): string {
   const listeners = new Set();
   const eventListeners = new Set();
   const sourceListeners = new Set();
+  const taskListeners = new Set();
   window.addEventListener("message", (event) => {
     if (event.source !== parent) return;
     const data = event.data;
     if (!data || data.beseem !== 1 || data.nonce !== NONCE) return;
     if (data.push === "store.changed") { listeners.forEach((fn) => { try { fn(data.key); } catch (e) { console.error(e); } }); return; }
+    if (data.push === "task.changed") { taskListeners.forEach((fn) => { try { fn(data.run); } catch (e) { console.error(e); } }); return; }
     if (data.push === "source.changed") { sourceListeners.forEach((fn) => { try { fn(data.sourceId); } catch (e) { console.error(e); } }); return; }
     if (data.push === "connector.event") {
       eventListeners.forEach((l) => { if (l.connectorId === data.connectorId && l.event === data.event) { try { l.fn(data.items); } catch (e) { console.error(e); } } });
@@ -90,7 +111,11 @@ export function canvasBridgeScript(nonce: string): string {
       onChange: (fn) => { listeners.add(fn); return () => listeners.delete(fn); },
     }),
     ask: (text) => call("ask", { text }),
-    tasks: Object.freeze({ run: (taskId, input) => call("tasks.run", { taskId, input }) }),
+    tasks: Object.freeze({
+      run: (taskId, input) => call("tasks.run", { taskId, input }),
+      active: () => call("tasks.active", {}),
+      onChange: (fn) => { taskListeners.add(fn); return () => taskListeners.delete(fn); },
+    }),
     sources: Object.freeze({
       get: (sourceId) => call("sources.get", { sourceId }),
       onChange: (fn) => { sourceListeners.add(fn); return () => sourceListeners.delete(fn); },

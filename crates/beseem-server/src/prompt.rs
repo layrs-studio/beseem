@@ -10,6 +10,8 @@ pub const CANVAS_API_DOC: &str = "window.beseem (available in the canvas):
 - beseem.store.onChange((key) => {...})  -> called when a value changes (from the AI or another window)
 - await beseem.ask(text)                 -> sends a request to the view's AI; only allowed right after a user click, never automatically
 - await beseem.tasks.run(taskId, input)  -> runs one of this view's tasks in the background and resolves with its result (also saved under the task's output key); can take a minute
+- await beseem.tasks.active()            -> this view's task runs queued or running, plus those ended in the last 10 minutes: [{ runId, taskId, status, createdAt, startedAt, finishedAt, items }] (items: how many entries its `events` input holds when connector events started it, else null)
+- beseem.tasks.onChange((run) => {...})  -> called with a run (same shape) when a task run of this view is queued, starts or ends, whatever started it. Show a task's progress from these and from store.list()'s updatedAt (server time), never only from values the task itself is asked to write
 - await beseem.views.call(viewId, actionId, input) -> calls an action another view exposes (declare it first with action_use)
 The canvas has no network access and cannot submit forms to a server or navigate away: all data goes through beseem.store. Handle form submit events in JS (event.preventDefault()).";
 

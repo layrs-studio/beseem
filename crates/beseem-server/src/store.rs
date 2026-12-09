@@ -212,6 +212,18 @@ impl<'c> Store<'c> {
         )
     }
 
+    /// A view's task runs that are queued or running, or that finished at `since` or later,
+    /// oldest first.
+    pub fn recent_task_runs(&self, view_id: &str, since: &str) -> Vec<Run> {
+        let mut list: Vec<Run> = self.many(
+            "SELECT data FROM runs WHERE view_id = ?1 AND json_extract(data, '$.kind') = 'task' \
+             AND (status IN ('queued', 'running') OR json_extract(data, '$.completedAt') >= ?2)",
+            params![view_id, since],
+        );
+        list.sort_by(|a, b| a.created_at.cmp(&b.created_at).then(a.id.cmp(&b.id)));
+        list
+    }
+
     pub fn item(&self, id: &str) -> Option<Item> {
         self.one("SELECT data FROM items WHERE id = ?1", id)
     }

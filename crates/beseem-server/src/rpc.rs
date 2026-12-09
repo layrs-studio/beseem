@@ -512,6 +512,18 @@ async fn handle(app: &Arc<App>, conn: &Conn, method: &str, params: Value) -> Res
             let input = params.get("input").cloned().unwrap_or(Value::Null);
             serde_json::to_value(crate::actions::run_task(&app.orch, view_id, task_id, input, TASK_WAIT).await?)?
         }
+        // A view's canvas follows its task runs: those queued or running, and those that
+        // ended in the last minutes.
+        "tasks.active" => {
+            let view_id = id_param(&params, "viewId")?;
+            let minutes = params.get("withinMinutes").and_then(Value::as_u64).unwrap_or(10).min(24 * 60);
+            let since = (chrono::Utc::now() - chrono::Duration::minutes(minutes as i64)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+            let runs = app.orch.read(|s| {
+                s.view(view_id).map(|_| s.recent_task_runs(view_id, &since))
+            });
+            let runs = runs.ok_or_else(|| rpc_error("not_found", "View not found."))?;
+            serde_json::to_value(runs.iter().map(beseem_core::rpc::TaskRunInfo::from).collect::<Vec<_>>())?
+        }
         "actions.call" => {
             let caller = id_param(&params, "callerViewId")?;
             let target = id_param(&params, "viewId")?;

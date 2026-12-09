@@ -120,6 +120,7 @@ class AppStore {
   private readonly storeChangeListeners = new Set<StoreChangeListener>();
   private readonly connectorEventListeners = new Set<(events: ConnectorEvent[]) => void>();
   private readonly sourceListeners = new Set<(source: Source) => void>();
+  private readonly runListeners = new Set<(run: Run) => void>();
   private readonly openViews = new Set<string>();
   readonly rpc: RpcClient;
 
@@ -148,6 +149,12 @@ class AppStore {
   onSourceChange(listener: (source: Source) => void): () => void {
     this.sourceListeners.add(listener);
     return () => this.sourceListeners.delete(listener);
+  }
+
+  /** A run was queued, started or ended (for open canvases). */
+  onRunChange(listener: (run: Run) => void): () => void {
+    this.runListeners.add(listener);
+    return () => this.runListeners.delete(listener);
   }
 
   /** New items a connector reported (for open canvases). */
@@ -272,6 +279,7 @@ class AppStore {
         } else {
           this.set({ runs });
         }
+        this.runListeners.forEach((l) => l(event.run));
         return;
       }
       case "item.upserted": {
