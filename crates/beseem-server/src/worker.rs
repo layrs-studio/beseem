@@ -37,6 +37,16 @@ const MAX_ATTEMPTS: u32 = 5;
 struct State {
     busy_lanes: HashSet<String>,
     running: HashMap<i64, CancellationToken>,
+    /// Running effects that do not count against `concurrency` (see `capped`).
+    uncapped: HashSet<i64>,
+}
+
+/// Whether an effect takes one of the `concurrency` slots. Memory work does not: a task
+/// run may wait for the ingestion of what it handed over (memory_ingest), so runs filling
+/// every slot must not keep the memory lane from starting. It stays bounded: one effect
+/// at a time per workspace's memory lane.
+fn capped(kind: EffectKind) -> bool {
+    !matches!(kind, EffectKind::MemoryIngest | EffectKind::MemoryConsolidate)
 }
 
 pub struct EffectWorker<H: EffectHandler> {
@@ -107,6 +117,12 @@ impl<H: EffectHandler> EffectWorker<H> {
         self.state().running.len()
     }
 
+    /// Running effects that take a slot.
+    fn capped_count(&self) -> usize {
+        let state = self.state();
+        state.running.len() - state.uncapped.len()
+    }
+
     /// Status of the effect enqueued with this dedupe key.
     pub fn status_of(&self, dedupe_key: &str) -> Option<String> {
         self.db
@@ -142,7 +158,7 @@ impl<H: EffectHandler> EffectWorker<H> {
     }
 
     fn claim_ready(self: &Arc<Self>) {
-        if self.shutdown.is_cancelled() || self.active_count() >= self.concurrency {
+        if self.shutdown.is_cancelled() {
             return;
         }
         // Oldest pending effect of each lane that has nothing running.
@@ -160,8 +176,8 @@ impl<H: EffectHandler> EffectWorker<H> {
             }
         };
         for mut effect in candidates {
-            if self.active_count() >= self.concurrency {
-                return;
+            if capped(effect.kind) && self.capped_count() >= self.concurrency {
+                continue;
             }
             if self.state().busy_lanes.contains(&effect.lane) {
                 continue;
@@ -183,6 +199,9 @@ impl<H: EffectHandler> EffectWorker<H> {
                 let mut state = self.state();
                 state.busy_lanes.insert(effect.lane.clone());
                 state.running.insert(effect.id, token.clone());
+                if !capped(effect.kind) {
+                    state.uncapped.insert(effect.id);
+                }
             }
             let worker = self.clone();
             tokio::spawn(async move { worker.execute(effect, token).await });
@@ -225,6 +244,7 @@ impl<H: EffectHandler> EffectWorker<H> {
             let mut state = self.state();
             state.busy_lanes.remove(&effect.lane);
             state.running.remove(&effect.id);
+            state.uncapped.remove(&effect.id);
         }
         self.wake.notify_one();
     }

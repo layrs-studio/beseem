@@ -40,7 +40,7 @@ pub enum EffectKind {
     RunStart,
     /// File what was queued for a workspace's memory (the ingestion agent's turn).
     MemoryIngest,
-    /// Consolidate a workspace's memory tree (on the same lane as the ingestion).
+    /// Consolidate a workspace's memory tree (on its own lane: filing goes on meanwhile).
     MemoryConsolidate,
 }
 
@@ -131,9 +131,15 @@ pub fn task_lane(view_id: &str) -> String {
 }
 
 /// The ingestion agent of a workspace works one batch at a time: no node is created twice.
-/// The consolidation runs on the same lane, so the two never write the tree together.
 pub fn memory_lane(workspace_id: &str) -> String {
     format!("memory:{workspace_id}")
+}
+
+/// The consolidation has its own lane: it lasts long, and what is handed to the memory
+/// meanwhile (tasks wait for it) must still be filed. Writes are transactions, and what
+/// the ingestion changes during a consolidation is left for the next one.
+pub fn consolidation_lane(workspace_id: &str) -> String {
+    format!("memory-consolidation:{workspace_id}")
 }
 
 pub fn run_start_key(run_id: &str) -> String {

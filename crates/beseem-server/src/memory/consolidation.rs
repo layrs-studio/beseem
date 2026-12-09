@@ -2,8 +2,9 @@
 //! model the workspace chose) goes back over everything that changed in a workspace's
 //! tree since the last consolidation and reorganizes it: merges near-duplicates,
 //! splits, restructures, renames, enriches, checks doubtful facts at their source
-//! (reading connections) and decides on deletions. It runs on the memory lane, so it
-//! never writes the tree while the ingestion agent does.
+//! (reading connections) and decides on deletions. It runs on its own lane: the
+//! ingestion agent goes on filing meanwhile (tasks wait for what they hand over), and
+//! what it changes is left for the next consolidation (see `through_seq`).
 //!
 //! It works in steps: turns of one conversation (the provider's session is resumed, so
 //! what it read stays cached). After each step it is told what remains and continues,
@@ -26,7 +27,7 @@ use crate::store::Store;
 use crate::tools::{ConsolidationScope, ViewToolkit};
 use crate::util::now_iso;
 use anyhow::{anyhow, bail, Result};
-use beseem_core::decide::{memory_lane, EffectKind, EffectRequest, ReadModel, Write};
+use beseem_core::decide::{consolidation_lane, EffectKind, EffectRequest, ReadModel, Write};
 use beseem_core::*;
 use chrono::{TimeZone, Timelike};
 use serde_json::json;
@@ -117,7 +118,7 @@ pub fn queue(orch: &Orchestrator, workspace_id: &str, trigger: ConsolidationTrig
             capped: false,
         };
         let effect = EffectRequest {
-            lane: memory_lane(workspace_id),
+            lane: consolidation_lane(workspace_id),
             kind: EffectKind::MemoryConsolidate,
             payload: json!({ "workspaceId": workspace_id, "consolidationId": record.id }),
             dedupe_key: Some(format!("memory.consolidate:{}", record.id)),
