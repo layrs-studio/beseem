@@ -45,12 +45,19 @@ pub struct Orchestrator {
     events: broadcast::Sender<EventEnvelope>,
     effects: Arc<Notify>,
     signal_handler: Mutex<Option<SignalHandler>>,
+    /// What running task runs are doing (memory only).
+    activity: Arc<crate::activity::Activities>,
 }
 
 impl Orchestrator {
     pub fn new(db: Arc<Database>) -> Self {
         let (events, _) = broadcast::channel(4096);
-        Self { db, events, effects: Arc::new(Notify::new()), signal_handler: Mutex::new(None) }
+        Self { db, events, effects: Arc::new(Notify::new()), signal_handler: Mutex::new(None), activity: Arc::default() }
+    }
+
+    /// What running task runs are doing, from their tool calls.
+    pub fn activity(&self) -> &Arc<crate::activity::Activities> {
+        &self.activity
     }
 
     pub fn db(&self) -> &Arc<Database> {

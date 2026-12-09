@@ -497,6 +497,7 @@ struct LiveGuard<'a> {
 impl Drop for LiveGuard<'_> {
     fn drop(&mut self) {
         self.executor.live().remove(&self.run_id);
+        self.executor.orch.activity().end(&self.run_id);
     }
 }
 

@@ -292,6 +292,7 @@ async fn connection(ctx: Ctx, socket: WebSocket) {
     let mut events = app.orch.subscribe();
     let mut logins = app.accounts.subscribe_logins();
     let mut runtimes = app.runtimes.subscribe();
+    let mut activities = app.orch.activity().subscribe();
     let pushes = {
         let (conn, app) = (conn.clone(), app.clone());
         tokio::spawn(async move {
@@ -305,6 +306,7 @@ async fn connection(ctx: Ctx, socket: WebSocket) {
                     },
                     Ok(state) = logins.recv() => conn.notify(&ServerPush::Login { state }),
                     Ok(progress) = runtimes.recv() => conn.notify(&ServerPush::Runtime { progress }),
+                    Ok(update) = activities.recv() => conn.notify(&ServerPush::Activity { update }),
                     // A client that fell behind catches up once its queue drains.
                     _ = tick.tick() => if conn.behind.load(Ordering::Relaxed) { conn.catch_up(&app).await },
                 }
@@ -523,7 +525,15 @@ async fn handle(app: &Arc<App>, conn: &Conn, method: &str, params: Value) -> Res
                 s.view(view_id).map(|_| s.recent_task_runs(view_id, &since))
             });
             let runs = runs.ok_or_else(|| rpc_error("not_found", "View not found."))?;
-            serde_json::to_value(runs.iter().map(beseem_core::rpc::TaskRunInfo::from).collect::<Vec<_>>())?
+            let activity = app.orch.activity();
+            let infos: Vec<_> = runs
+                .iter()
+                .map(|run| beseem_core::rpc::TaskRunInfo {
+                    activity: run.status.is_active().then(|| activity.get(&run.id)).flatten(),
+                    ..beseem_core::rpc::TaskRunInfo::from(run)
+                })
+                .collect();
+            serde_json::to_value(infos)?
         }
         "actions.call" => {
             let caller = id_param(&params, "callerViewId")?;

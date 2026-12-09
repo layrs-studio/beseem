@@ -3,6 +3,7 @@
 //! JSON-RPC socket. Used by the `beseem-server` binary and the desktop shell.
 
 pub mod actions;
+pub mod activity;
 pub mod app;
 pub mod catalog;
 pub mod connectors;

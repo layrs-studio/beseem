@@ -82,6 +82,57 @@ pub struct TaskRunInfo {
     pub finished_at: Option<String>,
     /// For a run started by connector events: how many items its `events` input holds.
     pub items: Option<u32>,
+    /// What a running run is doing, from its tool calls (kept in memory by the server
+    /// while it runs; null once it ended or when unknown).
+    pub activity: Option<RunActivity>,
+}
+
+/// What a task run is doing, counted by the server from its tool calls (not from what
+/// the AI reports).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct RunActivity {
+    /// The tool call running now, else the last one.
+    pub current: Option<RunStep>,
+    /// Tool calls finished so far.
+    pub calls: u32,
+    /// Connector actions that search (`mail_search`, `gmail_search`…).
+    pub searches: u32,
+    /// Items read by connector actions that read (`mail_read`, `gmail_read`…).
+    pub reads: u32,
+    /// memory_ingest calls waiting for the memory, and those answered.
+    pub ingests_pending: u32,
+    pub ingests_done: u32,
+    /// Values the run wrote to the view's store.
+    pub store_writes: u32,
+    /// When its first tool call started.
+    pub since: String,
+}
+
+/// One tool call of a run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct RunStep {
+    pub tool: String,
+    /// For connector_run: the action id (`mail_search`, `gmail_read`…).
+    pub action: Option<String>,
+    /// For connector_run: the connector's name.
+    pub connector: Option<String>,
+    pub started_at: String,
+    /// False once it returned (the run is then thinking before its next call).
+    pub running: bool,
+}
+
+/// A task run's activity changed (pushed at most about once a second per run).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct RunActivityUpdate {
+    pub view_id: String,
+    pub run_id: String,
+    pub activity: RunActivity,
 }
 
 impl From<&Run> for TaskRunInfo {
@@ -100,6 +151,7 @@ impl From<&Run> for TaskRunInfo {
             started_at: run.started_at.clone(),
             finished_at: run.completed_at.clone(),
             items,
+            activity: None,
         }
     }
 }
@@ -168,4 +220,6 @@ pub enum ServerPush {
     Event { envelope: Box<EventEnvelope> },
     Login { state: LoginState },
     Runtime { progress: RuntimeProgress },
+    /// A task run's live activity (not in the event log).
+    Activity { update: RunActivityUpdate },
 }
