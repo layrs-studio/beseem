@@ -16,6 +16,7 @@ pub struct MemoryModel {
     pub items: HashMap<String, Item>,
     pub memory_nodes: HashMap<String, crate::memory_graph::MemoryNode>,
     pub memory_edges: HashMap<String, crate::memory_graph::MemoryEdge>,
+    pub memory_history: Vec<crate::memory_graph::MemoryChange>,
 }
 
 impl MemoryModel {
@@ -51,6 +52,13 @@ impl MemoryModel {
             DomainEvent::MemoryEdgeRemoved { edge_id, .. } => {
                 self.memory_edges.remove(edge_id);
             }
+            DomainEvent::MemoryCleared { workspace_id, kinds } => {
+                let gone: Vec<String> =
+                    self.memory_nodes.values().filter(|n| &n.workspace_id == workspace_id && kinds.contains(&n.kind)).map(|n| n.id.clone()).collect();
+                self.memory_nodes.retain(|id, _| !gone.contains(id));
+                self.memory_edges.retain(|_, e| !gone.contains(&e.from) && !gone.contains(&e.to));
+                self.memory_history.retain(|c| !gone.contains(&c.node_id));
+            }
             DomainEvent::ViewVersionAdded { .. } | DomainEvent::ViewStoreChanged { .. } | DomainEvent::LoginUpserted { .. }
             | DomainEvent::LoginRemoved { .. }
             | DomainEvent::ConnectorUpserted { .. }
@@ -64,8 +72,12 @@ impl MemoryModel {
     }
 
     pub fn write(&mut self, write: &Write) {
-        if let Write::InsertVersion(v) = write {
-            self.versions.insert((v.view_id.clone(), v.version), v.clone());
+        match write {
+            Write::InsertVersion(v) => {
+                self.versions.insert((v.view_id.clone(), v.version), v.clone());
+            }
+            Write::RecordMemoryChange(change) => self.memory_history.push(change.clone()),
+            _ => {}
         }
     }
 }
@@ -107,6 +119,16 @@ impl ReadModel for MemoryModel {
     }
     fn memory_edges(&self, node_id: &str) -> Vec<crate::memory_graph::MemoryEdge> {
         self.memory_edges.values().filter(|e| e.from == node_id || e.to == node_id).cloned().collect()
+    }
+    fn memory_children(&self, workspace_id: &str, parent_id: Option<&str>) -> Vec<crate::memory_graph::MemoryNode> {
+        let mut list: Vec<_> = self
+            .memory_nodes
+            .values()
+            .filter(|n| n.workspace_id == workspace_id && n.kind == crate::memory_graph::NodeKind::Topic && n.parent_id.as_deref() == parent_id)
+            .cloned()
+            .collect();
+        list.sort_by(|a, b| a.title.cmp(&b.title));
+        list
     }
     fn task_runs_since(&self, view_id: &str, since: &str) -> u32 {
         self.runs.values().filter(|r| r.view_id == view_id && r.is_task() && r.created_at.as_str() >= since).count() as u32
@@ -417,21 +439,29 @@ mod tests {
         c(&mut m, serde_json::json!({ "type": "memory.entity.save", "commandId": "e", "workspaceId": "w", "nodeId": "jpm", "name": "Jean-Pierre Martin",
             "entityKind": "person", "aliases": ["JPM", " "], "note": "DAF d'Arcadia" })).unwrap();
         assert_eq!(m.memory_node("jpm").unwrap().aliases, vec!["JPM".to_string()]);
-        for (id, title, kind) in [("t1", "Litige", NodeKind::Topic), ("t2", "Clôture", NodeKind::Topic), ("e1", "Mail", NodeKind::Entry)] {
-            m.apply(&DomainEvent::MemoryNodeUpserted { node: new_node("w", id, kind, title, NOW) });
-        }
-        c(&mut m, serde_json::json!({ "type": "memory.edge.add", "commandId": "a1", "workspaceId": "w", "from": "e1", "to": "t1", "kind": "about" })).unwrap();
-        c(&mut m, serde_json::json!({ "type": "memory.edge.add", "commandId": "a2", "workspaceId": "w", "from": "e1", "to": "jpm", "kind": "involves" })).unwrap();
-        // Moving the entry refuses the old filing for good.
-        c(&mut m, serde_json::json!({ "type": "memory.entry.move", "commandId": "mv", "workspaceId": "w", "entryId": "e1", "topicId": "t2" })).unwrap();
-        assert_eq!(m.memory_edge(&edge_id("e1", EdgeKind::About, "t1")).unwrap().status, EdgeStatus::Rejected);
-        assert_eq!(m.memory_edge(&edge_id("e1", EdgeKind::About, "t2")).unwrap().status, EdgeStatus::Active);
-        assert!(m.memory_node("t2").unwrap().summary_pending);
-        // Forgetting a node removes its links.
-        c(&mut m, serde_json::json!({ "type": "memory.node.remove", "commandId": "rm", "workspaceId": "w", "nodeId": "e1" })).unwrap();
-        assert!(m.memory_node("e1").is_none() && m.memory_edges("jpm").is_empty());
+        m.apply(&DomainEvent::MemoryNodeUpserted { node: MemoryNode { short: "Facture contestée".into(), ..new_node("w", "t1", NodeKind::Topic, "Litige", NOW) } });
+        c(&mut m, serde_json::json!({ "type": "memory.edge.add", "commandId": "a1", "workspaceId": "w", "from": "t1", "to": "jpm", "kind": "related" })).unwrap();
+        // Editing a node of the tree records what it was.
+        c(&mut m, serde_json::json!({ "type": "memory.node.edit", "commandId": "ed", "workspaceId": "w", "nodeId": "t1", "title": "Litige Arcadia", "short": "Avoir attendu", "body": "" })).unwrap();
+        assert_eq!(m.memory_node("t1").unwrap().changes, 1);
+        assert_eq!(m.memory_history[0].before.as_ref().unwrap().short, "Facture contestée");
+        assert_eq!(m.memory_history[0].by, MemoryAuthor::User);
+        let too_long = c(&mut m, serde_json::json!({ "type": "memory.node.edit", "commandId": "ed2", "workspaceId": "w", "nodeId": "t1", "title": "x", "short": "x".repeat(1025) }));
+        assert!(too_long.is_err());
+        // Removing a node of the tree only hides it; its links stay for the cleanup.
+        c(&mut m, serde_json::json!({ "type": "memory.node.remove", "commandId": "rm", "workspaceId": "w", "nodeId": "t1" })).unwrap();
+        assert!(m.memory_node("t1").unwrap().deleted_at.is_some() && !m.memory_edges("jpm").is_empty());
+        // Forgetting a lexicon entry removes it with its links.
+        c(&mut m, serde_json::json!({ "type": "memory.node.remove", "commandId": "rm1", "workspaceId": "w", "nodeId": "jpm" })).unwrap();
+        assert!(m.memory_node("jpm").is_none() && m.memory_edges("t1").is_empty());
+        // Clearing keeps the profile unless asked.
+        c(&mut m, serde_json::json!({ "type": "memory.clear", "commandId": "cl", "workspaceId": "w" })).unwrap();
+        assert!(m.memory_node("t1").is_none() && m.memory_node("fact1").is_some());
+        c(&mut m, serde_json::json!({ "type": "memory.clear", "commandId": "cl2", "workspaceId": "w", "profile": true })).unwrap();
+        assert!(m.memory_node("fact1").is_none());
         // Another workspace cannot touch it.
-        let other = c(&mut m, serde_json::json!({ "type": "memory.node.remove", "commandId": "rm2", "workspaceId": "nope", "nodeId": "jpm" }));
+        c(&mut m, serde_json::json!({ "type": "memory.fact.save", "commandId": "f2", "workspaceId": "w", "nodeId": "fact2", "text": "Tableaux" })).unwrap();
+        let other = c(&mut m, serde_json::json!({ "type": "memory.node.remove", "commandId": "rm2", "workspaceId": "nope", "nodeId": "fact2" }));
         assert!(other.is_err());
     }
 }

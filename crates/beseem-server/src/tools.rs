@@ -31,25 +31,39 @@ pub struct ToolResult {
 /// Name of the MCP server exposing these tools.
 pub const MCP_SERVER_NAME: &str = "beseem";
 
-/// What a run may do: build its view, run one task of it, or (memory work) nothing.
+/// What a run may do: build its view, run one task of it, or file the memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolkitKind {
     Builder,
     Task,
-    /// Ingestion and summaries: a model call without tools.
+    /// The ingestion agent: reads and writes the memory tree of one workspace.
     Memory,
 }
 
 /// Characters the memory read tools may return in one run.
 const MEMORY_READ_BUDGET: usize = 60_000;
+/// The same for a turn of the ingestion agent, whose work is to explore the tree.
+const AGENT_READ_BUDGET: usize = 300_000;
 
-const MEMORY_READ_TOOLS: [&str; 3] = ["memory_search", "memory_get", "memory_expand"];
+const MEMORY_READ_TOOLS: [&str; 3] = ["memory_tree", "memory_search", "memory_get"];
+
+/// What the ingestion agent works on: a workspace, and the items of its batch.
+#[derive(Debug, Clone, Default)]
+pub struct MemoryScope {
+    pub workspace_id: String,
+    /// Item (ingestion) ids, with where each comes from.
+    pub items: std::collections::HashMap<String, SourceRef>,
+}
 
 /// Tools of a run of this kind.
 pub fn definitions(kind: ToolkitKind) -> Vec<ToolDef> {
     match kind {
         ToolkitKind::Builder => builder_definitions(),
-        ToolkitKind::Memory => Vec::new(),
+        ToolkitKind::Memory => {
+            let mut list: Vec<ToolDef> = builder_definitions().into_iter().filter(|t| MEMORY_READ_TOOLS.contains(&t.name)).collect();
+            list.extend(agent_definitions());
+            list
+        }
         ToolkitKind::Task => {
             // Tasks read the memory and may hand content to ingestion; they never write
             // the profile or the lexicon (their input is not the user speaking).
@@ -85,7 +99,79 @@ pub fn definitions(kind: ToolkitKind) -> Vec<ToolDef> {
 pub fn all_tool_names() -> Vec<&'static str> {
     let mut names: Vec<&'static str> = builder_definitions().iter().map(|t| t.name).collect();
     names.push("task_result");
+    for tool in agent_definitions() {
+        if !names.contains(&tool.name) {
+            names.push(tool.name);
+        }
+    }
     names
+}
+
+/// The ingestion agent's own tools (besides the read tools).
+fn agent_definitions() -> Vec<ToolDef> {
+    vec![
+        ToolDef {
+            name: "memory_write",
+            description: "Change the memory tree: a list of changes applied together, all or none (if one is refused, nothing is written and the error says which and why). Ops: create {temp_id?, parent?, title, short, long?, links?, items}; update {id, title?, short?, long?, items}; move {id, parent} (parent null = top level); delete {id, reason}; restore {id}; link {from, to, label}; unlink {from, to}. `short` is at most 1024 characters, spaces included. A temp_id names a node created earlier in the same call, usable as an id by later changes. `items` are the ids of the items the information comes from. Returns what was done, with the ids of created nodes.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "changes": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "op": { "type": "string", "enum": ["create", "update", "move", "delete", "restore", "link", "unlink"] },
+                                "id": { "type": "string", "description": "The node changed (update, move, delete, restore)." },
+                                "temp_id": { "type": "string", "description": "create: a name for the new node, for later changes of this call." },
+                                "parent": { "type": ["string", "null"], "description": "create, move: the node it is filed under; null or absent = top level." },
+                                "title": { "type": "string" },
+                                "short": { "type": "string", "description": "What the node is about and its key facts, at most 1024 characters." },
+                                "long": { "type": "string", "description": "The details, concise. Use child nodes for separate subjects." },
+                                "links": {
+                                    "type": "array",
+                                    "description": "create: links to other nodes or lexicon entries.",
+                                    "items": { "type": "object", "properties": { "to": { "type": "string" }, "label": { "type": "string" } }, "required": ["to"] },
+                                },
+                                "from": { "type": "string", "description": "link, unlink: a node id." },
+                                "to": { "type": "string", "description": "link, unlink: a node or lexicon entry id." },
+                                "label": { "type": "string", "description": "link: a few words saying how they relate." },
+                                "reason": { "type": "string", "description": "delete: why." },
+                                "items": { "type": "array", "items": { "type": "string" }, "description": "create, update: ids of the items the information comes from." },
+                            },
+                            "required": ["op"],
+                        },
+                    },
+                },
+                "required": ["changes"],
+            }),
+        },
+        ToolDef {
+            name: "memory_entity",
+            description: "Add or complete an entry of the lexicon: a person, an organization, a project, a document or a term, with its other names (acronyms, spellings, email addresses). Merged with the entry it names, if any. Returns its id, to link nodes to it. If it looks like the same thing as another entry under another name, give that entry's id in same_as: the user confirms.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string" },
+                    "kind": { "type": "string", "enum": ["person", "organization", "project", "document", "term", "other"] },
+                    "aliases": { "type": "array", "items": { "type": "string" } },
+                    "note": { "type": "string", "description": "Who or what it is (role, company), short." },
+                    "same_as": { "type": "array", "items": { "type": "string" }, "description": "Ids of lexicon entries that may be the same thing." },
+                },
+                "required": ["name", "kind"],
+            }),
+        },
+        ToolDef {
+            name: "memory_source_read",
+            description: "Read the rest of a long item of this batch, from a character offset.",
+            input_schema: json!({
+                "type": "object",
+                "properties": { "ingest_id": { "type": "string" }, "offset": { "type": "integer", "minimum": 0 } },
+                "required": ["ingest_id", "offset"],
+            }),
+        },
+    ]
 }
 
 fn builder_definitions() -> Vec<ToolDef> {
@@ -381,33 +467,50 @@ fn builder_definitions() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "memory_ingest",
-            description: "Hand something worth remembering to the workspace's memory (a decision, an email that matters, a meeting note). Give only the relevant part, trimmed, with enough context to place it. It is summarized and filed in the background with links to what it relates to.",
+            description: "Hand something worth remembering to the workspace's memory (a decision, an email that matters, a meeting note, a document). Give it whole, with enough context to place it. The memory agent files it into the tree in the background, updating what it already knows.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "content": { "type": "string", "description": "The text to remember (at most 8000 characters)." },
-                    "source": { "type": "object", "description": "{\"kind\":\"email\",\"ref\":\"<id at the source>\",\"threadKey\":\"<conversation id>\",\"url\":\"…\"}: ingesting the same ref again updates it." },
+                    "content": { "type": "string", "description": "The text to remember." },
+                    "source": { "type": "object", "description": "{\"kind\":\"email\",\"ref\":\"<id at the source>\",\"threadKey\":\"<conversation id>\",\"url\":\"…\"}: ingesting the same ref again updates what it fed." },
                     "occurred_at": { "type": "string", "description": "Date of the item, YYYY-MM-DD." },
-                    "topic_id": { "type": "string", "description": "A topic you know it belongs to." },
+                    "topic_id": { "type": "string", "description": "A node of the memory tree you know it belongs to." },
                     "entities": { "type": "array", "items": { "type": "string" }, "description": "Names of people or organizations involved." },
                 },
                 "required": ["content"],
             }),
         },
         ToolDef {
+            name: "memory_tree",
+            description: "Browse the workspace's memory tree (nodes filed like folders). Without ids: the top level, `depth` levels down. With ids: for each node, its path and its children `depth` levels down. Each line: [id] title — short description; \"+N children\" marks what is not expanded.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "ids": { "type": "array", "items": { "type": "string" } },
+                    "depth": { "type": "integer", "minimum": 1, "maximum": 5, "description": "Levels shown (default 2)." },
+                },
+            }),
+        },
+        ToolDef {
             name: "memory_search",
-            description: "Search the workspace's memory (topics, entries, lexicon). Returns short extracts with ids; open one with memory_get.",
-            input_schema: json!({ "type": "object", "properties": { "query": { "type": "string" } }, "required": ["query"] }),
+            description: "Search the memory tree and the lexicon by keywords: an element matches if any keyword is in its title, short or long description. Give several keywords (names, numbers, synonyms, both languages). 20 results per page, best first, each with its path; open them with memory_get.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "keywords": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+                    "page": { "type": "integer", "minimum": 1 },
+                },
+                "required": ["keywords"],
+            }),
         },
         ToolDef {
             name: "memory_get",
-            description: "Open one element of the memory by id: its text, dates, source and links (a topic also lists its latest entries).",
-            input_schema: json!({ "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"] }),
-        },
-        ToolDef {
-            name: "memory_expand",
-            description: "List what an element of the memory is linked to, most relevant first, with short texts.",
-            input_schema: json!({ "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"] }),
+            description: "Open elements of the memory by id, in full: title, short and long descriptions, path, children, links, sources and last update (a lexicon entry: its names and note).",
+            input_schema: json!({
+                "type": "object",
+                "properties": { "ids": { "type": "array", "items": { "type": "string" }, "minItems": 1 } },
+                "required": ["ids"],
+            }),
         },
         ToolDef {
             name: "action_call",
@@ -428,6 +531,10 @@ pub struct ViewToolkit {
     kind: ToolkitKind,
     result_saved: AtomicBool,
     memory_read: AtomicUsize,
+    /// Characters the tools returned in this turn (the agent's conversation size).
+    output_chars: AtomicUsize,
+    /// The ingestion agent's workspace and batch.
+    memory: Option<MemoryScope>,
     connectors: Option<Arc<crate::connectors::service::ConnectorService>>,
 }
 
@@ -452,7 +559,26 @@ const MAX_CONNECTOR_TOOL_OUTPUT: usize = 20_000;
 
 impl ViewToolkit {
     pub fn new(orch: Arc<Orchestrator>, run_id: String, kind: ToolkitKind) -> Self {
-        Self { orch, run_id, kind, result_saved: AtomicBool::new(false), memory_read: AtomicUsize::new(0), connectors: None }
+        Self {
+            orch,
+            run_id,
+            kind,
+            result_saved: AtomicBool::new(false),
+            memory_read: AtomicUsize::new(0),
+            output_chars: AtomicUsize::new(0),
+            memory: None,
+            connectors: None,
+        }
+    }
+
+    /// The ingestion agent's tools, for one batch of a workspace.
+    pub fn for_memory(orch: Arc<Orchestrator>, scope: MemoryScope) -> Self {
+        Self { memory: Some(scope), ..Self::new(orch, String::new(), ToolkitKind::Memory) }
+    }
+
+    /// Characters the tools returned so far.
+    pub fn output_chars(&self) -> usize {
+        self.output_chars.load(Ordering::SeqCst)
     }
 
     pub fn with_connectors(mut self, connectors: Arc<crate::connectors::service::ConnectorService>) -> Self {
@@ -507,17 +633,18 @@ impl ViewToolkit {
     }
 
     pub async fn call(&self, name: &str, args: Value) -> ToolResult {
-        if CONNECTOR_TOOLS.contains(&name) && definitions(self.kind).iter().any(|t| t.name == name) {
-            return match self.call_connector(name, &args).await {
-                Ok(text) => ToolResult { text, is_error: false },
-                Err(error) => ToolResult { text: format!("Error: {error}"), is_error: true },
-            };
-        }
-        // Other tool work is short and synchronous (database only).
-        match self.call_inner(name, &args) {
+        let result = if CONNECTOR_TOOLS.contains(&name) && definitions(self.kind).iter().any(|t| t.name == name) {
+            self.call_connector(name, &args).await
+        } else {
+            // Other tool work is short and synchronous (database only).
+            self.call_inner(name, &args)
+        };
+        let result = match result {
             Ok(text) => ToolResult { text, is_error: false },
             Err(error) => ToolResult { text: format!("Error: {error}"), is_error: true },
-        }
+        };
+        self.output_chars.fetch_add(result.text.len(), Ordering::SeqCst);
+        result
     }
 
     fn call_inner(&self, name: &str, args: &Value) -> Result<String> {
@@ -530,7 +657,8 @@ impl ViewToolkit {
         if MEMORY_READ_TOOLS.contains(&name) {
             let out = self.memory_read(name, args)?;
             let used = self.memory_read.fetch_add(out.len(), Ordering::SeqCst) + out.len();
-            if used > MEMORY_READ_BUDGET {
+            let budget = if self.kind == ToolkitKind::Memory { AGENT_READ_BUDGET } else { MEMORY_READ_BUDGET };
+            if used > budget {
                 bail!("This run read enough of the memory. Work with what you have, or ask the user.");
             }
             return Ok(out);
@@ -576,10 +704,31 @@ impl ViewToolkit {
             "memory_entity" => {
                 let workspace = self.workspace_id()?;
                 let kind: EntityKind = serde_json::from_value(args.get("kind").cloned().unwrap_or(json!("other"))).unwrap_or(EntityKind::Other);
-                let aliases: Vec<String> = args.get("aliases").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+                let strings = |key: &str| -> Vec<String> {
+                    args.get(key).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect()
+                };
                 let note = args.get("note").and_then(Value::as_str).unwrap_or_default();
-                let id = crate::memory::note_entity(&self.orch, &workspace, &str_arg("name")?, kind, &aliases, note)?;
-                Ok(format!("Lexicon entry saved [{id}]."))
+                let by = if self.kind == ToolkitKind::Memory { MemoryAuthor::Ingest } else { MemoryAuthor::Ai };
+                let id = crate::memory::note_entity(&self.orch, &workspace, &str_arg("name")?, kind, &strings("aliases"), note, by)?;
+                let mut proposed = 0;
+                for other in strings("same_as") {
+                    if crate::memory::suggest_same(&self.orch, &workspace, &id, other.trim(), by)? {
+                        proposed += 1;
+                    }
+                }
+                let asked = if proposed > 0 { format!(" The user is asked to confirm {proposed} possible duplicate(s).") } else { String::new() };
+                Ok(format!("Lexicon entry saved [{id}].{asked}"))
+            }
+            "memory_write" => self.memory_write(args),
+            "memory_source_read" => {
+                let scope = self.memory.as_ref().ok_or_else(|| anyhow!("Only the memory agent reads items."))?;
+                let id = str_arg("ingest_id")?;
+                if !scope.items.contains_key(id.trim()) {
+                    bail!("`{id}` is not an item of this batch.");
+                }
+                let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let (_, request, _) = self.orch.read(|s| s.ingest_request(id.trim())).ok_or_else(|| anyhow!("The item no longer exists."))?;
+                Ok(crate::memory::agent::source_part(&request.content, offset))
             }
             "memory_ingest" => {
                 let workspace = self.workspace_id()?;
@@ -590,8 +739,8 @@ impl ViewToolkit {
                     topic_id: args.get("topic_id").and_then(Value::as_str).map(str::to_string),
                     entities: args.get("entities").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).take(20).collect(),
                 };
-                let id = crate::memory::ingest::queue(&self.orch, &workspace, request)?;
-                Ok(format!("Queued for the memory [{id}]: it is summarized and filed in the background."))
+                let id = crate::memory::agent::queue(&self.orch, &workspace, request)?;
+                Ok(format!("Queued for the memory [{id}]: it is filed in the background."))
             }
             "view_read" => self.orch.read(|store| {
                 let (_, view) = self.context(store)?;
@@ -1024,21 +1173,77 @@ impl ViewToolkit {
     }
 
     fn workspace_id(&self) -> Result<String> {
+        if let Some(scope) = &self.memory {
+            return Ok(scope.workspace_id.clone());
+        }
         self.orch.read(|store| self.context(store).map(|(_, view)| view.workspace_id))
     }
 
     fn memory_read(&self, name: &str, args: &Value) -> Result<String> {
+        use crate::memory::retrieval;
         let workspace = self.workspace_id()?;
-        let arg = |key: &str| args.get(key).and_then(Value::as_str).map(str::to_string).ok_or_else(|| anyhow!("missing string argument `{key}`"));
-        let value = self.orch.read(|store| -> Result<Value> {
-            use crate::memory::retrieval;
-            Ok(match name {
-                "memory_search" => json!(retrieval::search(store, &workspace, &arg("query")?, 12)),
-                "memory_get" => retrieval::node_card(store, &workspace, &arg("id")?).ok_or_else(|| anyhow!("No element of the memory has this id."))?,
-                _ => json!(retrieval::neighbours(store, &workspace, &arg("id")?, 20)),
-            })
-        })?;
-        Ok(serde_json::to_string_pretty(&value)?)
+        let list = |key: &str| -> Vec<String> {
+            match args.get(key) {
+                Some(Value::Array(items)) => items.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+                // A single string is taken as a list of one.
+                Some(Value::String(one)) => vec![one.clone()],
+                _ => Vec::new(),
+            }
+        };
+        let number = |key: &str, default: usize| args.get(key).and_then(Value::as_u64).map(|n| n as usize).unwrap_or(default);
+        // The agent may look at deleted nodes (to restore one); views never see them.
+        let with_deleted = self.kind == ToolkitKind::Memory;
+        Ok(self.orch.read(|store| match name {
+            "memory_tree" => retrieval::render_tree(store, &workspace, &list("ids"), number("depth", 2)),
+            "memory_search" => retrieval::search(store, &workspace, &list("keywords"), number("page", 1)),
+            _ => {
+                let ids = list("ids");
+                if ids.is_empty() {
+                    return "Give the ids to open.".to_string();
+                }
+                ids.iter()
+                    .take(30)
+                    .map(|id| retrieval::node_detail(store, &workspace, id, with_deleted).unwrap_or_else(|| format!("[{id}]: nothing in the memory has this id.")))
+                    .collect::<Vec<_>>()
+                    .join("\n\n")
+            }
+        }))
+    }
+
+    /// The ingestion agent's changes to the tree, in one commit.
+    fn memory_write(&self, args: &Value) -> Result<String> {
+        let scope = self.memory.as_ref().ok_or_else(|| anyhow!("Only the memory agent writes the tree."))?;
+        let changes: Vec<TreeChange> = serde_json::from_value(args.get("changes").cloned().unwrap_or(Value::Null))
+            .map_err(|e| anyhow!("`changes` must be a list of changes, each with its `op`: {e}"))?;
+        let workspace = scope.workspace_id.as_str();
+        self.orch.write(|store| {
+            if store.workspace(workspace).is_none_or(|w| w.archived_at.is_some()) {
+                bail!("The workspace no longer exists.");
+            }
+            // The user may clear the memory while the agent works: it must not refill it.
+            if !scope.items.is_empty() {
+                let queued = store.queued_ingests(workspace, 10_000);
+                if !queued.iter().any(|q| scope.items.contains_key(&q.id)) {
+                    bail!("The memory was cleared meanwhile: stop here, write nothing.");
+                }
+            }
+            let now = now_iso();
+            let mut tx = TreeTx::new(store, workspace, MemoryAuthor::Ingest, &now).with_ids(|| format!("mem_{}", uuid::Uuid::new_v4().simple()));
+            tx.items = scope.items.clone();
+            if scope.items.len() == 1 {
+                tx.default_sources = scope.items.values().cloned().collect();
+            }
+            tx.apply_all(changes).map_err(|e| anyhow!("{} Nothing was written.", e.message))?;
+            let mut text = if tx.report.is_empty() { "Nothing changed.".to_string() } else { format!("Done:\n- {}", tx.report.join("\n- ")) };
+            if !tx.notes.is_empty() {
+                text.push_str(&format!("\nNotes:\n- {}", tx.notes.join("\n- ")));
+            }
+            if tx.is_empty() {
+                return Ok((None, text));
+            }
+            let (events, writes) = tx.finish();
+            Ok((Some(Commit { events, writes, ..Default::default() }), text))
+        })
     }
 
     fn view_id(&self) -> Result<String> {

@@ -62,7 +62,7 @@ impl ProviderAdapter for FakeAdapter {
                 return;
             }
             if input.toolkit.kind() == ToolkitKind::Memory {
-                let text = super::fake_memory_answer(&input.instructions, &input.prompt);
+                let text = super::fake_memory_turn(&input.toolkit, &input.prompt).await;
                 let _ = tx.send(ProviderEvent::Text { key: "m".into(), text, done: true }).await;
                 let _ = tx.send(ProviderEvent::Completed).await;
                 return;

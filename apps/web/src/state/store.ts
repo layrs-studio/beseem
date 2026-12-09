@@ -282,7 +282,21 @@ class AppStore {
         this.storeChangeListeners.forEach((l) => l(event.viewId, event.key));
         return;
       case "memory.node.upserted":
-        this.patchMemory(event.node.workspaceId, (d) => ({ ...d, nodes: { ...d.nodes, [event.node.id]: event.node } }));
+        this.patchMemory(event.node.workspaceId, (d) => {
+          // A deleted node of the tree is kept on the server for its cleanup, not shown.
+          if (event.node.deletedAt) {
+            const { [event.node.id]: _gone, ...nodes } = d.nodes;
+            return { ...d, nodes };
+          }
+          return { ...d, nodes: { ...d.nodes, [event.node.id]: event.node } };
+        });
+        return;
+      case "memory.cleared":
+        this.patchMemory(event.workspaceId, (d) => {
+          const nodes = Object.fromEntries(Object.entries(d.nodes).filter(([, n]) => !event.kinds.includes(n.kind)));
+          const edges = Object.fromEntries(Object.entries(d.edges).filter(([, e]) => nodes[e.from] && nodes[e.to]));
+          return { nodes, edges };
+        });
         return;
       case "memory.node.removed":
         this.patchMemory(event.workspaceId, (d) => {

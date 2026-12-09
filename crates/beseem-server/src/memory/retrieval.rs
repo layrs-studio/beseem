@@ -1,16 +1,22 @@
-//! Reading the memory without AI: lexicon matching, full-text search, the graph's
-//! neighbours, and the small packet of pointers given to the AI before it starts.
+//! Reading the memory without AI: lexicon matching, the tree (folders and their
+//! children), keyword search, one node in full, and the small packet of pointers given
+//! to the AI before it starts. Outputs are compact text with ids.
 
 use crate::store::Store;
 use beseem_core::decide::ReadModel;
 use beseem_core::*;
-use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
 /// Size of the context packet put in a prompt (about 1 500 tokens).
 pub const PACKET_CHARS: usize = 6000;
 /// Size of the profile put in every prompt.
 pub const PROFILE_CHARS: usize = 3000;
+/// Search results per page.
+pub const SEARCH_PAGE: usize = 20;
+/// Deepest level a tree listing goes.
+pub const MAX_TREE_DEPTH: usize = 5;
+/// Longest tree listing; beyond, it is cut with a hint.
+const TREE_CHARS: usize = 40_000;
 
 const STOPWORDS: &[&str] = &[
     "les", "des", "une", "est", "pour", "dans", "par", "sur", "avec", "que", "qui", "pas", "plus", "nous", "vous", "ils", "elle",
@@ -75,38 +81,45 @@ pub fn fts_query(text: &str) -> Option<String> {
     (!words.is_empty()).then(|| words.join(" OR "))
 }
 
-fn live(edge: &MemoryEdge) -> bool {
-    edge.status == EdgeStatus::Active && edge.valid_until.is_none()
-}
-
-/// Topics an entry is filed under.
-pub fn topics_of(store: &Store, entry_id: &str) -> Vec<String> {
-    store
-        .memory_edges(entry_id)
-        .into_iter()
-        .filter(|e| e.kind == EdgeKind::About && e.from == entry_id && live(e))
-        .map(|e| e.to)
-        .collect()
-}
-
-/// Entries filed under a topic, newest first.
-pub fn entries_of(store: &Store, topic_id: &str, limit: usize) -> Vec<MemoryNode> {
-    let mut entries: Vec<MemoryNode> = store
-        .memory_edges(topic_id)
-        .into_iter()
-        .filter(|e| e.kind == EdgeKind::About && e.to == topic_id && live(e))
-        .filter_map(|e| store.memory_node(&e.from))
+/// An FTS5 query from keywords given by a model: any of them (OR). A keyword of several
+/// words is a phrase; a single word also matches longer forms (plural, conjugation).
+pub fn keywords_query(keywords: &[String]) -> Option<String> {
+    let mut seen = HashSet::new();
+    let terms: Vec<String> = keywords
+        .iter()
+        .filter_map(|k| {
+            let words: Vec<String> = normalize_name(k).split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect();
+            if words.is_empty() || !seen.insert(words.join(" ")) {
+                return None;
+            }
+            Some(match words.as_slice() {
+                [word] if word.chars().count() >= 4 => format!("\"{word}\"*"),
+                _ => format!("\"{}\"", words.join(" ")),
+            })
+        })
+        .take(30)
         .collect();
-    entries.sort_by_key(|e| std::cmp::Reverse(date_of(e)));
-    entries.truncate(limit);
-    entries
+    (!terms.is_empty()).then(|| terms.join(" OR "))
 }
 
-pub fn date_of(node: &MemoryNode) -> String {
-    node.occurred_at.clone().unwrap_or_else(|| node.created_at.clone())
+/// Ranked lists of ids merged into one (reciprocal rank fusion). Keyword search is the
+/// only list today; a semantic ranker would add its own list here.
+pub fn fuse(lists: &[Vec<String>]) -> Vec<String> {
+    let mut score: HashMap<&str, f64> = HashMap::new();
+    let mut first_seen: Vec<&str> = Vec::new();
+    for list in lists {
+        for (rank, id) in list.iter().enumerate() {
+            if !score.contains_key(id.as_str()) {
+                first_seen.push(id);
+            }
+            *score.entry(id).or_default() += 1.0 / (60.0 + rank as f64);
+        }
+    }
+    first_seen.sort_by(|a, b| score[b].total_cmp(&score[a]));
+    first_seen.into_iter().map(str::to_string).collect()
 }
 
-fn cut(text: &str, max: usize) -> String {
+pub fn cut(text: &str, max: usize) -> String {
     let text = text.trim().replace('\n', " · ");
     if text.chars().count() <= max {
         return text;
@@ -116,15 +129,210 @@ fn cut(text: &str, max: usize) -> String {
     out
 }
 
-/// Topics related to entities: through the entries that involve them.
-fn topics_around(store: &Store, entity_id: &str) -> Vec<String> {
-    let mut topics = Vec::new();
-    for edge in store.memory_edges(entity_id) {
-        if edge.to == entity_id && live(&edge) && matches!(edge.kind, EdgeKind::Involves | EdgeKind::RefersTo) {
-            topics.extend(topics_of(store, &edge.from));
+/// A live node of the tree of this workspace.
+fn live_topic(store: &Store, workspace_id: &str, id: &str) -> Option<MemoryNode> {
+    store.memory_node(id).filter(|n| n.workspace_id == workspace_id && n.is_live_topic())
+}
+
+fn live_children(store: &Store, workspace_id: &str, parent: Option<&str>) -> Vec<MemoryNode> {
+    store.memory_children(workspace_id, parent).into_iter().filter(|n| n.deleted_at.is_none()).collect()
+}
+
+/// Titles of a node's ancestors, from the top level down to its parent.
+pub fn path(store: &Store, node: &MemoryNode) -> Vec<String> {
+    let mut titles = Vec::new();
+    let mut parent = node.parent_id.clone();
+    while let Some(id) = parent {
+        let Some(p) = store.memory_node(&id) else { break };
+        titles.push(p.title.clone());
+        parent = p.parent_id.clone();
+        if titles.len() > 30 {
+            break;
         }
     }
-    topics
+    titles.reverse();
+    titles
+}
+
+fn path_text(store: &Store, node: &MemoryNode) -> String {
+    let titles = path(store, node);
+    if titles.is_empty() {
+        "top level".into()
+    } else {
+        titles.join(" › ")
+    }
+}
+
+/// "[id] title — short".
+pub fn node_line(node: &MemoryNode) -> String {
+    if node.short.is_empty() {
+        format!("[{}] {}", node.id, node.title)
+    } else {
+        format!("[{}] {} — {}", node.id, node.title, node.short.trim().replace('\n', " "))
+    }
+}
+
+fn push_branch(store: &Store, workspace_id: &str, node: &MemoryNode, indent: usize, depth: usize, out: &mut String) {
+    let children = live_children(store, workspace_id, Some(&node.id));
+    let more = if children.is_empty() || depth > 0 { String::new() } else { format!(" (+{} children)", children.len()) };
+    out.push_str(&format!("{}- {}{more}\n", "  ".repeat(indent), node_line(node)));
+    if depth > 0 {
+        for child in &children {
+            if out.len() > TREE_CHARS {
+                return;
+            }
+            push_branch(store, workspace_id, child, indent + 1, depth - 1, out);
+        }
+    }
+}
+
+/// The tree as indented lines: from the top level when no id is given, else for each
+/// node its path and its children, `depth` levels down.
+pub fn render_tree(store: &Store, workspace_id: &str, ids: &[String], depth: usize) -> String {
+    let depth = depth.clamp(1, MAX_TREE_DEPTH);
+    let mut out = String::new();
+    if ids.is_empty() {
+        let roots = live_children(store, workspace_id, None);
+        if roots.is_empty() {
+            return "The tree is empty.".into();
+        }
+        for root in &roots {
+            push_branch(store, workspace_id, root, 0, depth - 1, &mut out);
+        }
+    } else {
+        for id in ids.iter().take(20) {
+            let id = id.trim().trim_start_matches('[').trim_end_matches(']');
+            match live_topic(store, workspace_id, id) {
+                Some(node) => {
+                    out.push_str(&format!("path: {}\n", path_text(store, &node)));
+                    push_branch(store, workspace_id, &node, 0, depth, &mut out);
+                }
+                None => out.push_str(&format!("[{id}]: no such node in the tree.\n")),
+            }
+            out.push('\n');
+        }
+    }
+    if out.len() > TREE_CHARS {
+        let mut end = TREE_CHARS;
+        while !out.is_char_boundary(end) {
+            end -= 1;
+        }
+        out.truncate(end);
+        out.push_str("\n… (cut: ask for specific ids or a smaller depth)");
+    }
+    out.trim_end().to_string()
+}
+
+/// Keyword search over the tree and the lexicon, one page of results.
+pub fn search(store: &Store, workspace_id: &str, keywords: &[String], page: usize) -> String {
+    let page = page.max(1);
+    let Some(query) = keywords_query(keywords) else { return "Give at least one keyword.".into() };
+    let wanted = page * SEARCH_PAGE + 1;
+    let keyword_hits: Vec<String> =
+        store.memory_search(workspace_id, &query, &[NodeKind::Topic, NodeKind::Entity], 0, wanted as u32).into_iter().map(|h| h.node_id).collect();
+    let ranked = fuse(&[keyword_hits]);
+    let start = (page - 1) * SEARCH_PAGE;
+    if ranked.len() <= start {
+        return if page == 1 { "Nothing matches.".into() } else { format!("No page {page}.") };
+    }
+    let mut out = format!("Results {}–{}:\n", start + 1, (start + SEARCH_PAGE).min(ranked.len()));
+    for id in ranked.iter().skip(start).take(SEARCH_PAGE) {
+        let Some(node) = store.memory_node(id) else { continue };
+        if node.kind == NodeKind::Entity {
+            let kind = node.entity_kind.map(|k| format!("{k:?}").to_lowercase()).unwrap_or_default();
+            let note = if node.body.is_empty() { String::new() } else { format!(" — {}", cut(&node.body, 300)) };
+            out.push_str(&format!("- [{}] {} ({kind}, lexicon){note}\n", node.id, node.title));
+        } else {
+            out.push_str(&format!("- {}\n  in: {}\n", node_line(&node), path_text(store, &node)));
+        }
+    }
+    if ranked.len() > start + SEARCH_PAGE {
+        out.push_str(&format!("More results: memory_search with page {}.", page + 1));
+    }
+    out.trim_end().to_string()
+}
+
+fn author(by: MemoryAuthor) -> &'static str {
+    match by {
+        MemoryAuthor::User => "the user",
+        MemoryAuthor::Ai => "the AI of a view",
+        MemoryAuthor::Ingest => "the ingestion agent",
+        MemoryAuthor::Cleanup => "the cleanup",
+    }
+}
+
+/// One element in full: what memory_get returns.
+pub fn node_detail(store: &Store, workspace_id: &str, id: &str, with_deleted: bool) -> Option<String> {
+    let id = id.trim().trim_start_matches('[').trim_end_matches(']');
+    let node = store.memory_node(id).filter(|n| n.workspace_id == workspace_id)?;
+    if node.deleted_at.is_some() && !with_deleted {
+        return None;
+    }
+    let mut out = String::new();
+    let links = links_text(store, workspace_id, &node);
+    match node.kind {
+        NodeKind::Fact => out.push_str(&format!("[{}] profile fact: {}\n", node.id, node.title)),
+        NodeKind::Entity => {
+            let kind = node.entity_kind.map(|k| format!("{k:?}").to_lowercase()).unwrap_or_default();
+            out.push_str(&format!("[{}] {} ({kind}, lexicon)\n", node.id, node.title));
+            if !node.aliases.is_empty() {
+                out.push_str(&format!("also: {}\n", node.aliases.join(", ")));
+            }
+            if !node.body.is_empty() {
+                out.push_str(&format!("note: {}\n", node.body));
+            }
+        }
+        NodeKind::Topic => {
+            out.push_str(&format!("[{}] {}\n", node.id, node.title));
+            if let Some(at) = &node.deleted_at {
+                out.push_str(&format!("DELETED on {at} (hidden; it can be restored)\n"));
+            }
+            out.push_str(&format!("in: {}\n", path_text(store, &node)));
+            out.push_str(&format!(
+                "updated: {} · created by {} on {} · {} changes since the last cleanup\n",
+                node.updated_at,
+                author(node.created_by),
+                node.created_at,
+                node.changes
+            ));
+            out.push_str(&format!("short: {}\n", node.short));
+            if !node.body.is_empty() {
+                out.push_str(&format!("long:\n{}\n", node.body.trim()));
+            }
+            let children = live_children(store, workspace_id, Some(&node.id));
+            if !children.is_empty() {
+                let list: Vec<String> = children.iter().take(100).map(|c| format!("[{}] {}", c.id, c.title)).collect();
+                out.push_str(&format!("children ({}): {}\n", children.len(), list.join("; ")));
+            }
+            if !node.sources.is_empty() {
+                let list: Vec<String> = node.sources.iter().rev().take(10).map(source_text).collect();
+                out.push_str(&format!("sources (latest first, {} in all): {}\n", node.sources.len(), list.join("; ")));
+            }
+        }
+    }
+    if !links.is_empty() {
+        out.push_str(&format!("links:\n{links}"));
+    }
+    Some(out.trim_end().to_string())
+}
+
+pub fn source_text(source: &SourceRef) -> String {
+    let thread = source.thread_key.as_ref().map(|t| format!(" (thread {t})")).unwrap_or_default();
+    format!("{} {}{thread}", source.kind, source.reference)
+}
+
+fn links_text(store: &Store, workspace_id: &str, node: &MemoryNode) -> String {
+    let mut out = String::new();
+    for edge in store.memory_edges(&node.id).into_iter().filter(|e| e.status != EdgeStatus::Rejected).take(60) {
+        let other_id = if edge.from == node.id { &edge.to } else { &edge.from };
+        let Some(other) = store.memory_node(other_id).filter(|n| n.workspace_id == workspace_id && n.deleted_at.is_none()) else { continue };
+        let words = if edge.label.is_empty() { edge.kind.as_str().replace('_', " ") } else { edge.label.clone() };
+        let direction = if edge.from == node.id { "→" } else { "←" };
+        let suggested = if edge.status == EdgeStatus::Suggested { " (suggested, not confirmed)" } else { "" };
+        let what = if other.kind == NodeKind::Entity { " (lexicon)" } else { "" };
+        out.push_str(&format!("- {direction} {words}: [{}] {}{what}{suggested}\n", other.id, other.title));
+    }
+    out
 }
 
 /// The facts of the workspace's profile, as prompt lines.
@@ -140,78 +348,40 @@ pub fn profile(store: &Store, workspace_id: &str) -> String {
     out
 }
 
-/// What the memory knows about `text`, as a small packet of pointers: topic summaries,
-/// lexicon entries, recent entries, and titles of related elements with their ids.
+/// What the memory knows about `text`, as a small packet of pointers: the top of the
+/// tree, nodes matching its words, and lexicon entries it names, all with ids.
 pub fn context_packet(store: &Store, workspace_id: &str, text: &str, budget: usize) -> String {
-    let mut score: HashMap<String, f32> = HashMap::new();
-    let mut bump = |id: &str, by: f32| *score.entry(id.to_string()).or_default() += by;
-
-    let entities = match_entities(store, workspace_id, text);
-    for id in &entities {
-        bump(id, 1.0);
-        for topic in topics_around(store, id) {
-            bump(&topic, 0.6);
+    let mut sections: Vec<String> = Vec::new();
+    let roots = live_children(store, workspace_id, None);
+    if !roots.is_empty() {
+        let mut lines = String::new();
+        for root in &roots {
+            let line = format!("- [{}] {} — {}\n", root.id, root.title, cut(&root.short, 160));
+            if lines.len() + line.len() > 1500 {
+                lines.push_str(&format!("- … and {} more (memory_tree)\n", roots.len() - lines.lines().count()));
+                break;
+            }
+            lines.push_str(&line);
         }
+        sections.push(format!("Top of the tree:\n{}", lines.trim_end()));
     }
     if let Some(query) = fts_query(text) {
-        for (i, hit) in store.memory_search(workspace_id, &query, &[], 12).into_iter().enumerate() {
-            bump(&hit.node_id, 0.5 / (1.0 + i as f32));
-            if let Some(node) = store.memory_node(&hit.node_id) {
-                if node.kind == NodeKind::Entry {
-                    for topic in topics_of(store, &node.id) {
-                        bump(&topic, 0.3 / (1.0 + i as f32));
-                    }
-                }
-            }
-        }
-    }
-    let mut ranked: Vec<(String, f32)> = score.into_iter().collect();
-    ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-    let nodes: Vec<MemoryNode> = ranked.iter().filter_map(|(id, _)| store.memory_node(id)).filter(|n| n.workspace_id == workspace_id).collect();
-
-    let topics: Vec<&MemoryNode> = nodes.iter().filter(|n| n.kind == NodeKind::Topic).take(3).collect();
-    let people: Vec<&MemoryNode> = nodes.iter().filter(|n| n.kind == NodeKind::Entity).take(8).collect();
-    let mut entries: Vec<MemoryNode> = nodes.iter().filter(|n| n.kind == NodeKind::Entry).take(3).cloned().collect();
-    for topic in &topics {
-        for entry in entries_of(store, &topic.id, 3) {
-            if !entries.iter().any(|e| e.id == entry.id) {
-                entries.push(entry);
-            }
-        }
-    }
-    entries.sort_by_key(|e| std::cmp::Reverse(date_of(e)));
-    entries.truncate(6);
-
-    let shown: HashSet<String> =
-        topics.iter().map(|n| n.id.clone()).chain(people.iter().map(|n| n.id.clone())).chain(entries.iter().map(|n| n.id.clone())).collect();
-    let mut related: Vec<String> = Vec::new();
-    for topic in &topics {
-        for edge in store.memory_edges(&topic.id) {
-            if !live(&edge) || edge.kind == EdgeKind::About {
-                continue;
-            }
-            let other = if edge.from == topic.id { &edge.to } else { &edge.from };
-            if shown.contains(other) || related.iter().any(|r| r.contains(other.as_str())) {
-                continue;
-            }
-            if let Some(node) = store.memory_node(other) {
-                let label = if edge.label.is_empty() { edge.kind.as_str().replace('_', " ") } else { edge.label.clone() };
-                related.push(format!("- {} [{}] ({} {})", cut(&node.title, 80), node.id, label, cut(&topic.title, 40)));
-            }
-        }
-    }
-
-    let mut sections: Vec<String> = Vec::new();
-    if !topics.is_empty() {
-        let lines: Vec<String> = topics
+        let hits = store.memory_search(workspace_id, &query, &[NodeKind::Topic], 0, 8);
+        let lines: Vec<String> = hits
             .iter()
-            .map(|t| {
-                let summary = if t.body.is_empty() { String::new() } else { format!(": {}", cut(&t.body, 500)) };
-                format!("- {} [{}]{summary}", t.title, t.id)
-            })
+            .filter_map(|h| live_topic(store, workspace_id, &h.node_id))
+            .map(|n| format!("- [{}] {} — {} (in: {})", n.id, n.title, cut(&n.short, 300), path_text(store, &n)))
             .collect();
-        sections.push(format!("Topics:\n{}", lines.join("\n")));
+        if !lines.is_empty() {
+            sections.push(format!("Nodes about this request:\n{}", lines.join("\n")));
+        }
     }
+    let people: Vec<MemoryNode> = match_entities(store, workspace_id, text)
+        .into_iter()
+        .filter_map(|id| store.memory_node(&id))
+        .filter(|n| n.workspace_id == workspace_id && n.kind == NodeKind::Entity)
+        .take(8)
+        .collect();
     if !people.is_empty() {
         let lines: Vec<String> = people
             .iter()
@@ -224,21 +394,13 @@ pub fn context_packet(store: &Store, workspace_id: &str, text: &str, budget: usi
             .collect();
         sections.push(format!("People, organizations and terms:\n{}", lines.join("\n")));
     }
-    if !entries.is_empty() {
-        let lines: Vec<String> =
-            entries.iter().map(|e| format!("- {} {} [{}]", date_of(e).get(..10).unwrap_or_default(), cut(&e.title, 200), e.id)).collect();
-        sections.push(format!("Recent entries:\n{}", lines.join("\n")));
-    }
-    if !related.is_empty() {
-        related.truncate(6);
-        sections.push(format!("Related (titles only):\n{}", related.join("\n")));
-    }
     let mut out = String::new();
     for section in sections {
         if out.len() + section.len() + 2 > budget {
             let room = budget.saturating_sub(out.len() + 2);
             if room > 200 {
-                out.push_str(&cut(&section, room));
+                out.push_str("\n\n");
+                out.push_str(&section.chars().take(room).collect::<String>());
             }
             break;
         }
@@ -250,83 +412,20 @@ pub fn context_packet(store: &Store, workspace_id: &str, text: &str, budget: usi
     out
 }
 
-/// One element, short, with its links: what memory_get returns.
-pub fn node_card(store: &Store, workspace_id: &str, id: &str) -> Option<Value> {
-    let node = store.memory_node(id).filter(|n| n.workspace_id == workspace_id)?;
-    let mut links: Vec<Value> = Vec::new();
-    for edge in store.memory_edges(id).into_iter().filter(|e| e.status != EdgeStatus::Rejected).take(40) {
-        let other_id = if edge.from == id { &edge.to } else { &edge.from };
-        if let Some(other) = store.memory_node(other_id) {
-            links.push(json!({
-                "link": edge.kind, "direction": if edge.from == id { "to" } else { "from" }, "label": edge.label,
-                "id": other.id, "kind": other.kind, "title": cut(&other.title, 120),
-                "suggested": edge.status == EdgeStatus::Suggested, "outdated": edge.valid_until.is_some(),
-            }));
-        }
-    }
-    let mut card = json!({
-        "id": node.id, "kind": node.kind, "title": node.title, "text": cut(&node.body, 2000),
-        "date": node.occurred_at, "dates": node.dates, "source": node.source, "links": links,
-    });
-    if node.kind == NodeKind::Entity {
-        card["entityKind"] = json!(node.entity_kind);
-        card["aliases"] = json!(node.aliases);
-    }
-    if node.kind == NodeKind::Topic {
-        let entries: Vec<Value> = entries_of(store, id, 15)
-            .iter()
-            .map(|e| json!({ "id": e.id, "date": date_of(e).get(..10).unwrap_or_default(), "summary": cut(&e.title, 200) }))
-            .collect();
-        card["entries"] = json!(entries);
-    }
-    Some(card)
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// Neighbours of an element, ranked by link weight, confidence and date.
-pub fn neighbours(store: &Store, workspace_id: &str, id: &str, limit: usize) -> Vec<Value> {
-    let mut found: Vec<(f32, MemoryNode, MemoryEdge)> = Vec::new();
-    for edge in store.memory_edges(id).into_iter().filter(live) {
-        let other_id = if edge.from == id { edge.to.clone() } else { edge.from.clone() };
-        if let Some(other) = store.memory_node(&other_id).filter(|n| n.workspace_id == workspace_id) {
-            found.push((edge.kind.weight() * edge.confidence, other, edge));
-        }
+    #[test]
+    fn keywords_become_an_or_of_phrases_and_prefixes() {
+        let query = keywords_query(&["Facture".into(), "avoir client".into(), "facture".into(), "  ".into(), "TVA".into()]).unwrap();
+        assert_eq!(query, "\"facture\"* OR \"avoir client\" OR \"tva\"");
+        assert!(keywords_query(&[]).is_none());
     }
-    found.sort_by(|a, b| b.0.total_cmp(&a.0).then(date_of(&b.1).cmp(&date_of(&a.1))));
-    found
-        .into_iter()
-        .take(limit)
-        .map(|(_, node, edge)| {
-            json!({
-                "link": edge.kind, "label": edge.label, "id": node.id, "kind": node.kind,
-                "title": cut(&node.title, 160), "text": cut(&node.body, 300), "date": node.occurred_at,
-            })
-        })
-        .collect()
-}
 
-/// Full-text and lexicon search: extracts, never whole documents.
-pub fn search(store: &Store, workspace_id: &str, query: &str, limit: usize) -> Vec<Value> {
-    let mut out: Vec<Value> = Vec::new();
-    let mut seen = HashSet::new();
-    for id in match_entities(store, workspace_id, query) {
-        if let Some(node) = store.memory_node(&id) {
-            seen.insert(id.clone());
-            out.push(json!({ "id": id, "kind": node.kind, "title": node.title, "extract": cut(&node.body, 200) }));
-        }
+    #[test]
+    fn fused_lists_rank_ids_found_by_both_first() {
+        let fused = fuse(&[vec!["a".into(), "b".into()], vec!["b".into(), "c".into()]]);
+        assert_eq!(fused, vec!["b", "a", "c"]);
     }
-    if let Some(fts) = fts_query(query) {
-        for hit in store.memory_search(workspace_id, &fts, &[], limit as u32) {
-            if !seen.insert(hit.node_id.clone()) {
-                continue;
-            }
-            if let Some(node) = store.memory_node(&hit.node_id) {
-                out.push(json!({
-                    "id": node.id, "kind": node.kind, "title": cut(&node.title, 160),
-                    "date": node.occurred_at, "extract": cut(&hit.snippet, 300),
-                }));
-            }
-        }
-    }
-    out.truncate(limit);
-    out
 }

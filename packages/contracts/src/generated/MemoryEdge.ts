@@ -5,14 +5,6 @@ import type { MemoryAuthor } from "./MemoryAuthor";
 
 export type MemoryEdge = { id: string, workspaceId: string, from: string, to: string, kind: EdgeKind, 
 /**
- * Free words that specify the link ("CFO of").
+ * Free words that specify the link ("CFO of", "blocked by").
  */
-label: string, confidence: number, status: EdgeStatus, 
-/**
- * The entry that justifies it.
- */
-sourceEntry: string | null, createdBy: MemoryAuthor, 
-/**
- * Set when the information was replaced: kept for history, left out of retrieval.
- */
-validUntil: string | null, createdAt: string, updatedAt: string, };
+label: string, confidence: number, status: EdgeStatus, createdBy: MemoryAuthor, createdAt: string, updatedAt: string, };

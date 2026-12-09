@@ -2,12 +2,12 @@
 import type { SourceRef } from "./SourceRef";
 
 /**
- * Something to remember, given by a view's AI, a task or the user. The caller chooses
- * what is worth keeping and trims it; ingestion summarizes it and files it.
+ * Something to remember, given by a view's AI, a task or the user. The ingestion agent
+ * reads all of it and files what matters in the tree.
  */
 export type IngestRequest = { content: string, source: SourceRef | null, occurredAt: string | null, 
 /**
- * A topic the caller knows this belongs to.
+ * A node of the tree the caller knows this belongs to.
  */
 topicId: string | null, 
 /**

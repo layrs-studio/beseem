@@ -1,7 +1,7 @@
-//! The memory of each workspace: retrieval (no AI), ingestion and topic summaries (one
-//! small-model call each, in the background, on one lane per workspace).
+//! The memory of each workspace: retrieval (no AI), and the ingestion agent (the fast
+//! model with the memory tools, in the background, on one lane per workspace).
 
-pub mod ingest;
+pub mod agent;
 pub mod retrieval;
 
 use crate::mcp::McpGateway;
@@ -10,10 +10,10 @@ use crate::providers::accounts::AccountService;
 use crate::providers::{Adapters, ProviderEvent, TurnInput};
 use crate::runs::RunExecutor;
 use crate::store::Store;
-use crate::tools::{ToolkitKind, ViewToolkit};
+use crate::tools::ViewToolkit;
 use crate::worker::{EffectHandler, EffectRow};
 use anyhow::{anyhow, bail, Result};
-use beseem_core::decide::{EffectKind, EffectRequest, ReadModel};
+use beseem_core::decide::{EffectKind, EffectRequest, ReadModel, Write};
 use beseem_core::*;
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -22,9 +22,20 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
-const MODEL_TIMEOUT: Duration = Duration::from_secs(180);
+/// How long one turn of the ingestion agent may take (it reads and writes the tree).
+const TURN_TIMEOUT: Duration = Duration::from_secs(900);
 
-/// One tool-less call to the fast model of a workspace's account.
+/// How a turn of the agent ended.
+pub struct TurnOutcome {
+    /// The provider's conversation, to resume on the next turn.
+    pub session_id: Option<String>,
+    /// The last message.
+    pub text: String,
+    /// The provider's error, if the turn failed.
+    pub failed: Option<Message>,
+}
+
+/// Turns of the fast model of a workspace's account, with a toolkit.
 pub struct ModelCaller {
     pub orch: Arc<Orchestrator>,
     pub accounts: Arc<AccountService>,
@@ -36,7 +47,7 @@ pub struct ModelCaller {
 
 impl ModelCaller {
     /// The account memory work uses: the workspace's default one, else the first attributed.
-    fn account(&self, workspace_id: &str) -> Result<Account> {
+    pub fn account(&self, workspace_id: &str) -> Result<Account> {
         self.orch
             .read(|s| {
                 let ws = s.workspace(workspace_id)?;
@@ -46,14 +57,25 @@ impl ModelCaller {
             .ok_or_else(|| anyhow!("no AI account is attributed to this workspace"))
     }
 
-    pub async fn ask(&self, workspace_id: &str, instructions: &str, prompt: &str) -> Result<String> {
-        let account = self.account(workspace_id)?;
+    /// One turn, resuming `resume` if given. A provider failure is in the outcome;
+    /// errors are for what kept the turn from running.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn turn(
+        &self,
+        account: &Account,
+        model: &str,
+        workspace_id: &str,
+        instructions: &str,
+        prompt: &str,
+        resume: Option<String>,
+        toolkit: Arc<ViewToolkit>,
+    ) -> Result<TurnOutcome> {
         let adapter = self.adapters.get(&account.provider).ok_or_else(|| anyhow!("provider unavailable"))?;
         let executable = self.accounts.executable(account.provider).await?;
-        let toolkit = Arc::new(ViewToolkit::new(self.orch.clone(), String::new(), ToolkitKind::Memory));
         let token = self.gateway.issue(toolkit.clone());
         let (gateway, issued) = (self.gateway.clone(), token.clone());
         let _revoke = scopeguard(move || gateway.revoke(&issued));
+        // One folder per workspace: providers keep their conversations by folder.
         let working_directory = self.data_dir.join("memory").join(workspace_id);
         std::fs::create_dir_all(&working_directory)?;
         let cancel = CancellationToken::new();
@@ -61,13 +83,13 @@ impl ModelCaller {
         let base_url = self.base_url.lock().unwrap_or_else(|p| p.into_inner()).clone();
         let input = TurnInput {
             steer: None,
-            model: self.accounts.fast_model(&account).await,
-            env: self.accounts.env(&account),
-            account,
+            model: model.to_string(),
+            env: self.accounts.env(account),
+            account: account.clone(),
             executable,
             instructions: instructions.into(),
             prompt: prompt.into(),
-            resume_session_id: None,
+            resume_session_id: resume,
             toolkit,
             mcp_url: format!("{base_url}/mcp"),
             mcp_token: token,
@@ -78,23 +100,29 @@ impl ModelCaller {
         let collect = async {
             let mut texts: BTreeMap<String, String> = BTreeMap::new();
             let mut order: Vec<String> = Vec::new();
+            let (mut session_id, mut failed, mut completed) = (None, None, false);
             while let Some(event) = events.recv().await {
                 match event {
+                    ProviderEvent::Session(id) => session_id = Some(id),
                     ProviderEvent::Text { key, text, .. } => {
                         if !order.contains(&key) {
                             order.push(key.clone());
                         }
                         texts.insert(key, text);
                     }
-                    ProviderEvent::Failed(message) => bail!("{message}"),
+                    ProviderEvent::Failed(message) => failed = Some(message),
+                    ProviderEvent::Completed => completed = true,
                     // Keep reading until the turn ends: the provider cleans up after it.
                     _ => {}
                 }
             }
-            // The answer is the last message (earlier ones can be thinking aloud).
-            Ok(order.last().and_then(|k| texts.get(k)).cloned().unwrap_or_default())
+            if failed.is_none() && !completed {
+                failed = Some(Message::new("run.stopped_unfinished").with("provider", account.provider.display_name()));
+            }
+            let text = order.last().and_then(|k| texts.get(k)).cloned().unwrap_or_default();
+            TurnOutcome { session_id, text, failed }
         };
-        tokio::time::timeout(MODEL_TIMEOUT, collect).await.map_err(|_| anyhow!("the model did not answer in time"))?
+        tokio::time::timeout(TURN_TIMEOUT, collect).await.map_err(|_| anyhow!("the memory agent did not finish in time"))
     }
 }
 
@@ -116,12 +144,12 @@ pub struct MemoryService {
 }
 
 impl MemoryService {
-    fn ingestor(&self) -> ingest::Ingestor<'_> {
-        ingest::Ingestor { orch: &self.orch, models: &self.models }
+    fn agent(&self) -> agent::Agent<'_> {
+        agent::Agent { orch: &self.orch, models: &self.models }
     }
 
     pub fn queue_ingest(&self, workspace_id: &str, request: IngestRequest) -> Result<String> {
-        ingest::queue(&self.orch, workspace_id, request)
+        agent::queue(&self.orch, workspace_id, request)
     }
 
     fn requeue(&self, effect: &EffectRow) {
@@ -132,6 +160,20 @@ impl MemoryService {
                 effects: vec![EffectRequest { lane, kind, payload, dedupe_key: Some(format!("{}:retry:{}", kind.as_str(), uuid::Uuid::new_v4().simple())) }],
                 ..Default::default()
             }))
+        });
+    }
+
+    /// The worker gave up: what was tried and is still queued failed.
+    fn give_up(&self, workspace_id: &str, error: &str) {
+        let _ = self.orch.commit(|store| {
+            let now = crate::util::now_iso();
+            let writes: Vec<Write> = store
+                .queued_ingests(workspace_id, 1000)
+                .into_iter()
+                .filter(|i| i.attempts > 0)
+                .map(|i| Write::SettleIngest { id: i.id, status: "failed".into(), error: Some(error.chars().take(500).collect()), at: now.clone() })
+                .collect();
+            Ok((!writes.is_empty()).then(|| Commit { writes, ..Default::default() }))
         });
     }
 }
@@ -150,7 +192,7 @@ pub fn prompt_context(store: &Store, workspace_id: &str, text: &str) -> String {
         if !out.is_empty() {
             out.push('\n');
         }
-        out.push_str("What the memory knows about this request (open an id with memory_get or memory_expand):\n");
+        out.push_str("What the memory knows (open an id with memory_get, browse with memory_tree, search with memory_search):\n");
         out.push_str(&packet);
         out.push('\n');
     }
@@ -163,23 +205,20 @@ pub struct EffectRouter {
     pub memory: Arc<MemoryService>,
 }
 
+/// The workspace of a memory effect.
+fn effect_workspace(effect: &EffectRow) -> Option<String> {
+    effect.payload.get("workspaceId").and_then(|v| v.as_str()).map(str::to_string)
+}
+
 impl EffectHandler for EffectRouter {
     async fn run(&self, effect: EffectRow, cancel: CancellationToken) -> Result<()> {
         match effect.kind {
             EffectKind::RunStart => self.runs.run(effect, cancel).await,
             EffectKind::MemoryIngest => {
-                let id = effect.payload.get("ingestId").and_then(|v| v.as_str()).unwrap_or_default().to_string();
-                let ingestor = self.memory.ingestor();
+                let Some(workspace_id) = effect_workspace(&effect) else { return Ok(()) };
+                let agent = self.memory.agent();
                 tokio::select! {
-                    result = ingestor.ingest(&id) => result,
-                    _ = cancel.cancelled() => bail!("stopped"),
-                }
-            }
-            EffectKind::MemorySummarize => {
-                let id = effect.payload.get("topicId").and_then(|v| v.as_str()).unwrap_or_default().to_string();
-                let ingestor = self.memory.ingestor();
-                tokio::select! {
-                    result = ingestor.summarize(&id) => result,
+                    result = agent.run(&workspace_id) => result,
                     _ = cancel.cancelled() => bail!("stopped"),
                 }
             }
@@ -190,7 +229,7 @@ impl EffectHandler for EffectRouter {
         match effect.kind {
             EffectKind::RunStart => self.runs.recover(effect).await,
             // Memory work can simply start again.
-            EffectKind::MemoryIngest | EffectKind::MemorySummarize => self.memory.requeue(&effect),
+            EffectKind::MemoryIngest => self.memory.requeue(&effect),
         }
     }
 
@@ -198,16 +237,8 @@ impl EffectHandler for EffectRouter {
         match effect.kind {
             EffectKind::RunStart => self.runs.give_up(effect, error).await,
             EffectKind::MemoryIngest => {
-                if let Some(id) = effect.payload.get("ingestId").and_then(|v| v.as_str()) {
-                    self.memory.ingestor().settle_failed(id, &error);
-                }
-            }
-            EffectKind::MemorySummarize => {
-                // Let the next entry queue a new rewrite.
-                if let Some(id) = effect.payload.get("topicId").and_then(|v| v.as_str()) {
-                    let _ = self.memory.orch.commit(|s| {
-                        Ok(s.memory_node(id).map(|t| Commit::events(vec![DomainEvent::MemoryNodeUpserted { node: MemoryNode { summary_pending: false, ..t } }])))
-                    });
+                if let Some(workspace_id) = effect_workspace(&effect) {
+                    self.memory.give_up(&workspace_id, &error);
                 }
             }
         }
@@ -235,8 +266,8 @@ pub fn note_fact(orch: &Orchestrator, workspace_id: &str, text: &str, by: Memory
     Ok(id)
 }
 
-/// An entry of the lexicon written by a view's AI: merged into the entity it names, if any.
-pub fn note_entity(orch: &Orchestrator, workspace_id: &str, name: &str, kind: EntityKind, aliases: &[String], note: &str) -> Result<String> {
+/// An entry of the lexicon written by an AI: merged into the entity it names, if any.
+pub fn note_entity(orch: &Orchestrator, workspace_id: &str, name: &str, kind: EntityKind, aliases: &[String], note: &str, by: MemoryAuthor) -> Result<String> {
     let name: String = name.trim().chars().take(120).collect();
     if name.chars().count() < 2 {
         bail!("The name is too short.");
@@ -248,7 +279,7 @@ pub fn note_entity(orch: &Orchestrator, workspace_id: &str, name: &str, kind: En
         let existing = probes.iter().find_map(|p| retrieval::match_entities(store, workspace_id, p).into_iter().next()).and_then(|id| store.memory_node(&id));
         let mut node = existing.unwrap_or_else(|| {
             let mut n = beseem_core::decide::new_node(workspace_id, &format!("mem_{}", uuid::Uuid::new_v4().simple()), NodeKind::Entity, &name, &now);
-            n.created_by = MemoryAuthor::Ai;
+            n.created_by = by;
             n
         });
         node.entity_kind = Some(kind);
@@ -266,13 +297,41 @@ pub fn note_entity(orch: &Orchestrator, workspace_id: &str, name: &str, kind: En
     })
 }
 
-/// Everything the memory page shows for a workspace.
+/// Proposes that two lexicon entries are the same: the user confirms (memory page).
+pub fn suggest_same(orch: &Orchestrator, workspace_id: &str, from: &str, to: &str, by: MemoryAuthor) -> Result<bool> {
+    orch.write(|store| {
+        let entity = |id: &str| store.memory_node(id).filter(|n| n.workspace_id == workspace_id && n.kind == NodeKind::Entity);
+        if from == to || entity(from).is_none() || entity(to).is_none() {
+            return Ok((None, false));
+        }
+        // Either way round, once: and never again once the user answered.
+        if [edge_id(from, EdgeKind::SameAs, to), edge_id(to, EdgeKind::SameAs, from)].iter().any(|id| store.memory_edge(id).is_some()) {
+            return Ok((None, false));
+        }
+        let now = crate::util::now_iso();
+        let edge = MemoryEdge {
+            id: edge_id(from, EdgeKind::SameAs, to),
+            workspace_id: workspace_id.into(),
+            from: from.into(),
+            to: to.into(),
+            kind: EdgeKind::SameAs,
+            label: String::new(),
+            confidence: 0.7,
+            status: EdgeStatus::Suggested,
+            created_by: by,
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        Ok((Some(Commit::events(vec![DomainEvent::MemoryEdgeUpserted { edge }])), true))
+    })
+}
+
+/// Everything the memory page shows for a workspace (deleted tree nodes are left out).
 pub fn snapshot(store: &Store, workspace_id: &str) -> serde_json::Value {
     let mut nodes: Vec<MemoryNode> = Vec::new();
     nodes.extend(store.memory_nodes(workspace_id, NodeKind::Fact, 500));
-    nodes.extend(store.memory_nodes(workspace_id, NodeKind::Entity, 2000));
-    nodes.extend(store.memory_nodes(workspace_id, NodeKind::Topic, 1000));
-    nodes.extend(store.memory_nodes(workspace_id, NodeKind::Entry, 500));
+    nodes.extend(store.memory_nodes(workspace_id, NodeKind::Entity, 5000));
+    nodes.extend(store.memory_nodes(workspace_id, NodeKind::Topic, 20_000).into_iter().filter(|n| n.deleted_at.is_none()));
     let edges = store.memory_all_edges(workspace_id, 10_000);
     json!({ "workspaceId": workspace_id, "nodes": nodes, "edges": edges })
 }

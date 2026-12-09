@@ -480,6 +480,24 @@ async fn handle(app: &Arc<App>, conn: &Conn, method: &str, params: Value) -> Res
             })?;
             serde_json::to_value(StoreEntry { key, value, updated_at: at })?
         }
+        // Empties what a page saved; the page, its tasks and its versions stay.
+        "store.clear" => {
+            let view_id = id_param(&params, "viewId")?.to_string();
+            let cleared = app.orch.write(|store| {
+                if store.view(&view_id).is_none() {
+                    return Err(anyhow!(rpc_error("not_found", "View not found.")));
+                }
+                let keys: Vec<String> = store.store_entries(&view_id).into_iter().map(|e| e.key).collect();
+                if keys.is_empty() {
+                    return Ok((None, 0));
+                }
+                // One change per key: an open canvas reloads what it shows.
+                let events = keys.iter().map(|key| DomainEvent::ViewStoreChanged { view_id: view_id.clone(), key: key.clone() }).collect();
+                let commit = crate::orchestrator::Commit { writes: vec![Write::ClearStore { view_id: view_id.clone() }], events, ..Default::default() };
+                Ok((Some(commit), keys.len()))
+            })?;
+            json!({ "cleared": cleared })
+        }
         "tasks.run" => {
             let view_id = id_param(&params, "viewId")?;
             let task_id = id_param(&params, "taskId")?;

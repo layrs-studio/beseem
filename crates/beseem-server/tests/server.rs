@@ -91,6 +91,12 @@ async fn the_socket_serves_snapshots_commands_and_ordered_events() {
     assert!(view["currentHtml"].as_str().unwrap().contains("Notes"));
     let stored = client.call("store.set", json!({ "viewId": "v1", "key": "k", "value": { "a": 1 } })).await;
     assert_eq!(stored["value"], json!({ "a": 1 }));
+    // Emptying the page's data tells an open canvas which keys changed.
+    client.call("store.set", json!({ "viewId": "v1", "key": "k2", "value": 2 })).await;
+    let cleared = client.call("store.clear", json!({ "viewId": "v1" })).await;
+    assert!(cleared["cleared"].as_u64().unwrap() >= 2, "{cleared}");
+    assert_eq!(client.call("store.list", json!({ "viewId": "v1" })).await, json!([]));
+    assert!(h.view("v1").current_version > 0, "the page itself stays");
     server.shutdown.cancel();
     h.close().await;
 }

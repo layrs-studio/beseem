@@ -248,7 +248,7 @@ pub struct MemoryEntitySave {
     pub note: String,
 }
 
-/// Renames a topic or an entry, or rewrites its summary.
+/// The user rewrites a node of the tree (recorded in its history).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
@@ -257,10 +257,14 @@ pub struct MemoryNodeEdit {
     pub workspace_id: String,
     pub node_id: String,
     pub title: String,
+    pub short: String,
+    /// The detailed description.
+    #[serde(default)]
     pub body: String,
 }
 
-/// Forgets a fact, an entity, a topic or an entry, with its links.
+/// Forgets a fact or an entity, with its links; a node of the tree is deleted (hidden,
+/// with its children) and kept in its history until the next cleanup.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
@@ -293,15 +297,18 @@ pub struct MemoryEdgeAdd {
     pub kind: EdgeKind,
 }
 
-/// Files an entry under another topic, or none ("to sort").
+/// Empties a workspace's memory tree, with its pending ingestions; the profile and
+/// the lexicon only when asked.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
-pub struct MemoryEntryMove {
+pub struct MemoryClear {
     pub command_id: String,
     pub workspace_id: String,
-    pub entry_id: String,
-    pub topic_id: Option<String>,
+    #[serde(default)]
+    pub profile: bool,
+    #[serde(default)]
+    pub lexicon: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -358,8 +365,8 @@ pub enum Command {
     MemoryEdgeSet(MemoryEdgeSet),
     #[serde(rename = "memory.edge.add")]
     MemoryEdgeAdd(MemoryEdgeAdd),
-    #[serde(rename = "memory.entry.move")]
-    MemoryEntryMove(MemoryEntryMove),
+    #[serde(rename = "memory.clear")]
+    MemoryClear(MemoryClear),
     #[serde(rename = "run.interrupt")]
     RunInterrupt(RunInterrupt),
 }
@@ -446,7 +453,7 @@ impl Command {
             Command::MemoryNodeRemove(c) => &c.command_id,
             Command::MemoryEdgeSet(c) => &c.command_id,
             Command::MemoryEdgeAdd(c) => &c.command_id,
-            Command::MemoryEntryMove(c) => &c.command_id,
+            Command::MemoryClear(c) => &c.command_id,
             Command::RunInterrupt(c) => &c.command_id,
         }
     }
@@ -543,8 +550,9 @@ impl Command {
             Command::MemoryNodeEdit(c) => {
                 id(&c.workspace_id, "workspaceId")?;
                 id(&c.node_id, "nodeId")?;
-                text(&mut c.title, "title", 300)?;
-                c.body = c.body.trim().chars().take(8000).collect();
+                text(&mut c.title, "title", crate::memory_graph::MAX_TITLE_CHARS)?;
+                text(&mut c.short, "short", crate::memory_graph::MAX_SHORT_CHARS)?;
+                c.body = c.body.trim().to_string();
             }
             Command::MemoryNodeRemove(c) => {
                 id(&c.workspace_id, "workspaceId")?;
@@ -559,13 +567,7 @@ impl Command {
                 id(&c.from, "from")?;
                 id(&c.to, "to")?;
             }
-            Command::MemoryEntryMove(c) => {
-                id(&c.workspace_id, "workspaceId")?;
-                id(&c.entry_id, "entryId")?;
-                if let Some(topic) = &c.topic_id {
-                    id(topic, "topicId")?;
-                }
-            }
+            Command::MemoryClear(c) => id(&c.workspace_id, "workspaceId")?,
             Command::RunInterrupt(c) => id(&c.run_id, "runId")?,
         }
         Ok(self)
