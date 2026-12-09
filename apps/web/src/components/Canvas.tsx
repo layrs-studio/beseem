@@ -4,6 +4,7 @@ import displayFont from "@fontsource-variable/fraunces/files/fraunces-latin-wght
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CallReply } from "@beseem/contracts";
 import { t, tm } from "../i18n/index.ts";
+import { openExternal } from "../state/external.ts";
 import { newId, run, store } from "../state/store.ts";
 
 const ASK_MIN_INTERVAL_MS = 3000;
@@ -96,6 +97,15 @@ export function Canvas({ viewId, html }: { viewId: string; html: string }) {
               runId: newId("run"),
               text: String(data.params.text ?? "").slice(0, 20000),
             });
+            result = true;
+            break;
+          }
+          case "open": {
+            // A link the user clicked (an e-mail in its webmail): https only, in a new tab.
+            if (!navigator.userActivation?.isActive) throw new Error("open() must follow a user click.");
+            const url = new URL(String(data.params.url ?? ""));
+            if (url.protocol !== "https:" || url.username || url.password) throw new Error("Only https links can be opened.");
+            await openExternal(url.href);
             result = true;
             break;
           }

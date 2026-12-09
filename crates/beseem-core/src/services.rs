@@ -111,7 +111,7 @@ pub const GOOGLE_ACTIONS: &[BuiltinAction] = &[
         product: "gmail",
         scope: GMAIL_READ,
         label: "Search e-mails",
-        description: "Input {query: Gmail search, e.g. \"from:anne newer_than:7d\" or \"is:unread\" (empty: latest), max?: up to 50, default 20}. Returns id, threadId, from, to, subject, date, snippet, unread.",
+        description: "Input {query: Gmail search, e.g. \"from:anne newer_than:7d\" or \"is:unread\" (empty: latest), max?: up to 50, default 20}. Returns id, threadId, from, to, subject, date, snippet, unread, webLink (opens it in Gmail).",
     },
     BuiltinAction {
         id: "gmail_read",
@@ -119,7 +119,15 @@ pub const GOOGLE_ACTIONS: &[BuiltinAction] = &[
         product: "gmail",
         scope: GMAIL_READ,
         label: "Read an e-mail",
-        description: "Input {id}. Returns from, to, cc, subject, date, text (plain text), attachments (file names).",
+        description: "Input {id}. Returns from, to, cc, subject, date, text (plain text), attachments (file names), webLink.",
+    },
+    BuiltinAction {
+        id: "gmail_links",
+        kind: Read,
+        product: "gmail",
+        scope: GMAIL_READ,
+        label: "Links to e-mails",
+        description: "Input {mails: [{id, threadId?}], up to 100}. Returns [{id, webLink}]: where each e-mail opens in Gmail. Computed here, without reading the mailbox.",
     },
     BuiltinAction {
         id: "gmail_draft",
@@ -237,7 +245,7 @@ pub const MAIL_ACTIONS: &[BuiltinAction] = &[
         product: MAIL_PRODUCT,
         scope: "",
         label: "Search e-mails",
-        description: "Input {query: e.g. \"from:anne newer_than:7d\", \"is:unread\", \"subject:facture\", \"in:sent to:anne\" (the user's sent e-mails) or words (empty: latest; Gmail mailboxes accept all of Gmail's search), max?: up to 50, default 20}. Returns id, messageId, from, to, subject, date, snippet, unread (latest first).",
+        description: "Input {query: e.g. \"from:anne newer_than:7d\", \"is:unread\", \"subject:facture\", \"in:sent to:anne\" (the user's sent e-mails) or words (empty: latest; Gmail mailboxes accept all of Gmail's search), max?: up to 50, default 20}. Returns id, messageId, from, to, subject, date, snippet, unread, webLink (latest first).",
     },
     BuiltinAction {
         id: "mail_read",
@@ -245,7 +253,15 @@ pub const MAIL_ACTIONS: &[BuiltinAction] = &[
         product: MAIL_PRODUCT,
         scope: "",
         label: "Read an e-mail",
-        description: "Input {id: from mail_search}. Returns from, to, cc, subject, date, text (plain text), attachments (file names).",
+        description: "Input {id: from mail_search}. Returns from, to, cc, subject, date, text (plain text), attachments (file names), webLink.",
+    },
+    BuiltinAction {
+        id: "mail_links",
+        kind: Read,
+        product: MAIL_PRODUCT,
+        scope: "",
+        label: "Links to e-mails",
+        description: "Input {mails: [{id, messageId?, subject?}], up to 100}. Returns [{id, webLink}]: where each e-mail opens in the mailbox's webmail, null when it has none (iCloud, Outlook, most others: read it with mail_read). Computed here, without reading the mailbox.",
     },
     BuiltinAction {
         id: "mail_draft",
@@ -296,6 +312,24 @@ pub fn builtin_hash(provider: ServiceProvider, action: &str) -> String {
     format!("builtin:{provider}:{action}:1")
 }
 
+/// A reading action Beseem added to a built-in connector after it was connected (its
+/// manifest is the one of that day): mail_links, gmail_links. Only for a product the
+/// connector already reads, so nothing the user did not grant comes with it.
+pub fn added_action(provider: ServiceProvider, manifest: &ConnectorManifest, id: &str) -> Option<ConnectorAction> {
+    let (actions, current) = match provider {
+        ServiceProvider::Mail => (MAIL_ACTIONS, mail_manifest()),
+        ServiceProvider::Google => {
+            let granted: Vec<String> = GOOGLE_ACTIONS.iter().filter(|a| manifest.actions.iter().any(|m| m.id == a.id)).map(|a| a.scope.to_string()).collect();
+            (GOOGLE_ACTIONS, google_manifest(&granted))
+        }
+    };
+    let added = actions.iter().find(|a| a.id == id && a.kind == Read)?;
+    if !manifest.actions.iter().any(|m| actions.iter().any(|a| a.id == m.id && a.product == added.product)) {
+        return None;
+    }
+    current.actions.into_iter().find(|a| a.id == id)
+}
+
 /// The products a set of granted scopes covers (every scope of the product granted).
 pub fn google_products(scopes: &[String]) -> Vec<String> {
     GOOGLE_PRODUCTS
@@ -341,7 +375,7 @@ mod tests {
         let scopes: Vec<String> = [GMAIL_READ, CALENDAR].map(String::from).to_vec();
         let manifest = google_manifest(&scopes);
         let ids: Vec<&str> = manifest.actions.iter().map(|a| a.id.as_str()).collect();
-        assert_eq!(ids, ["gmail_search", "gmail_read", "calendar_events", "calendar_create"]);
+        assert_eq!(ids, ["gmail_search", "gmail_read", "gmail_links", "calendar_events", "calendar_create"]);
         assert_eq!(google_products(&scopes), ["gmail", "calendar"]);
         assert!(manifest.actions.iter().all(|a| a.source_hash.starts_with("builtin:google:")));
     }
@@ -360,5 +394,22 @@ mod tests {
         }
         assert_eq!(google_products(&scopes), ["drive", "calendar"]);
         assert!(mail_manifest().actions.iter().all(|a| a.source_hash.starts_with("builtin:mail:")));
+    }
+
+    #[test]
+    fn link_actions_reach_connectors_made_before_them() {
+        // A mailbox connected before mail_links existed.
+        let mut old = mail_manifest();
+        old.actions.retain(|a| a.id != "mail_links");
+        let added = added_action(ServiceProvider::Mail, &old, "mail_links").unwrap();
+        assert_eq!((added.kind, added.source_hash.as_str()), (Read, "builtin:mail:mail_links:1"));
+        // Writes are never added this way, nor actions of another product.
+        assert!(added_action(ServiceProvider::Mail, &old, "mail_send").is_none() && added_action(ServiceProvider::Mail, &old, "nope").is_none());
+        let mut gmail = google_manifest(&[GMAIL_READ.to_string(), GMAIL_COMPOSE.to_string()]);
+        gmail.actions.retain(|a| a.id != "gmail_links");
+        assert!(added_action(ServiceProvider::Google, &gmail, "gmail_links").is_some());
+        assert!(added_action(ServiceProvider::Google, &gmail, "gmail_send").is_none(), "a write is not added");
+        let drive_only = google_manifest(&[DRIVE_FILE.to_string()]);
+        assert!(added_action(ServiceProvider::Google, &drive_only, "gmail_links").is_none(), "Gmail was not granted");
     }
 }

@@ -500,8 +500,13 @@ impl ConnectorService {
             Ok(None) => return RunReport { error: Some(missing.into()), login_failed: true, ..Default::default() },
             Err(error) => return RunReport { error: Some(format!("{error:#}")), ..Default::default() },
         };
+        let account = connector.service.as_ref().map(|s| s.account.as_str()).unwrap_or_default();
         let result = match provider {
-            ServiceProvider::Google => self.google.run(&connector.id, &token, action, input).await,
+            ServiceProvider::Google if action == "gmail_links" => crate::services::google::gmail_links(account, input),
+            ServiceProvider::Google => self.google.run(&connector.id, &token, action, input).await.map(|mut output| {
+                crate::services::google::add_web_links(account, action, &mut output);
+                output
+            }),
             ServiceProvider::Mail => match MailSettings::from_secret(&token) {
                 Ok(mut settings) => {
                     let before = settings.password.clone();
@@ -683,7 +688,11 @@ impl ConnectorService {
                 bail!("{}", not_allowed(&connector));
             }
         }
-        let action = connector.manifest.actions.iter().find(|a| a.id == request.action_id).cloned();
+        let action = connector.manifest.actions.iter().find(|a| a.id == request.action_id).cloned().or_else(|| {
+            // A reading action added to built-in connectors since this one was connected.
+            let provider = connector.service.as_ref()?.provider;
+            beseem_core::services::added_action(provider, &connector.manifest, &request.action_id)
+        });
         let action = action.ok_or_else(|| anyhow!("The connector has no action {}.", request.action_id))?;
         let started_at = now_iso();
         let run_id = format!("crun_{}", uuid::Uuid::new_v4().simple());
