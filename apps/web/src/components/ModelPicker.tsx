@@ -112,6 +112,43 @@ export function ModelPicker({
   );
 }
 
+/** Model of a memory role: the account's default for it (fast or balanced), or a chosen one. */
+export function MemoryModelPicker({
+  workspace,
+  label,
+  defaultLabel,
+  value,
+  onChange,
+}: {
+  workspace: Workspace;
+  label: string;
+  defaultLabel: string;
+  value: ModelSelection | null;
+  onChange: (value: ModelSelection | null) => void;
+}) {
+  const { usable, models } = useWorkspaceModels(workspace);
+  // A choice on an account the workspace no longer uses is the default again (as the server does).
+  const chosen = value && usable.some((a) => a.id === value.accountId) ? value : null;
+  const encoded = chosen ? `custom::${chosen.accountId}::${chosen.model}` : "default";
+  const options: SelectOption[] = [
+    { value: "default", label: defaultLabel },
+    ...modelOptions(usable, models, chosen, "custom::").map((o) => ({ ...o, group: o.group ?? t("task.modelOther") })),
+  ];
+  return (
+    <Select
+      label={label}
+      icon="cpu"
+      className="model-picker"
+      value={encoded}
+      options={options}
+      onChange={(next) => {
+        const [mode, accountId, model] = next.split("::");
+        onChange(mode === "custom" ? { accountId: accountId!, model: model ?? "" } : null);
+      }}
+    />
+  );
+}
+
 /** Model of a task: the fast model (default), the view's model, or a chosen one. */
 export function TaskModelPicker({
   workspace,

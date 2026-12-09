@@ -199,6 +199,8 @@ pub enum ChangeOp {
     Restore,
     Link,
     Unlink,
+    /// The node took in another one (`target`), deleted "merged into" it.
+    Merge,
 }
 
 /// A tree node as it was before a change.
@@ -363,6 +365,15 @@ pub struct MemoryConsolidation {
     #[serde(default)]
     #[ts(type = "number")]
     pub through_seq: i64,
+    /// Steps (model turns) it took so far: the page shows its progress.
+    #[serde(default)]
+    pub turns: u32,
+    /// What it said at the end of its last step (one line).
+    #[serde(default)]
+    pub step: String,
+    /// It stopped at the safety limits (steps or time) without saying it was done.
+    #[serde(default)]
+    pub capped: bool,
 }
 
 /// One id per (from, kind, to): a link proposed twice is the same link.

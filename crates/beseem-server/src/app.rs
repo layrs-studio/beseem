@@ -144,6 +144,7 @@ impl App {
                 gateway: gateway.clone(),
                 data_dir: config.data_dir.clone(),
                 base_url: base_url.clone(),
+                connectors: Some(connectors.clone()),
             },
         });
         let router = Arc::new(EffectRouter { runs: executor.clone(), memory: memory.clone() });

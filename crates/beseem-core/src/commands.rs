@@ -46,6 +46,22 @@ pub struct WorkspaceSetAccounts {
     pub default_model: Option<ModelSelection>,
 }
 
+/// The models the workspace's memory work uses: the ingestion agent's and the
+/// consolidation's. None: the default (the fast model, the balanced model).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct WorkspaceSetMemoryModels {
+    pub command_id: String,
+    pub workspace_id: String,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub ingest_model: Option<ModelSelection>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub consolidation_model: Option<ModelSelection>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
@@ -273,6 +289,24 @@ pub struct MemoryNodeEdit {
     pub body: String,
 }
 
+/// The user folds nodes of the tree into another (recorded in their histories; the
+/// merged nodes are deleted "merged into" it, so restoring one undoes the merge).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct MemoryNodeMerge {
+    pub command_id: String,
+    pub workspace_id: String,
+    /// The node that stays.
+    pub node_id: String,
+    /// The nodes folded into it.
+    pub merged_ids: Vec<String>,
+    pub title: String,
+    pub short: String,
+    #[serde(default)]
+    pub body: String,
+}
+
 /// Forgets a fact or an entity, with its links; a node of the tree is deleted (hidden,
 /// with its children) and kept in its history until the next consolidation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -333,6 +367,8 @@ pub enum Command {
     WorkspaceArchive(WorkspaceArchive),
     #[serde(rename = "workspace.setAccounts")]
     WorkspaceSetAccounts(WorkspaceSetAccounts),
+    #[serde(rename = "workspace.setMemoryModels")]
+    WorkspaceSetMemoryModels(WorkspaceSetMemoryModels),
     #[serde(rename = "view.create")]
     ViewCreate(ViewCreate),
     #[serde(rename = "view.rename")]
@@ -371,6 +407,8 @@ pub enum Command {
     MemoryEntitySave(MemoryEntitySave),
     #[serde(rename = "memory.node.edit")]
     MemoryNodeEdit(MemoryNodeEdit),
+    #[serde(rename = "memory.node.merge")]
+    MemoryNodeMerge(MemoryNodeMerge),
     #[serde(rename = "memory.node.remove")]
     MemoryNodeRemove(MemoryNodeRemove),
     #[serde(rename = "memory.edge.set")]
@@ -444,6 +482,7 @@ impl Command {
             Command::WorkspaceRename(c) => &c.command_id,
             Command::WorkspaceArchive(c) => &c.command_id,
             Command::WorkspaceSetAccounts(c) => &c.command_id,
+            Command::WorkspaceSetMemoryModels(c) => &c.command_id,
             Command::ViewCreate(c) => &c.command_id,
             Command::ViewRename(c) => &c.command_id,
             Command::ViewArchive(c) => &c.command_id,
@@ -463,6 +502,7 @@ impl Command {
             Command::MemoryFactSave(c) => &c.command_id,
             Command::MemoryEntitySave(c) => &c.command_id,
             Command::MemoryNodeEdit(c) => &c.command_id,
+            Command::MemoryNodeMerge(c) => &c.command_id,
             Command::MemoryNodeRemove(c) => &c.command_id,
             Command::MemoryEdgeSet(c) => &c.command_id,
             Command::MemoryEdgeAdd(c) => &c.command_id,
@@ -488,6 +528,12 @@ impl Command {
                 id(&c.workspace_id, "workspaceId")?;
                 for a in &c.account_ids {
                     id(a, "accountIds")?;
+                }
+            }
+            Command::WorkspaceSetMemoryModels(c) => {
+                id(&c.workspace_id, "workspaceId")?;
+                for m in c.ingest_model.iter().chain(c.consolidation_model.iter()) {
+                    id(&m.account_id, "accountId")?;
                 }
             }
             Command::ViewCreate(c) => {
@@ -576,6 +622,19 @@ impl Command {
             Command::MemoryNodeEdit(c) => {
                 id(&c.workspace_id, "workspaceId")?;
                 id(&c.node_id, "nodeId")?;
+                text(&mut c.title, "title", crate::memory_graph::MAX_TITLE_CHARS)?;
+                text(&mut c.short, "short", crate::memory_graph::MAX_SHORT_CHARS)?;
+                c.body = c.body.trim().to_string();
+            }
+            Command::MemoryNodeMerge(c) => {
+                id(&c.workspace_id, "workspaceId")?;
+                id(&c.node_id, "nodeId")?;
+                if c.merged_ids.is_empty() || c.merged_ids.len() > 50 {
+                    return Err(Rejection::invalid(Message::new("rejection.empty_field").with("field", "mergedIds")));
+                }
+                for m in &c.merged_ids {
+                    id(m, "mergedIds")?;
+                }
                 text(&mut c.title, "title", crate::memory_graph::MAX_TITLE_CHARS)?;
                 text(&mut c.short, "short", crate::memory_graph::MAX_SHORT_CHARS)?;
                 c.body = c.body.trim().to_string();

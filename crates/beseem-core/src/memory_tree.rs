@@ -76,6 +76,18 @@ pub enum TreeChange {
         from: String,
         to: String,
     },
+    /// Folds nodes into `into`: it takes the content written here, their children,
+    /// their links and their sources; they are deleted ("merged into"), so the history
+    /// keeps the merge and restoring one undoes it.
+    Merge {
+        into: String,
+        #[serde(alias = "ids", alias = "from")]
+        merge: Vec<String>,
+        title: String,
+        short: String,
+        #[serde(default, alias = "body")]
+        long: Option<String>,
+    },
 }
 
 impl TreeChange {
@@ -88,6 +100,7 @@ impl TreeChange {
             TreeChange::Restore { .. } => "restore",
             TreeChange::Link { .. } => "link",
             TreeChange::Unlink { .. } => "unlink",
+            TreeChange::Merge { .. } => "merge",
         }
     }
 }
@@ -485,6 +498,130 @@ impl<'r, R: ReadModel> TreeTx<'r, R> {
                 });
                 self.report.push(format!("unlinked [{from}] and [{to}]"));
             }
+            TreeChange::Merge { into, merge, title, short, long } => self.merge(&into, &merge, &title, &short, long.as_deref())?,
+        }
+        Ok(())
+    }
+
+    /// Folds `merged` into `into`: see `TreeChange::Merge`.
+    fn merge(&mut self, into: &str, merged: &[String], title: &str, short: &str, long: Option<&str>) -> Result<(), TreeError> {
+        let into = self.resolve(into);
+        let mut target = self.live_topic(&into)?;
+        let title = check_title(title)?;
+        let short = check_short(short)?;
+        let mut ids: Vec<String> = Vec::new();
+        for id in merged {
+            let id = self.resolve(id);
+            if id == into {
+                return Err(invalid(format!("[{id}] is the node merged into: it cannot be merged into itself.")));
+            }
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        if ids.is_empty() {
+            return Err(invalid("Name the nodes to merge (`merge`).".into()));
+        }
+        let mut nodes = Vec::new();
+        for id in &ids {
+            nodes.push(self.live_topic(id)?);
+        }
+        // The target inside a merged node would end up under its own child.
+        let mut cursor = target.parent_id.clone();
+        for _ in 0..MAX_DEPTH {
+            let Some(current) = cursor else { break };
+            if ids.contains(&current) {
+                return Err(invalid(format!(
+                    "[{into}] is inside [{current}], which is merged: a node cannot be filed under itself or its own children. Merge into [{current}] instead, or move [{into}] out first."
+                )));
+            }
+            cursor = self.node(&current).and_then(|n| n.parent_id);
+        }
+        // The content the author wrote, and every source.
+        let before = NodeState::of(&target);
+        target.title = title.clone();
+        target.short = short;
+        if let Some(long) = long {
+            target.body = long.trim().to_string();
+        }
+        let mut sources = Vec::new();
+        for node in &nodes {
+            for source in &node.sources {
+                if !sources.iter().any(|s: &SourceRef| s.key() == source.key()) {
+                    sources.push(source.clone());
+                }
+            }
+        }
+        add_sources(&mut target, &sources);
+        self.put(target);
+        let mut first = Some(before);
+        for node in &nodes {
+            let state = first.take();
+            let absorbed = node.sources.clone();
+            self.record(&into, ChangeOp::Merge, state, |c| {
+                c.target = Some(node.id.clone());
+                c.reason = format!("merged “{}” into it", node.title);
+                c.label = node.title.clone();
+                c.sources = absorbed;
+            });
+        }
+        // Their children come under the target.
+        for node in &nodes {
+            for child in self.children(Some(&node.id)).into_iter().filter(|c| c.deleted_at.is_none() && !ids.contains(&c.id)) {
+                self.check_parent(Some(&child.id), &into)?;
+                let before = NodeState::of(&child);
+                let child_id = child.id.clone();
+                self.put(MemoryNode { parent_id: Some(into.clone()), ..child });
+                self.record(&child_id, ChangeOp::Move, Some(before), |c| c.reason = format!("its parent was merged into [{into}]"));
+            }
+        }
+        // Their links now start from the target, once each, never to itself.
+        for node in &nodes {
+            let mut edge_ids: Vec<String> = self.read.memory_edges(&node.id).into_iter().map(|e| e.id).collect();
+            for id in &self.edge_order {
+                if !edge_ids.contains(id) {
+                    edge_ids.push(id.clone());
+                }
+            }
+            for edge_id in edge_ids {
+                let Some(edge) = self.edge(&edge_id) else { continue };
+                if edge.kind != EdgeKind::Related || edge.status == EdgeStatus::Rejected || (edge.from != node.id && edge.to != node.id) {
+                    continue;
+                }
+                let other = if edge.from == node.id { edge.to.clone() } else { edge.from.clone() };
+                self.put_edge(edge.id.clone(), None);
+                let label = edge.label.clone();
+                self.record(&node.id, ChangeOp::Unlink, None, |c| {
+                    c.target = Some(other.clone());
+                    c.label = label.clone();
+                });
+                if other == into || ids.contains(&other) {
+                    continue;
+                }
+                let exists = [edge_id_of(&into, &other), edge_id_of(&other, &into)]
+                    .iter()
+                    .any(|id| self.edge(id).is_some_and(|e| e.status != EdgeStatus::Rejected));
+                if exists {
+                    continue;
+                }
+                // A node gone meanwhile (or a fact) keeps no link.
+                if self.link(&into, &other, &label).is_err() {
+                    self.notes.push(format!("The link of [{}] to [{other}] was dropped (that end is gone).", node.id));
+                }
+            }
+        }
+        // Then they are deleted, pointing to where they went.
+        for node in nodes {
+            let before = NodeState::of(&node);
+            let id = node.id.clone();
+            let gone = node.title.clone();
+            self.put(MemoryNode { deleted_at: Some(self.now.clone()), ..node });
+            self.record(&id, ChangeOp::Delete, Some(before), |c| {
+                c.target = Some(into.clone());
+                c.reason = format!("merged into [{into}] {title}");
+                c.label = title.clone();
+            });
+            self.report.push(format!("merged [{id}] {gone} into [{into}] {title}"));
         }
         Ok(())
     }
@@ -579,6 +716,10 @@ impl<'r, R: ReadModel> TreeTx<'r, R> {
     pub fn is_empty(&self) -> bool {
         self.history.is_empty()
     }
+}
+
+fn edge_id_of(from: &str, to: &str) -> String {
+    edge_id(from, EdgeKind::Related, to)
 }
 
 fn check_title(title: &str) -> Result<String, TreeError> {
@@ -723,5 +864,91 @@ mod tests {
         assert!(m.memory_node("n2").unwrap().deleted_at.is_none());
         let history = m.memory_history.iter().filter(|c| c.node_id == "n2").map(|c| c.op).collect::<Vec<_>>();
         assert_eq!(history, vec![ChangeOp::Create, ChangeOp::Delete, ChangeOp::Restore]);
+    }
+
+    fn source(reference: &str) -> SourceRef {
+        SourceRef { kind: "email".into(), reference: reference.into(), url: None, thread_key: None }
+    }
+
+    #[test]
+    fn a_merge_moves_children_links_and_sources_to_the_node_that_stays() {
+        let mut m = MemoryModel::default();
+        apply(
+            &mut m,
+            serde_json::json!([
+                { "op": "create", "temp_id": "clients", "title": "Clients", "short": "Nos clients" },
+                { "op": "create", "temp_id": "a", "parent": "clients", "title": "Arcadia", "short": "Client" },
+                { "op": "create", "temp_id": "b", "parent": "clients", "title": "Arcadia SA", "short": "Doublon" },
+                { "op": "create", "temp_id": "c", "parent": "b", "title": "Contrat 2026", "short": "Signé" },
+                { "op": "create", "temp_id": "x", "title": "Factures", "short": "Factures" },
+                { "op": "link", "from": "b", "to": "x", "label": "factures de" },
+                { "op": "link", "from": "a", "to": "x", "label": "facturé par" },
+                { "op": "link", "from": "b", "to": "a", "label": "même client" },
+                { "op": "link", "from": "b", "to": "clients", "label": "voir" },
+            ]),
+        )
+        .unwrap();
+        // n1 clients, n2 a, n3 b, n4 c, n5 x
+        for (id, refs) in [("n2", vec!["m1", "m2"]), ("n3", vec!["m2", "m3"])] {
+            let mut node = m.memory_node(id).unwrap();
+            node.sources = refs.into_iter().map(source).collect();
+            m.memory_nodes.insert(id.into(), node);
+        }
+        let report = apply(
+            &mut m,
+            serde_json::json!([{ "op": "merge", "into": "n2", "merge": ["n3"], "title": "Arcadia SA", "short": "Client depuis 2019", "long": "Détails" }]),
+        )
+        .unwrap();
+        assert!(report.iter().any(|l| l.contains("merged [n3]")), "{report:?}");
+        let kept = m.memory_node("n2").unwrap();
+        assert_eq!((kept.title.as_str(), kept.short.as_str(), kept.body.as_str()), ("Arcadia SA", "Client depuis 2019", "Détails"));
+        let refs: Vec<&str> = kept.sources.iter().map(|s| s.reference.as_str()).collect();
+        assert_eq!(refs.len(), 3, "united once each: {refs:?}");
+        assert_eq!(m.memory_node("n4").unwrap().parent_id.as_deref(), Some("n2"), "the child comes over");
+        let gone = m.memory_node("n3").unwrap();
+        assert!(gone.deleted_at.is_some());
+        // Links: re-pointed, one between n2 and n5 (the existing one), none to itself, none left on n3.
+        let edges: Vec<_> = m.memory_edges.values().filter(|e| e.status != EdgeStatus::Rejected).collect();
+        assert!(edges.iter().all(|e| e.from != e.to), "no self link");
+        assert!(edges.iter().all(|e| e.from != "n3" && e.to != "n3"), "{edges:?}");
+        let between = |x: &str, y: &str| edges.iter().filter(|e| (e.from == x && e.to == y) || (e.from == y && e.to == x)).count();
+        assert_eq!(between("n2", "n5"), 1, "de-duplicated");
+        assert_eq!(between("n2", "n1"), 1, "re-pointed");
+        // The history says where it went, and restoring undoes the deletion.
+        let deletion = m.memory_history.iter().rev().find(|c| c.node_id == "n3" && c.op == ChangeOp::Delete).unwrap();
+        assert_eq!(deletion.target.as_deref(), Some("n2"));
+        assert!(deletion.reason.starts_with("merged into [n2]"));
+        let merge = m.memory_history.iter().find(|c| c.node_id == "n2" && c.op == ChangeOp::Merge).unwrap();
+        assert_eq!((merge.target.as_deref(), merge.before.as_ref().map(|b| b.title.as_str())), (Some("n3"), Some("Arcadia")));
+        apply(&mut m, serde_json::json!([{ "op": "restore", "id": "n3" }])).unwrap();
+        assert!(m.memory_node("n3").unwrap().deleted_at.is_none());
+    }
+
+    #[test]
+    fn a_merge_refuses_cycles_itself_and_deleted_nodes() {
+        let mut m = MemoryModel::default();
+        apply(
+            &mut m,
+            serde_json::json!([
+                { "op": "create", "temp_id": "a", "title": "Projets", "short": "Projets" },
+                { "op": "create", "temp_id": "b", "parent": "a", "title": "Site", "short": "Site" },
+                { "op": "create", "temp_id": "c", "parent": "b", "title": "Maquettes", "short": "Maquettes" },
+                { "op": "create", "temp_id": "d", "title": "Autre", "short": "Autre" },
+            ]),
+        )
+        .unwrap();
+        let merge = |m: &mut MemoryModel, into: &str, ids: serde_json::Value| {
+            apply(m, serde_json::json!([{ "op": "merge", "into": into, "merge": ids, "title": "T", "short": "S" }]))
+        };
+        let cycle = merge(&mut m, "n3", serde_json::json!(["n1"])).unwrap_err();
+        assert!(cycle.message.contains("inside [n1]") || cycle.message.contains("inside [n2]"), "{}", cycle.message);
+        assert!(merge(&mut m, "n2", serde_json::json!(["n2"])).unwrap_err().message.contains("itself"));
+        assert!(merge(&mut m, "n2", serde_json::json!([])).is_err());
+        apply(&mut m, serde_json::json!([{ "op": "delete", "id": "n4", "reason": "faux" }])).unwrap();
+        assert!(merge(&mut m, "n2", serde_json::json!(["n4"])).unwrap_err().message.contains("deleted"));
+        assert!(m.memory_node("n1").unwrap().deleted_at.is_none(), "nothing written");
+        // A parent merged into another node: its children (the target's siblings) follow.
+        merge(&mut m, "n1", serde_json::json!(["n2"])).unwrap();
+        assert_eq!(m.memory_node("n3").unwrap().parent_id.as_deref(), Some("n1"));
     }
 }

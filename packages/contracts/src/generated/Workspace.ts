@@ -8,4 +8,12 @@ export type Workspace = { id: string, name: string,
 /**
  * Accounts this workspace may use, attributed explicitly.
  */
-accountIds: Array<string>, defaultModel: ModelSelection | null, createdAt: string, updatedAt: string, archivedAt: string | null, };
+accountIds: Array<string>, defaultModel: ModelSelection | null, 
+/**
+ * The model the memory's ingestion agent uses (none: the account's fast model).
+ */
+ingestModel: ModelSelection | null, 
+/**
+ * The model the memory's consolidation uses (none: the account's balanced model).
+ */
+consolidationModel: ModelSelection | null, createdAt: string, updatedAt: string, archivedAt: string | null, };

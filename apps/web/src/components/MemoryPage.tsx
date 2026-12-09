@@ -4,6 +4,7 @@ import { dateTimeFormat, t, type Key } from "../i18n/index.ts";
 import { newId, run, store, useStore, type MemoryData } from "../state/store.ts";
 import { Icon } from "./icons.tsx";
 import { GraphLegend, MemoryGraph } from "./MemoryGraph.tsx";
+import { MemoryModelPicker } from "./ModelPicker.tsx";
 import { Button, Dialog, ErrorNote, IconButton, Spinner, Tabs, errorMessage } from "./ui.tsx";
 
 type Tab = "profile" | "lexicon" | "tree" | "review";
@@ -32,6 +33,7 @@ const OP_KEYS: Record<ChangeOp, Key> = {
   restore: "memory.op.restore",
   link: "memory.op.link",
   unlink: "memory.op.unlink",
+  merge: "memory.op.merge",
 };
 const authorKey = (by: MemoryAuthor): Key => AUTHOR_KEYS[by];
 const relation = (edge: MemoryEdge) => (edge.kind === "related" && edge.label ? edge.label : t(`edge.${edge.kind}` as Key));
@@ -520,15 +522,21 @@ function NodeHistory({ workspace, data, node, onOpen }: { workspace: Workspace; 
           const before = change.before;
           const open = shown === i;
           const target = change.target ? data.nodes[change.target] : undefined;
+          // A merge: the node that stays says what it took in, the other where it went.
+          const mergedInto = change.op === "delete" && change.target !== null;
+          const merge = change.op === "merge" || mergedInto;
+          const op = mergedInto ? t("memory.mergedInto") : t(OP_KEYS[change.op]);
           return (
             <li key={`${change.at}-${i}`} className={`history-item ${entry.reviewed ? "reviewed" : ""}`}>
               <div className="row wrap history-head">
                 <span className={`who-chip who-${change.by}`}>{t(WHO_KEYS[change.by])}</span>
-                <span className="history-op">{t(OP_KEYS[change.op])}</span>
-                {target && (
+                <span className="history-op">{op}</span>
+                {target ? (
                   <button className="link-btn small" onClick={() => onOpen(target.id)}>
                     {target.title}
                   </button>
+                ) : (
+                  merge && change.label && <span className="small">« {change.label} »</span>
                 )}
                 <span className="muted small grow">{dateTimeFormat.format(new Date(change.at))}</span>
                 {before && (
@@ -537,7 +545,7 @@ function NodeHistory({ workspace, data, node, onOpen }: { workspace: Workspace; 
                   </button>
                 )}
               </div>
-              {change.reason && <span className="small muted">{t("memory.reason", { reason: change.reason })}</span>}
+              {change.reason && !merge && <span className="small muted">{t("memory.reason", { reason: change.reason })}</span>}
               {entry.reviewed && <span className="small muted">{t("memory.reviewedNote")}</span>}
               {open && before && (
                 <div className="history-before small">
@@ -739,6 +747,7 @@ function TreeTab({ workspace, data }: { workspace: Workspace; data: MemoryData }
 /** How many nodes, what waits for the consolidation, the last one, and the actions. */
 function MemoryStatus({ workspace, data, onClear }: { workspace: Workspace; data: MemoryData; onClear: () => void }) {
   const [asking, setAsking] = useState(false);
+  const [models, setModels] = useState(false);
   const [error, act] = useAct();
   const { current, last, lastDone, deletedChanges } = data.consolidation;
   const topics = Object.values(data.nodes).filter((n) => n.kind === "topic");
@@ -760,7 +769,11 @@ function MemoryStatus({ workspace, data, onClear }: { workspace: Workspace; data
           {current ? (
             <span className="row consolidation-running">
               <Spinner />
-              {t(current.status === "running" ? "memory.consolidating" : "memory.consolidationQueued")}
+              {current.status !== "running"
+                ? t("memory.consolidationQueued")
+                : current.turns > 0
+                  ? t("memory.consolidatingStep", { step: current.turns })
+                  : t("memory.consolidating")}
             </span>
           ) : lastDone ? (
             <>
@@ -768,6 +781,7 @@ function MemoryStatus({ workspace, data, onClear }: { workspace: Workspace; data
               <span className="status-summary">
                 {lastDone.reviewed === 0 ? t("memory.consolidationNothing") : lastDone.summary || t("memory.consolidationDone")}
               </span>
+              {lastDone.capped && <span className="small muted">{t("memory.consolidationCapped")}</span>}
             </>
           ) : (
             <span className="stat-label">{t("memory.neverConsolidated")}</span>
@@ -793,11 +807,48 @@ function MemoryStatus({ workspace, data, onClear }: { workspace: Workspace; data
           {busy && <Spinner />}
           {t("memory.consolidate")}
         </Button>
+        <Button variant="ghost" icon="sliders" aria-expanded={models} title={t("memory.modelsHelp")} onClick={() => setModels((m) => !m)}>
+          {t("memory.models")}
+        </Button>
         <Button variant="ghost" icon="trash" onClick={onClear}>
           {t("memory.clear")}
         </Button>
       </div>
+      {models && <MemoryModels workspace={workspace} act={act} />}
       <ErrorNote error={error} />
+    </div>
+  );
+}
+
+/** The models of the memory's two jobs: filing (fast by default) and consolidating (balanced by default). */
+function MemoryModels({ workspace, act }: { workspace: Workspace; act: (fn: () => Promise<unknown>) => Promise<void> }) {
+  const save = (ingestModel: Workspace["ingestModel"], consolidationModel: Workspace["consolidationModel"]) =>
+    act(() => run({ type: "workspace.setMemoryModels", commandId: newId("cmd"), workspaceId: workspace.id, ingestModel, consolidationModel }));
+  return (
+    <div className="memory-models">
+      <span className="muted small">{t("memory.modelsHelp")}</span>
+      <div className="row wrap">
+        <label className="field">
+          <span>{t("memory.ingestModel")}</span>
+          <MemoryModelPicker
+            workspace={workspace}
+            label={t("memory.ingestModel")}
+            defaultLabel={t("memory.modelFastDefault")}
+            value={workspace.ingestModel}
+            onChange={(m) => void save(m, workspace.consolidationModel)}
+          />
+        </label>
+        <label className="field">
+          <span>{t("memory.consolidationModel")}</span>
+          <MemoryModelPicker
+            workspace={workspace}
+            label={t("memory.consolidationModel")}
+            defaultLabel={t("memory.modelBalancedDefault")}
+            value={workspace.consolidationModel}
+            onChange={(m) => void save(workspace.ingestModel, m)}
+          />
+        </label>
+      </div>
     </div>
   );
 }
