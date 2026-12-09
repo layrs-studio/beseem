@@ -451,7 +451,7 @@ async fn the_user_edits_and_deletes_nodes_of_the_tree() {
     assert_eq!((history.len(), history[1].by), (2, MemoryAuthor::User));
     assert!(h.dispatch(json!({ "type": "memory.node.remove", "workspaceId": ws, "nodeId": node })).ok);
     let removed = h.app.orch.read(|s| s.memory_node(&node)).unwrap();
-    assert!(removed.deleted_at.is_some(), "kept for the cleanup");
+    assert!(removed.deleted_at.is_some(), "kept for the consolidation");
     assert!(h.app.orch.read(|s| memory::snapshot(s, &ws))["nodes"].as_array().unwrap().is_empty());
     h.close().await;
 }

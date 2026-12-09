@@ -60,6 +60,7 @@ impl MemoryModel {
                 self.memory_history.retain(|c| !gone.contains(&c.node_id));
             }
             DomainEvent::ViewVersionAdded { .. } | DomainEvent::ViewStoreChanged { .. } | DomainEvent::LoginUpserted { .. }
+            | DomainEvent::MemoryConsolidationUpserted { .. }
             | DomainEvent::LoginRemoved { .. }
             | DomainEvent::ConnectorUpserted { .. }
             | DomainEvent::ConnectorRemoved { .. }
@@ -448,7 +449,7 @@ mod tests {
         assert_eq!(m.memory_history[0].by, MemoryAuthor::User);
         let too_long = c(&mut m, serde_json::json!({ "type": "memory.node.edit", "commandId": "ed2", "workspaceId": "w", "nodeId": "t1", "title": "x", "short": "x".repeat(1025) }));
         assert!(too_long.is_err());
-        // Removing a node of the tree only hides it; its links stay for the cleanup.
+        // Removing a node of the tree only hides it; its links stay for the consolidation.
         c(&mut m, serde_json::json!({ "type": "memory.node.remove", "commandId": "rm", "workspaceId": "w", "nodeId": "t1" })).unwrap();
         assert!(m.memory_node("t1").unwrap().deleted_at.is_some() && !m.memory_edges("jpm").is_empty());
         // Forgetting a lexicon entry removes it with its links.

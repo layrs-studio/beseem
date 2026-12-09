@@ -61,6 +61,12 @@ impl ProviderAdapter for FakeAdapter {
                 let _ = tx.send(ProviderEvent::Failed(Message::raw("Simulated failure."))).await;
                 return;
             }
+            if input.toolkit.kind() == ToolkitKind::Consolidation {
+                let text = super::fake_consolidation_turn(&input.toolkit).await;
+                let _ = tx.send(ProviderEvent::Text { key: "m".into(), text, done: true }).await;
+                let _ = tx.send(ProviderEvent::Completed).await;
+                return;
+            }
             if input.toolkit.kind() == ToolkitKind::Memory {
                 let text = super::fake_memory_turn(&input.toolkit, &input.prompt).await;
                 let _ = tx.send(ProviderEvent::Text { key: "m".into(), text, done: true }).await;

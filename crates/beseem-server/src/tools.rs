@@ -38,12 +38,16 @@ pub enum ToolkitKind {
     Task,
     /// The ingestion agent: reads and writes the memory tree of one workspace.
     Memory,
+    /// The consolidation: reads the history since the last one, rewrites the tree.
+    Consolidation,
 }
 
 /// Characters the memory read tools may return in one run.
 const MEMORY_READ_BUDGET: usize = 60_000;
 /// The same for a turn of the ingestion agent, whose work is to explore the tree.
 const AGENT_READ_BUDGET: usize = 300_000;
+/// The same for a consolidation, which goes over everything that changed and around it.
+const CONSOLIDATION_READ_BUDGET: usize = 800_000;
 
 const MEMORY_READ_TOOLS: [&str; 3] = ["memory_tree", "memory_search", "memory_get"];
 
@@ -55,6 +59,13 @@ pub struct MemoryScope {
     pub items: std::collections::HashMap<String, SourceRef>,
 }
 
+/// What a consolidation works on: its record, and where the history it reviews stops.
+#[derive(Debug, Clone)]
+pub struct ConsolidationScope {
+    pub id: String,
+    pub through_seq: i64,
+}
+
 /// Tools of a run of this kind.
 pub fn definitions(kind: ToolkitKind) -> Vec<ToolDef> {
     match kind {
@@ -62,6 +73,12 @@ pub fn definitions(kind: ToolkitKind) -> Vec<ToolDef> {
         ToolkitKind::Memory => {
             let mut list: Vec<ToolDef> = builder_definitions().into_iter().filter(|t| MEMORY_READ_TOOLS.contains(&t.name)).collect();
             list.extend(agent_definitions());
+            list
+        }
+        ToolkitKind::Consolidation => {
+            let mut list: Vec<ToolDef> = builder_definitions().into_iter().filter(|t| MEMORY_READ_TOOLS.contains(&t.name)).collect();
+            list.extend(agent_definitions().into_iter().filter(|t| t.name != "memory_source_read"));
+            list.extend(consolidation_definitions());
             list
         }
         ToolkitKind::Task => {
@@ -99,7 +116,7 @@ pub fn definitions(kind: ToolkitKind) -> Vec<ToolDef> {
 pub fn all_tool_names() -> Vec<&'static str> {
     let mut names: Vec<&'static str> = builder_definitions().iter().map(|t| t.name).collect();
     names.push("task_result");
-    for tool in agent_definitions() {
+    for tool in agent_definitions().into_iter().chain(consolidation_definitions()) {
         if !names.contains(&tool.name) {
             names.push(tool.name);
         }
@@ -112,7 +129,7 @@ fn agent_definitions() -> Vec<ToolDef> {
     vec![
         ToolDef {
             name: "memory_write",
-            description: "Change the memory tree: a list of changes applied together, all or none (if one is refused, nothing is written and the error says which and why). Ops: create {temp_id?, parent?, title, short, long?, links?, items}; update {id, title?, short?, long?, items}; move {id, parent} (parent null = top level); delete {id, reason}; restore {id}; link {from, to, label}; unlink {from, to}. `short` is at most 1024 characters, spaces included. A temp_id names a node created earlier in the same call, usable as an id by later changes. `items` are the ids of the items the information comes from. Returns what was done, with the ids of created nodes.",
+            description: "Change the memory tree: a list of changes applied together, all or none (if one is refused, nothing is written and the error says which and why). Ops: create {temp_id?, parent?, title, short, long?, links?, items, sources_from?}; update {id, title?, short?, long?, items, sources_from?}; move {id, parent} (parent null = top level); delete {id, reason}; restore {id}; link {from, to, label}; unlink {from, to}. `short` is at most 1024 characters, spaces included. A temp_id names a node created earlier in the same call, usable as an id by later changes. `items` are the ids of the items the information comes from; `sources_from` (create, update) takes the sources of other nodes, when merging or splitting. Returns what was done, with the ids of created nodes.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -139,6 +156,7 @@ fn agent_definitions() -> Vec<ToolDef> {
                                 "label": { "type": "string", "description": "link: a few words saying how they relate." },
                                 "reason": { "type": "string", "description": "delete: why." },
                                 "items": { "type": "array", "items": { "type": "string" }, "description": "create, update: ids of the items the information comes from." },
+                                "sources_from": { "type": "array", "items": { "type": "string" }, "description": "create, update: ids of nodes whose sources it takes too (merging or splitting keeps the provenance)." },
                             },
                             "required": ["op"],
                         },
@@ -170,6 +188,28 @@ fn agent_definitions() -> Vec<ToolDef> {
                 "properties": { "ingest_id": { "type": "string" }, "offset": { "type": "integer", "minimum": 0 } },
                 "required": ["ingest_id", "offset"],
             }),
+        },
+    ]
+}
+
+/// The consolidation's own tools (besides the read tools and the agent's writing tools).
+fn consolidation_definitions() -> Vec<ToolDef> {
+    vec![
+        ToolDef {
+            name: "memory_history",
+            description: "What changed in the tree since the last consolidation (deletions included): for each change, when, by whom (the user, the AI of a view, the ingestion agent), what (create, edit, move, delete, restore, link, unlink), the node's previous state, the reason and the sources. Without ids: every changed node, a page at a time, with its changes in short. With ids: those nodes' changes in full, previous texts included.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "ids": { "type": "array", "items": { "type": "string" }, "description": "Nodes whose history to show in full." },
+                    "page": { "type": "integer", "minimum": 1 },
+                },
+            }),
+        },
+        ToolDef {
+            name: "memory_deleted",
+            description: "Deleted nodes still kept, waiting for this consolidation to decide: title, short description, when, by whom and why each was deleted. Restore a node whose deletion was a mistake with memory_write {op: restore}; the others are removed for good after this consolidation.",
+            input_schema: json!({ "type": "object", "properties": {} }),
         },
     ]
 }
@@ -535,6 +575,7 @@ pub struct ViewToolkit {
     output_chars: AtomicUsize,
     /// The ingestion agent's workspace and batch.
     memory: Option<MemoryScope>,
+    consolidation: Option<ConsolidationScope>,
     connectors: Option<Arc<crate::connectors::service::ConnectorService>>,
 }
 
@@ -567,6 +608,7 @@ impl ViewToolkit {
             memory_read: AtomicUsize::new(0),
             output_chars: AtomicUsize::new(0),
             memory: None,
+            consolidation: None,
             connectors: None,
         }
     }
@@ -574,6 +616,24 @@ impl ViewToolkit {
     /// The ingestion agent's tools, for one batch of a workspace.
     pub fn for_memory(orch: Arc<Orchestrator>, scope: MemoryScope) -> Self {
         Self { memory: Some(scope), ..Self::new(orch, String::new(), ToolkitKind::Memory) }
+    }
+
+    /// The consolidation's tools, on a workspace.
+    pub fn for_consolidation(orch: Arc<Orchestrator>, workspace_id: &str, scope: ConsolidationScope) -> Self {
+        Self {
+            memory: Some(MemoryScope { workspace_id: workspace_id.into(), items: Default::default() }),
+            consolidation: Some(scope),
+            ..Self::new(orch, String::new(), ToolkitKind::Consolidation)
+        }
+    }
+
+    /// Who the memory tools write as.
+    fn memory_author(&self) -> MemoryAuthor {
+        match self.kind {
+            ToolkitKind::Memory => MemoryAuthor::Ingest,
+            ToolkitKind::Consolidation => MemoryAuthor::Consolidation,
+            _ => MemoryAuthor::Ai,
+        }
     }
 
     /// Characters the tools returned so far.
@@ -657,7 +717,11 @@ impl ViewToolkit {
         if MEMORY_READ_TOOLS.contains(&name) {
             let out = self.memory_read(name, args)?;
             let used = self.memory_read.fetch_add(out.len(), Ordering::SeqCst) + out.len();
-            let budget = if self.kind == ToolkitKind::Memory { AGENT_READ_BUDGET } else { MEMORY_READ_BUDGET };
+            let budget = match self.kind {
+                ToolkitKind::Memory => AGENT_READ_BUDGET,
+                ToolkitKind::Consolidation => CONSOLIDATION_READ_BUDGET,
+                _ => MEMORY_READ_BUDGET,
+            };
             if used > budget {
                 bail!("This run read enough of the memory. Work with what you have, or ask the user.");
             }
@@ -708,7 +772,7 @@ impl ViewToolkit {
                     args.get(key).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect()
                 };
                 let note = args.get("note").and_then(Value::as_str).unwrap_or_default();
-                let by = if self.kind == ToolkitKind::Memory { MemoryAuthor::Ingest } else { MemoryAuthor::Ai };
+                let by = self.memory_author();
                 let id = crate::memory::note_entity(&self.orch, &workspace, &str_arg("name")?, kind, &strings("aliases"), note, by)?;
                 let mut proposed = 0;
                 for other in strings("same_as") {
@@ -720,6 +784,26 @@ impl ViewToolkit {
                 Ok(format!("Lexicon entry saved [{id}].{asked}"))
             }
             "memory_write" => self.memory_write(args),
+            "memory_history" | "memory_deleted" => {
+                let scope = self.consolidation.as_ref().ok_or_else(|| anyhow!("Only the consolidation reads the history."))?;
+                let workspace = self.workspace_id()?;
+                let ids: Vec<String> = match args.get("ids") {
+                    Some(Value::Array(items)) => items.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+                    Some(Value::String(one)) => vec![one.clone()],
+                    _ => Vec::new(),
+                };
+                let page = args.get("page").and_then(Value::as_u64).unwrap_or(1) as usize;
+                Ok(self.orch.read(|store| {
+                    use crate::memory::consolidation as c;
+                    if name == "memory_deleted" {
+                        c::deleted_text(store, &workspace)
+                    } else if ids.is_empty() {
+                        c::history_overview(store, &workspace, scope.through_seq, page)
+                    } else {
+                        c::history_detail(store, &workspace, scope.through_seq, &ids)
+                    }
+                }))
+            }
             "memory_source_read" => {
                 let scope = self.memory.as_ref().ok_or_else(|| anyhow!("Only the memory agent reads items."))?;
                 let id = str_arg("ingest_id")?;
@@ -1192,7 +1276,7 @@ impl ViewToolkit {
         };
         let number = |key: &str, default: usize| args.get(key).and_then(Value::as_u64).map(|n| n as usize).unwrap_or(default);
         // The agent may look at deleted nodes (to restore one); views never see them.
-        let with_deleted = self.kind == ToolkitKind::Memory;
+        let with_deleted = matches!(self.kind, ToolkitKind::Memory | ToolkitKind::Consolidation);
         Ok(self.orch.read(|store| match name {
             "memory_tree" => retrieval::render_tree(store, &workspace, &list("ids"), number("depth", 2)),
             "memory_search" => retrieval::search(store, &workspace, &list("keywords"), number("page", 1)),
@@ -1221,6 +1305,11 @@ impl ViewToolkit {
                 bail!("The workspace no longer exists.");
             }
             // The user may clear the memory while the agent works: it must not refill it.
+            if let Some(consolidation) = &self.consolidation {
+                if !store.memory_consolidation(&consolidation.id).is_some_and(|c| c.status == ConsolidationStatus::Running) {
+                    bail!("The memory was cleared meanwhile: stop here, write nothing.");
+                }
+            }
             if !scope.items.is_empty() {
                 let queued = store.queued_ingests(workspace, 10_000);
                 if !queued.iter().any(|q| scope.items.contains_key(&q.id)) {
@@ -1228,7 +1317,7 @@ impl ViewToolkit {
                 }
             }
             let now = now_iso();
-            let mut tx = TreeTx::new(store, workspace, MemoryAuthor::Ingest, &now).with_ids(|| format!("mem_{}", uuid::Uuid::new_v4().simple()));
+            let mut tx = TreeTx::new(store, workspace, self.memory_author(), &now).with_ids(|| format!("mem_{}", uuid::Uuid::new_v4().simple()));
             tx.items = scope.items.clone();
             if scope.items.len() == 1 {
                 tx.default_sources = scope.items.values().cloned().collect();

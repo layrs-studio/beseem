@@ -247,13 +247,22 @@ impl Agent<'_> {
         let toolkit = Arc::new(ViewToolkit::for_memory(self.orch.clone(), scope.clone()));
         let mut outcome = self
             .models
-            .turn(&account, &model, workspace_id, INSTRUCTIONS, &prompt, session.as_ref().map(|s| s.session_id.clone()), toolkit.clone())
+            .turn(
+                &account,
+                &model,
+                workspace_id,
+                INSTRUCTIONS,
+                &prompt,
+                session.as_ref().map(|s| s.session_id.clone()),
+                toolkit.clone(),
+                super::TURN_TIMEOUT,
+            )
             .await?;
         // A conversation the provider no longer knows: start a new one.
         if session.is_some() && outcome.failed.as_ref().is_some_and(is_lost_session) {
             prompt = fresh_prompt();
             started = None;
-            outcome = self.models.turn(&account, &model, workspace_id, INSTRUCTIONS, &prompt, None, toolkit.clone()).await?;
+            outcome = self.models.turn(&account, &model, workspace_id, INSTRUCTIONS, &prompt, None, toolkit.clone(), super::TURN_TIMEOUT).await?;
         }
         let now = now_iso();
         if let Some(message) = outcome.failed {

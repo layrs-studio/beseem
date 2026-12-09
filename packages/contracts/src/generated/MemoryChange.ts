@@ -5,7 +5,7 @@ import type { NodeState } from "./NodeState";
 import type { SourceRef } from "./SourceRef";
 
 /**
- * One change of a tree node, kept until the next cleanup so it can see and undo it.
+ * One change of a tree node, kept until the next consolidation so it can see and undo it.
  */
 export type MemoryChange = { workspaceId: string, nodeId: string, at: string, by: MemoryAuthor, op: ChangeOp, 
 /**

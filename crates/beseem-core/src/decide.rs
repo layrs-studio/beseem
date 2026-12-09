@@ -36,6 +36,8 @@ pub enum EffectKind {
     RunStart,
     /// File what was queued for a workspace's memory (the ingestion agent's turn).
     MemoryIngest,
+    /// Consolidate a workspace's memory tree (on the same lane as the ingestion).
+    MemoryConsolidate,
 }
 
 impl EffectKind {
@@ -43,6 +45,7 @@ impl EffectKind {
         match self {
             EffectKind::RunStart => "run.start",
             EffectKind::MemoryIngest => "memory.ingest",
+            EffectKind::MemoryConsolidate => "memory.consolidate",
         }
     }
 
@@ -50,6 +53,7 @@ impl EffectKind {
         match value {
             "run.start" => Some(EffectKind::RunStart),
             "memory.ingest" => Some(EffectKind::MemoryIngest),
+            "memory.consolidate" => Some(EffectKind::MemoryConsolidate),
             _ => None,
         }
     }
@@ -81,8 +85,11 @@ pub enum Write {
     StartIngestAttempt { ids: Vec<String>, at: String },
     /// Records how an ingestion ended.
     SettleIngest { id: String, status: String, error: Option<String>, at: String },
-    /// One change of a tree node, kept until the next cleanup.
+    /// One change of a tree node, kept until the next consolidation.
     RecordMemoryChange(MemoryChange),
+    /// A consolidation succeeded: the history it reviewed (up to `through_seq`) is
+    /// dropped, and its own changes are kept for display but no longer pending.
+    SettleMemoryHistory { workspace_id: String, through_seq: i64 },
     /// The ingestion agent's conversation in a workspace (none: start a new one).
     SetMemorySession { workspace_id: String, session: Option<MemorySession> },
     /// Drops a workspace's pending ingestions and the agent's conversation.
@@ -120,6 +127,7 @@ pub fn task_lane(view_id: &str) -> String {
 }
 
 /// The ingestion agent of a workspace works one batch at a time: no node is created twice.
+/// The consolidation runs on the same lane, so the two never write the tree together.
 pub fn memory_lane(workspace_id: &str) -> String {
     format!("memory:{workspace_id}")
 }
@@ -802,7 +810,7 @@ pub fn decide(read: &impl ReadModel, command: &Command, now: &str) -> Result<Dec
                 return reject("memory_not_found");
             }
             let mut tx = TreeTx::new(read, &c.workspace_id, MemoryAuthor::User, now);
-            let change = TreeChange::Update { id: node.id, title: Some(c.title.clone()), short: Some(c.short.clone()), long: Some(c.body.clone()), items: vec![] };
+            let change = TreeChange::Update { id: node.id, title: Some(c.title.clone()), short: Some(c.short.clone()), long: Some(c.body.clone()), items: vec![], sources_from: vec![] };
             tx.apply(change).map_err(tree_rejection)?;
             let (events, writes) = tx.finish();
             d.events.extend(events);
@@ -811,7 +819,7 @@ pub fn decide(read: &impl ReadModel, command: &Command, now: &str) -> Result<Dec
         Command::MemoryNodeRemove(c) => {
             let node = memory_node(read, &c.workspace_id, &c.node_id)?;
             if node.kind == NodeKind::Topic {
-                // Tree nodes are only hidden: the cleanup may still bring them back.
+                // Tree nodes are only hidden: the consolidation may still bring them back.
                 let mut tx = TreeTx::new(read, &c.workspace_id, MemoryAuthor::User, now);
                 tx.apply(TreeChange::Delete { id: node.id, reason: "removed by the user".into() }).map_err(tree_rejection)?;
                 let (events, writes) = tx.finish();

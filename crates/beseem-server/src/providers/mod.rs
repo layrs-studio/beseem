@@ -219,6 +219,47 @@ pub async fn fake_memory_turn(toolkit: &ViewToolkit, prompt: &str) -> String {
     format!("Filed {filed} items.")
 }
 
+/// The simulated consolidation, through the real tools: it reads the history and the
+/// deleted nodes, restores those deleted by mistake (their reason says "mistake" or
+/// "erreur") and gives the changed nodes whose title starts in lower case a capital.
+/// Deterministic, for tests and demos.
+pub async fn fake_consolidation_turn(toolkit: &ViewToolkit) -> String {
+    let ids_of = |text: &str| -> Vec<(String, String)> {
+        text.lines()
+            .filter_map(|l| l.strip_prefix("- ["))
+            .filter_map(|l| l.split_once("] ").map(|(id, rest)| (id.to_string(), rest.to_string())))
+            .collect()
+    };
+    let deleted = toolkit.call("memory_deleted", serde_json::json!({})).await.text;
+    let mut changes: Vec<serde_json::Value> = Vec::new();
+    let mut restored: Vec<String> = Vec::new();
+    for (id, rest) in ids_of(&deleted) {
+        let reason = rest.rsplit(": ").next().unwrap_or_default().to_lowercase();
+        if reason.contains("mistake") || reason.contains("erreur") {
+            changes.push(serde_json::json!({ "op": "restore", "id": id }));
+            restored.push(id);
+        }
+    }
+    let history = toolkit.call("memory_history", serde_json::json!({})).await.text;
+    let mut tidied = 0;
+    for (id, rest) in ids_of(&history) {
+        if rest.contains(" — DELETED") && !restored.contains(&id) {
+            continue;
+        }
+        let title = rest.split(" (in: ").next().unwrap_or_default();
+        let mut chars = title.chars();
+        if let Some(first) = chars.next().filter(|c| c.is_lowercase()) {
+            let capital: String = first.to_uppercase().chain(chars).collect();
+            changes.push(serde_json::json!({ "op": "update", "id": id, "title": capital }));
+            tidied += 1;
+        }
+    }
+    if !changes.is_empty() && toolkit.call("memory_write", serde_json::json!({ "changes": changes })).await.is_error {
+        return "Nothing could be changed.".into();
+    }
+    format!("Restored {} deleted nodes, tidied {tidied} titles.", restored.len())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

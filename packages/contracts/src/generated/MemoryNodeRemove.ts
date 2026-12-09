@@ -2,6 +2,6 @@
 
 /**
  * Forgets a fact or an entity, with its links; a node of the tree is deleted (hidden,
- * with its children) and kept in its history until the next cleanup.
+ * with its children) and kept in its history until the next consolidation.
  */
 export type MemoryNodeRemove = { commandId: string, workspaceId: string, nodeId: string, };
