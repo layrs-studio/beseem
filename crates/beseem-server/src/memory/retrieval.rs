@@ -175,7 +175,7 @@ pub fn node_line(node: &MemoryNode) -> String {
 fn push_branch(store: &Store, workspace_id: &str, node: &MemoryNode, indent: usize, depth: usize, out: &mut String) {
     let children = live_children(store, workspace_id, Some(&node.id));
     let more = if children.is_empty() || depth > 0 { String::new() } else { format!(" (+{} children)", children.len()) };
-    out.push_str(&format!("{}- {}{more}\n", "  ".repeat(indent), node_line(node)));
+    out.push_str(&format!("{}- {}{more}{}\n", "  ".repeat(indent), node_line(node), links_brief(store, workspace_id, node)));
     if depth > 0 {
         for child in &children {
             if out.len() > TREE_CHARS {
@@ -184,6 +184,40 @@ fn push_branch(store: &Store, workspace_id: &str, node: &MemoryNode, indent: usi
             push_branch(store, workspace_id, child, indent + 1, depth - 1, out);
         }
     }
+}
+
+/// Links a tree line shows, at most.
+const LINE_LINKS: usize = 4;
+
+/// A node's active links, briefly, for its tree line: " ↔ [id] Projets › Mock (tools); …".
+fn links_brief(store: &Store, workspace_id: &str, node: &MemoryNode) -> String {
+    let mut edges: Vec<MemoryEdge> = store.memory_edges(&node.id).into_iter().filter(|e| e.status == EdgeStatus::Active && e.kind == EdgeKind::Related).collect();
+    edges.sort_by(|a, b| a.id.cmp(&b.id));
+    let mut shown: Vec<String> = Vec::new();
+    let mut count = 0;
+    for edge in &edges {
+        let other_id = if edge.from == node.id { &edge.to } else { &edge.from };
+        let Some(other) = store.memory_node(other_id).filter(|n| n.workspace_id == workspace_id && n.deleted_at.is_none()) else { continue };
+        count += 1;
+        if shown.len() >= LINE_LINKS {
+            continue;
+        }
+        let name = match other.kind {
+            NodeKind::Topic => {
+                let mut titles = path(store, &other);
+                titles.push(other.title.clone());
+                titles.join(" › ")
+            }
+            _ => format!("{} (lexicon)", other.title),
+        };
+        let label = if edge.label.is_empty() { String::new() } else { format!(" ({})", cut(&edge.label, 40)) };
+        shown.push(format!("[{}] {name}{label}", other.id));
+    }
+    if shown.is_empty() {
+        return String::new();
+    }
+    let more = if count > shown.len() { format!("; +{} more", count - shown.len()) } else { String::new() };
+    format!(" ↔ {}{more}", shown.join("; "))
 }
 
 /// The tree as indented lines: from the top level when no id is given, else for each

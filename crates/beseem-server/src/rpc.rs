@@ -578,7 +578,8 @@ async fn handle(app: &Arc<App>, conn: &Conn, method: &str, params: Value) -> Res
         }
         "memory.consolidate" => {
             let workspace_id = id_param(&params, "workspaceId")?;
-            serde_json::to_value(app.memory.consolidate(workspace_id).map_err(|e| rpc_error("refused", &e.to_string()))?)?
+            let full = params.get("full").and_then(serde_json::Value::as_bool).unwrap_or(false);
+            serde_json::to_value(app.memory.consolidate(workspace_id, full).map_err(|e| rpc_error("refused", &e.to_string()))?)?
         }
         "memory.history" => {
             let workspace_id = id_param(&params, "workspaceId")?;

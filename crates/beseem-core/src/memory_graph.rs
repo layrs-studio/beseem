@@ -374,6 +374,9 @@ pub struct MemoryConsolidation {
     /// It stopped at the safety limits (steps or time) without saying it was done.
     #[serde(default)]
     pub capped: bool,
+    /// It goes over the whole tree, not only what changed (asked by the user).
+    #[serde(default)]
+    pub full: bool,
 }
 
 /// One id per (from, kind, to): a link proposed twice is the same link.

@@ -494,6 +494,8 @@ export const fr = {
   "memory.neverConsolidated": "Pas encore consolidée : la consolidation réorganise chaque jour ce qui a changé.",
   "memory.consolidationFailed": "La consolidation du {date} n'a pas abouti : elle reprendra tout à la prochaine.",
   "memory.consolidate": "Consolider maintenant",
+  "memory.consolidateAll": "Tout réviser",
+  "memory.consolidateAllHelp": "Une IA reprend toute la mémoire, pas seulement ce qui a changé : doublons, dossiers, liens manquants entre les sujets, corrections. Plus long qu'une consolidation.",
   "memory.consolidateHelp": "Une IA reprend ce qui a changé depuis la dernière consolidation : elle fusionne les doublons, réorganise les dossiers, enrichit et corrige. Elle a lieu chaque jour d'elle-même.",
   "memory.yes": "Oui",
   "memory.no": "Non",

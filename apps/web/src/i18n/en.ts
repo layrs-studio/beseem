@@ -497,6 +497,8 @@ export const en = {
   "memory.neverConsolidated": "Not consolidated yet: every day, the consolidation reorganizes what changed.",
   "memory.consolidationFailed": "The consolidation of {date} did not complete: the next one will go over everything.",
   "memory.consolidate": "Consolidate now",
+  "memory.consolidateAll": "Review everything",
+  "memory.consolidateAllHelp": "An AI goes over the whole memory, not only what changed: duplicates, folders, missing links between subjects, corrections. Longer than a consolidation.",
   "memory.consolidateHelp": "An AI goes back over what changed since the last consolidation: it merges duplicates, reorganizes folders, enriches and corrects. It also runs by itself every day.",
   "memory.yes": "Yes",
   "memory.no": "No",

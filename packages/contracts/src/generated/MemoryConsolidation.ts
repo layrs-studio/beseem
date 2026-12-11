@@ -46,4 +46,8 @@ step: string,
 /**
  * It stopped at the safety limits (steps or time) without saying it was done.
  */
-capped: boolean, };
+capped: boolean, 
+/**
+ * It goes over the whole tree, not only what changed (asked by the user).
+ */
+full: boolean, };

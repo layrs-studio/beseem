@@ -178,9 +178,9 @@ async fn a_consolidation_reviews_what_changed_since_the_last_one_and_settles_it(
         json!({ "op": "delete", "id": twin, "reason": format!("merged into [{arcadia}]") }),
     ];
     let held = gate.lock().await;
-    let queued = h.app.memory.consolidate(&ws).unwrap();
+    let queued = h.app.memory.consolidate(&ws, false).unwrap();
     assert_eq!((queued.status, queued.trigger), (ConsolidationStatus::Queued, ConsolidationTrigger::Manual));
-    assert_eq!(h.app.memory.consolidate(&ws).unwrap().id, queued.id, "asking again joins the one queued");
+    assert_eq!(h.app.memory.consolidate(&ws, false).unwrap().id, queued.id, "asking again joins the one queued");
     wait_for(|| log.lock().unwrap().len() == 2).await;
     // A change made while it works waits for the next one.
     let user_edit = json!({ "type": "memory.node.edit", "workspaceId": ws, "nodeId": clients, "title": "Clients", "short": "Nos clients actifs", "body": "" });
@@ -218,7 +218,7 @@ async fn a_consolidation_reviews_what_changed_since_the_last_one_and_settles_it(
 
     // The next one sees the user's edit and its predecessor's deletion, not the rest.
     script.lock().unwrap().changes = vec![];
-    h.app.memory.consolidate(&ws).unwrap();
+    h.app.memory.consolidate(&ws, false).unwrap();
     h.drain().await;
     let seen = script.lock().unwrap().seen.clone();
     assert!(seen[1].contains(&format!("[{clients}]")) && seen[1].contains("by the user"), "{}", seen[1]);
@@ -249,7 +249,7 @@ async fn a_failed_consolidation_keeps_the_history_for_the_next() {
         s.fail = true;
         s.changes = vec![json!({ "op": "update", "id": id, "title": "Banque principale" })];
     }
-    h.app.memory.consolidate(&ws).unwrap();
+    h.app.memory.consolidate(&ws, false).unwrap();
     h.drain().await;
     let failed = last(&h, &ws);
     assert_eq!(failed.status, ConsolidationStatus::Failed);
@@ -265,7 +265,7 @@ async fn a_failed_consolidation_keeps_the_history_for_the_next() {
     // The next one sees everything, its predecessor's partial work included.
     script.lock().unwrap().fail = false;
     script.lock().unwrap().changes = vec![];
-    h.app.memory.consolidate(&ws).unwrap();
+    h.app.memory.consolidate(&ws, false).unwrap();
     h.drain().await;
     let history_seen = script.lock().unwrap().seen[1].clone();
     assert!(history_seen.contains("created by the ingestion agent") && history_seen.contains("edited by the consolidation"), "{history_seen}");
@@ -317,7 +317,7 @@ async fn the_simulated_consolidation_restores_a_mistaken_deletion_and_confirms_t
     let (projects, site, fair) = (ids[0].clone(), ids[1].clone(), ids[2].clone());
     write(&tools, json!([{ "op": "delete", "id": projects, "reason": "doublon, supprimé par erreur" }])).await;
     write(&tools, json!([{ "op": "delete", "id": fair, "reason": "obsolète" }])).await;
-    h.app.memory.consolidate(&ws).unwrap();
+    h.app.memory.consolidate(&ws, false).unwrap();
     h.drain().await;
 
     let done = last(&h, &ws);
@@ -345,7 +345,7 @@ async fn the_consolidation_runs_beside_the_ingestion() {
     wait_for(|| log.lock().unwrap().len() == 1).await;
     // A long consolidation does not keep what is handed over meanwhile from being filed:
     // it starts while the ingestion still works.
-    let queued = h.app.memory.consolidate(&ws).unwrap();
+    let queued = h.app.memory.consolidate(&ws, false).unwrap();
     wait_for(|| log.lock().unwrap().len() == 2).await;
     assert_eq!(h.app.orch.read(|s| s.memory_consolidation(&queued.id)).unwrap().status, ConsolidationStatus::Running);
     drop(held);
@@ -367,7 +367,7 @@ async fn clearing_the_memory_stops_a_consolidation() {
     let id = write(&tools, json!([{ "op": "create", "title": "Banque", "short": "Compte courant" }])).await[0].clone();
     script.lock().unwrap().changes = vec![];
     let held = gate.lock().await;
-    let queued = h.app.memory.consolidate(&ws).unwrap();
+    let queued = h.app.memory.consolidate(&ws, false).unwrap();
     wait_for(|| log.lock().unwrap().len() == 1).await;
     assert!(h.dispatch(json!({ "type": "memory.clear", "workspaceId": ws })).ok);
     let refused = ViewToolkit::for_consolidation(
@@ -422,7 +422,7 @@ async fn a_consolidation_goes_on_step_by_step_in_one_conversation_until_it_says_
     let id = write(&tools, json!([{ "op": "create", "title": "Banque", "short": "Compte courant" }])).await[0].clone();
     script.lock().unwrap().done_at = 3;
     let held = gate.lock().await;
-    let queued = h.app.memory.consolidate(&ws).unwrap();
+    let queued = h.app.memory.consolidate(&ws, false).unwrap();
     wait_for(|| h.app.orch.read(|s| s.memory_consolidation(&queued.id)).is_some_and(|c| c.turns == 1)).await;
     let running = h.app.orch.read(|s| s.memory_consolidation(&queued.id)).unwrap();
     assert_eq!((running.status, running.turns), (ConsolidationStatus::Running, 1), "the page shows the step");
@@ -451,7 +451,7 @@ async fn a_consolidation_that_never_says_it_is_done_stops_at_the_step_limit() {
     let tools = agent_tools(&h, &ws);
     write(&tools, json!([{ "op": "create", "title": "Banque", "short": "Compte courant" }])).await;
     script.lock().unwrap().endless = true;
-    h.app.memory.consolidate(&ws).unwrap();
+    h.app.memory.consolidate(&ws, false).unwrap();
     h.drain().await;
     let steps = script.lock().unwrap().steps.len() as u32;
     assert_eq!(steps, memory::consolidation::MAX_TURNS);
@@ -468,7 +468,7 @@ async fn the_consolidation_uses_the_model_the_workspace_chose() {
     let (ws, account) = h.setup_workspace("Travail").await;
     let tools = agent_tools(&h, &ws);
     write(&tools, json!([{ "op": "create", "title": "Banque", "short": "Compte courant" }])).await;
-    h.app.memory.consolidate(&ws).unwrap();
+    h.app.memory.consolidate(&ws, false).unwrap();
     h.drain().await;
     let default_model = script.lock().unwrap().steps[0].2.clone();
     assert_ne!(default_model, "claude-opus-chosen");
@@ -483,7 +483,7 @@ async fn the_consolidation_uses_the_model_the_workspace_chose() {
     assert!(workspace.ingest_model.is_none(), "the ingestion keeps the fast model");
     write(&tools, json!([{ "op": "create", "title": "Fournisseurs", "short": "Nos fournisseurs" }])).await;
     script.lock().unwrap().steps.clear();
-    h.app.memory.consolidate(&ws).unwrap();
+    h.app.memory.consolidate(&ws, false).unwrap();
     h.drain().await;
     assert_eq!(script.lock().unwrap().steps[0].2, "claude-opus-chosen");
     assert_eq!(last(&h, &ws).model, "claude-opus-chosen");
@@ -518,7 +518,7 @@ async fn the_consolidation_merges_through_its_tools_and_reads_connections_withou
         .unwrap();
     h.app.connectors.set_paused(&saved.id, true).unwrap();
     // A running consolidation record, as the worker would have it.
-    let queued = h.app.memory.consolidate(&ws).unwrap();
+    let queued = h.app.memory.consolidate(&ws, false).unwrap();
     h.app
         .orch
         .commit(|s| {
@@ -603,7 +603,7 @@ async fn a_consolidation_shows_what_it_does_live_and_forgets_it_at_the_end() {
     let url = format!("{}/ws?token={}", server.url.replace("http", "ws"), server.token);
     let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
     let held = hold.lock().await;
-    let queued = h.app.memory.consolidate(&ws).unwrap();
+    let queued = h.app.memory.consolidate(&ws, false).unwrap();
     let live = || h.app.orch.consolidation_activity().get(&queued.id);
     // memory_history, memory_deleted and the six calls above.
     wait_for(|| live().is_some_and(|a| a.calls == 8)).await;
@@ -653,5 +653,93 @@ async fn a_consolidation_shows_what_it_does_live_and_forgets_it_at_the_end() {
     assert!(live().is_none());
     assert!(memory::live_snapshot(&h.app.orch, &ws)["consolidation"]["activity"].is_null());
     server.shutdown.cancel();
+    h.close().await;
+}
+
+/// The ids of the likely missing links found: (node, target).
+fn candidates(h: &Harness, ws: &str) -> Vec<(String, String)> {
+    h.app.orch.read(|s| memory::links::missing_links(s, ws)).into_iter().map(|c| (c.node_id, c.target.id)).collect()
+}
+
+#[tokio::test]
+async fn missing_links_are_found_by_name_and_settled_links_are_not_proposed_again() {
+    let h = harness().await;
+    let (ws, _) = h.setup_workspace("Travail").await;
+    let tools = agent_tools(&h, &ws);
+    let ids = write(
+        &tools,
+        json!([
+            { "op": "create", "temp_id": "p", "title": "Projets", "short": "Les projets" },
+            { "op": "create", "temp_id": "m", "parent": "p", "title": "Mock", "short": "Le projet Mock pour Acme" },
+            { "op": "create", "parent": "m", "title": "Réunions Mock", "short": "Les réunions du projet Mock" },
+            { "op": "create", "temp_id": "o", "title": "Outils logiciels", "short": "Les outils" },
+            { "op": "create", "parent": "o", "title": "Outils Atlassian (mock)", "short": "Jira et Confluence pour le projet" },
+            { "op": "create", "parent": "o", "title": "Divers", "short": "Les projets en cours" },
+        ]),
+    )
+    .await;
+    let (mock, meetings, atlassian) = (ids[1].clone(), ids[2].clone(), ids[4].clone());
+    let entity = tools.call("memory_entity", json!({ "name": "Mock", "kind": "project", "aliases": ["Projet Mock"] })).await.text;
+    let entity = entity.split('[').nth(1).unwrap().split(']').next().unwrap().to_string();
+
+    let found = candidates(&h, &ws);
+    assert!(found.contains(&(atlassian.clone(), mock.clone())), "{found:?}");
+    assert!(found.contains(&(mock.clone(), entity.clone())), "the subject is linked to its lexicon entry: {found:?}");
+    assert!(!found.iter().any(|(n, t)| n == &meetings && t == &mock), "filed under it already: {found:?}");
+    assert!(!found.iter().any(|(_, t)| t == &ids[0] || t == &ids[3] || t == &ids[5]), "areas and generic titles are not names: {found:?}");
+    let prompt = h.app.orch.read(|s| memory::consolidation::prompt(s, &ws, 0, false));
+    let section = prompt.split("## Likely missing links").nth(1).unwrap();
+    assert!(section.contains(&format!("[{atlassian}] Outils Atlassian (mock) (in: Outils logiciels) → [{mock}] Mock (Projets › Mock)")), "{section}");
+
+    // Linked: not proposed again, and the tree shows the link.
+    write(&tools, json!([{ "op": "link", "from": atlassian, "to": mock, "label": "outils du projet" }])).await;
+    assert!(!candidates(&h, &ws).iter().any(|(n, t)| n == &atlassian && t == &mock));
+    let tree = h.app.orch.read(|s| memory::retrieval::render_tree(s, &ws, &[], 3));
+    assert!(tree.contains(&format!("↔ [{mock}] Projets › Mock (outils du projet)")), "{tree}");
+    // Dismissed: not proposed again either, and no longer shown as a link.
+    write(&tools, json!([{ "op": "dismiss_link", "from": atlassian, "to": mock }])).await;
+    assert!(!candidates(&h, &ws).iter().any(|(n, t)| n == &atlassian && t == &mock));
+    let tree = h.app.orch.read(|s| memory::retrieval::render_tree(s, &ws, &[], 3));
+    assert!(!tree.contains("↔"), "{tree}");
+    let edge = h.app.orch.read(|s| s.memory_edges(&atlassian)).pop().unwrap();
+    assert_eq!(edge.status, EdgeStatus::Rejected);
+    // Linking the subject to its entry covers the nodes filed under it.
+    write(&tools, json!([{ "op": "link", "from": mock, "to": entity, "label": "projet" }])).await;
+    let found = candidates(&h, &ws);
+    assert!(!found.iter().any(|(_, t)| t == &entity), "{found:?}");
+    h.close().await;
+}
+
+#[tokio::test]
+async fn a_full_review_walks_the_whole_tree_and_the_ingestion_is_told_the_subjects_an_item_names() {
+    let Setup { h, log, script, .. } = scripted().await;
+    let (ws, _) = h.setup_workspace("Travail").await;
+    let tools = agent_tools(&h, &ws);
+    let ids = write(
+        &tools,
+        json!([
+            { "op": "create", "temp_id": "p", "title": "Projets", "short": "Les projets" },
+            { "op": "create", "parent": "p", "title": "Mock", "short": "Le projet Mock" },
+        ]),
+    )
+    .await;
+    // Nothing changed since: a full review still runs.
+    h.app.memory.consolidate(&ws, false).unwrap();
+    h.drain().await;
+    let steps = script.lock().unwrap().steps.len();
+    let queued = h.app.memory.consolidate(&ws, true).unwrap();
+    assert!(queued.full);
+    h.drain().await;
+    let prompt = script.lock().unwrap().steps[steps..].first().map(|s| s.0.clone()).expect("a full review ran");
+    assert!(prompt.contains("— full review") && prompt.contains(&format!("- [{}] Projets (1 nodes below)", ids[0])), "{prompt}");
+    let looked_at = std::collections::HashSet::from([ids[0].clone()]);
+    let next = h.app.orch.read(|s| memory::consolidation::continue_prompt(s, &ws, 0, 1, Duration::from_secs(3000), &looked_at, true));
+    assert!(next.contains("of the 2 nodes of the tree, 1 are not looked at yet") && next.contains(&format!("- [{}] Projets › Mock", ids[1])), "{next}");
+
+    h.app.memory.queue_ingest(&ws, note("Réunion sur le projet Mock jeudi")).unwrap();
+    h.drain().await;
+    let turns = log.lock().unwrap().clone();
+    let (_, prompt, _) = turns.iter().rev().find(|(k, _, _)| *k == ToolkitKind::Memory).unwrap();
+    assert!(prompt.contains(&format!("this item mentions these subjects of the tree: [{}] Projets › Mock.", ids[1])), "{prompt}");
     h.close().await;
 }
