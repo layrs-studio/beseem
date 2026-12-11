@@ -83,7 +83,7 @@ export interface RpcMethods {
   "catalog.list": { params: Record<string, never>; result: CatalogEntry[] };
   "memory.snapshot": { params: { workspaceId: string }; result: MemorySnapshot };
   /** Consolidates the workspace's memory now (or returns the consolidation already queued). */
-  "memory.consolidate": { params: { workspaceId: string }; result: MemoryConsolidation };
+  "memory.consolidate": { params: { workspaceId: string; full?: boolean }; result: MemoryConsolidation };
   /** A node's changes since the last consolidation (and that consolidation's own), oldest first. */
   "memory.history": { params: { workspaceId: string; nodeId: string }; result: MemoryHistoryEntry[] };
   /** Hands content to the workspace's memory: summarized and filed in the background. */

@@ -786,6 +786,7 @@ const WRITE_TEXTS: Record<string, [Key, ManyBase]> = {
   restore: ["memory.act.restoreOne", "memory.act.restoreMany"],
   link: ["memory.act.linkOne", "memory.act.linkMany"],
   unlink: ["memory.act.linkOne", "memory.act.linkMany"],
+  dismiss_link: ["memory.act.linkOne", "memory.act.linkMany"],
 };
 
 /** What a consolidation's tool call does, in a few words, from what the server saw. */
@@ -954,6 +955,18 @@ function MemoryStatus({ workspace, data, onClear }: { workspace: Workspace; data
         >
           {busy && <Spinner />}
           {t("memory.consolidate")}
+        </Button>
+        <Button
+          variant="ghost"
+          icon="refresh"
+          disabled={busy}
+          title={t("memory.consolidateAllHelp")}
+          onClick={() => {
+            setAsking(true);
+            void act(() => store.rpc.call("memory.consolidate", { workspaceId: workspace.id, full: true })).finally(() => setAsking(false));
+          }}
+        >
+          {t("memory.consolidateAll")}
         </Button>
         <Button variant="ghost" icon="sliders" aria-expanded={models} title={t("memory.modelsHelp")} onClick={() => setModels((m) => !m)}>
           {t("memory.models")}

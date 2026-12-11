@@ -131,7 +131,7 @@ fn agent_definitions() -> Vec<ToolDef> {
     vec![
         ToolDef {
             name: "memory_write",
-            description: "Change the memory tree: a list of changes applied together, all or none (if one is refused, nothing is written and the error says which and why). Ops: create {temp_id?, parent?, title, short, long?, links?, items, sources_from?}; update {id, title?, short?, long?, items, sources_from?}; move {id, parent} (parent null = top level); delete {id, reason}; restore {id}; link {from, to, label}; unlink {from, to}; merge {into, merge: [ids], title, short, long?} (folds near-duplicates into `into`: it takes the content you write, their children, links and sources; they are deleted \"merged into\" it). `short` is at most 1024 characters, spaces included. A temp_id names a node created earlier in the same call, usable as an id by later changes. `items` are the ids of the items the information comes from; `sources_from` (create, update) takes the sources of other nodes, when merging or splitting. Returns what was done, with the ids of created nodes.",
+            description: "Change the memory tree: a list of changes applied together, all or none (if one is refused, nothing is written and the error says which and why). Ops: create {temp_id?, parent?, title, short, long?, links?, items, sources_from?}; update {id, title?, short?, long?, items, sources_from?}; move {id, parent} (parent null = top level); delete {id, reason}; restore {id}; link {from, to, label}; unlink {from, to}; dismiss_link {from, to} (records that they are NOT related: the link is never proposed again); merge {into, merge: [ids], title, short, long?} (folds near-duplicates into `into`: it takes the content you write, their children, links and sources; they are deleted \"merged into\" it). `short` is at most 1024 characters, spaces included. A temp_id names a node created earlier in the same call, usable as an id by later changes. `items` are the ids of the items the information comes from; `sources_from` (create, update) takes the sources of other nodes, when merging or splitting. Returns what was done, with the ids of created nodes.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -141,7 +141,7 @@ fn agent_definitions() -> Vec<ToolDef> {
                         "items": {
                             "type": "object",
                             "properties": {
-                                "op": { "type": "string", "enum": ["create", "update", "move", "delete", "restore", "link", "unlink", "merge"] },
+                                "op": { "type": "string", "enum": ["create", "update", "move", "delete", "restore", "link", "unlink", "dismiss_link", "merge"] },
                                 "id": { "type": "string", "description": "The node changed (update, move, delete, restore)." },
                                 "temp_id": { "type": "string", "description": "create: a name for the new node, for later changes of this call." },
                                 "into": { "type": "string", "description": "merge: the node that stays and takes in the others." },
@@ -155,8 +155,8 @@ fn agent_definitions() -> Vec<ToolDef> {
                                     "description": "create: links to other nodes or lexicon entries.",
                                     "items": { "type": "object", "properties": { "to": { "type": "string" }, "label": { "type": "string" } }, "required": ["to"] },
                                 },
-                                "from": { "type": "string", "description": "link, unlink: a node id." },
-                                "to": { "type": "string", "description": "link, unlink: a node or lexicon entry id." },
+                                "from": { "type": "string", "description": "link, unlink, dismiss_link: a node id." },
+                                "to": { "type": "string", "description": "link, unlink, dismiss_link: a node or lexicon entry id." },
                                 "label": { "type": "string", "description": "link: a few words saying how they relate." },
                                 "reason": { "type": "string", "description": "delete: why." },
                                 "items": { "type": "array", "items": { "type": "string" }, "description": "create, update: ids of the items the information comes from." },
@@ -712,6 +712,21 @@ impl ViewToolkit {
                 }
             }
             _ => return,
+        }
+        // A branch listed is looked at with what it shows (a full review walks the tree so).
+        if name == "memory_tree" && !ids.is_empty() {
+            let depth = args.get("depth").and_then(Value::as_u64).unwrap_or(2).clamp(1, crate::memory::retrieval::MAX_TREE_DEPTH as u64);
+            let workspace = self.memory.as_ref().map(|m| m.workspace_id.clone()).unwrap_or_default();
+            let shown = self.orch.read(|store| {
+                let mut level: Vec<String> = ids.iter().map(|id| id.trim().trim_start_matches('[').trim_end_matches(']').to_string()).collect();
+                let mut shown = Vec::new();
+                for _ in 0..depth {
+                    level = level.iter().flat_map(|id| store.memory_children(&workspace, Some(id))).filter(|n| n.deleted_at.is_none()).map(|n| n.id).collect();
+                    shown.extend(level.iter().cloned());
+                }
+                shown
+            });
+            ids.extend(shown);
         }
         let mut seen = self.looked_at.lock().unwrap_or_else(|p| p.into_inner());
         seen.extend(ids.into_iter().map(|id| id.trim().trim_start_matches('[').trim_end_matches(']').to_string()));

@@ -76,6 +76,12 @@ pub enum TreeChange {
         from: String,
         to: String,
     },
+    /// Records that two nodes (or a node and a lexicon entry) are not related: a
+    /// dismissed link, never proposed again (it removes the link if there is one).
+    DismissLink {
+        from: String,
+        to: String,
+    },
     /// Folds nodes into `into`: it takes the content written here, their children,
     /// their links and their sources; they are deleted ("merged into"), so the history
     /// keeps the merge and restoring one undoes it.
@@ -100,6 +106,7 @@ impl TreeChange {
             TreeChange::Restore { .. } => "restore",
             TreeChange::Link { .. } => "link",
             TreeChange::Unlink { .. } => "unlink",
+            TreeChange::DismissLink { .. } => "dismiss_link",
             TreeChange::Merge { .. } => "merge",
         }
     }
@@ -498,6 +505,10 @@ impl<'r, R: ReadModel> TreeTx<'r, R> {
                 });
                 self.report.push(format!("unlinked [{from}] and [{to}]"));
             }
+            TreeChange::DismissLink { from, to } => {
+                let (from, to) = (self.resolve(&from), self.resolve(&to));
+                self.dismiss(&from, &to)?;
+            }
             TreeChange::Merge { into, merge, title, short, long } => self.merge(&into, &merge, &title, &short, long.as_deref())?,
         }
         Ok(())
@@ -641,15 +652,7 @@ impl<'r, R: ReadModel> TreeTx<'r, R> {
         if from == to {
             return Err(invalid("A node cannot be linked to itself.".into()));
         }
-        let end = |tx: &Self, id: &str| -> Result<MemoryNode, TreeError> {
-            match tx.node(id) {
-                Some(n) if n.kind == NodeKind::Topic => tx.live_topic(id),
-                Some(n) if n.kind == NodeKind::Entity => Ok(n),
-                Some(_) => Err(invalid(format!("[{id}] is a profile fact: it cannot be linked."))),
-                None => Err(not_found(format!("No node or lexicon entry has the id [{id}]."))),
-            }
-        };
-        let (a, b) = (end(self, from)?, end(self, to)?);
+        let (a, b) = (self.link_end(from)?, self.link_end(to)?);
         if a.kind != NodeKind::Topic && b.kind != NodeKind::Topic {
             return Err(invalid("One end of a link must be a node of the tree.".into()));
         }
@@ -666,7 +669,7 @@ impl<'r, R: ReadModel> TreeTx<'r, R> {
         };
         if let Some(edge) = &existing {
             if edge.status == EdgeStatus::Rejected && self.by != MemoryAuthor::User {
-                self.notes.push(format!("The user removed the link between [{from}] and [{to}]: not added again."));
+                self.notes.push(format!("The link between [{from}] and [{to}] was dismissed (not related): not added again."));
                 return Ok(());
             }
             if edge.status == EdgeStatus::Active && edge.label == label {
@@ -694,6 +697,60 @@ impl<'r, R: ReadModel> TreeTx<'r, R> {
         });
         self.report.push(format!("linked [{from}] to [{to}]"));
         Ok(())
+    }
+
+    /// Marks the link between two ends as dismissed (see `TreeChange::DismissLink`).
+    fn dismiss(&mut self, from: &str, to: &str) -> Result<(), TreeError> {
+        if from == to {
+            return Err(invalid("A node cannot be linked to itself.".into()));
+        }
+        let (a, b) = (self.link_end(from)?, self.link_end(to)?);
+        if a.kind != NodeKind::Topic && b.kind != NodeKind::Topic {
+            return Err(invalid("One end of a link must be a node of the tree.".into()));
+        }
+        let existing = [edge_id_of(to, from), edge_id_of(from, to)].into_iter().find_map(|id| self.edge(&id));
+        if let Some(edge) = &existing {
+            if edge.status == EdgeStatus::Rejected {
+                return Ok(());
+            }
+            if edge.status == EdgeStatus::Active && edge.created_by == MemoryAuthor::User && self.by != MemoryAuthor::User {
+                self.notes.push(format!("The link between [{from}] and [{to}] was made by the user: kept."));
+                return Ok(());
+            }
+        }
+        let edge = MemoryEdge {
+            id: existing.as_ref().map(|e| e.id.clone()).unwrap_or_else(|| edge_id_of(from, to)),
+            workspace_id: self.workspace_id.clone(),
+            from: existing.as_ref().map(|e| e.from.clone()).unwrap_or_else(|| from.into()),
+            to: existing.as_ref().map(|e| e.to.clone()).unwrap_or_else(|| to.into()),
+            kind: EdgeKind::Related,
+            label: existing.as_ref().map(|e| e.label.clone()).unwrap_or_default(),
+            confidence: 1.0,
+            status: EdgeStatus::Rejected,
+            created_by: self.by,
+            created_at: existing.as_ref().map(|e| e.created_at.clone()).unwrap_or_else(|| self.now.clone()),
+            updated_at: self.now.clone(),
+        };
+        let (holder, other) = self.holder(&edge.from, &edge.to)?;
+        let label = edge.label.clone();
+        self.put_edge(edge.id.clone(), Some(edge));
+        self.record(&holder, ChangeOp::Unlink, None, |c| {
+            c.target = Some(other);
+            c.label = label;
+            c.reason = "not related (link dismissed)".into();
+        });
+        self.report.push(format!("dismissed the link between [{from}] and [{to}]"));
+        Ok(())
+    }
+
+    /// An end a link may have: a live node of the tree or a lexicon entry.
+    fn link_end(&self, id: &str) -> Result<MemoryNode, TreeError> {
+        match self.node(id) {
+            Some(n) if n.kind == NodeKind::Topic => self.live_topic(id),
+            Some(n) if n.kind == NodeKind::Entity => Ok(n),
+            Some(_) => Err(invalid(format!("[{id}] is a profile fact: it cannot be linked."))),
+            None => Err(not_found(format!("No node or lexicon entry has the id [{id}]."))),
+        }
     }
 
     /// The events and writes of the changes, in the order they were made.
@@ -950,5 +1007,32 @@ mod tests {
         // A parent merged into another node: its children (the target's siblings) follow.
         merge(&mut m, "n1", serde_json::json!(["n2"])).unwrap();
         assert_eq!(m.memory_node("n3").unwrap().parent_id.as_deref(), Some("n1"));
+    }
+
+    #[test]
+    fn a_dismissed_link_is_kept_rejected_and_never_made_again() {
+        let mut m = MemoryModel::default();
+        apply(
+            &mut m,
+            serde_json::json!([
+                { "op": "create", "temp_id": "a", "title": "Mock", "short": "Projet Mock" },
+                { "op": "create", "temp_id": "b", "title": "Outils", "short": "Outils" },
+                { "op": "link", "from": "b", "to": "a", "label": "outils" },
+                { "op": "create", "title": "Autre", "short": "Autre" },
+            ]),
+        )
+        .unwrap();
+        let report = apply(&mut m, serde_json::json!([{ "op": "dismiss_link", "from": "n1", "to": "n2" }])).unwrap();
+        assert!(report[0].starts_with("dismissed"), "{report:?}");
+        let edges: Vec<_> = m.memory_edges.values().collect();
+        assert_eq!(edges.len(), 1, "the link is kept, dismissed");
+        assert_eq!(edges[0].status, EdgeStatus::Rejected);
+        // Linking again is refused (by anyone but the user), silently.
+        apply(&mut m, serde_json::json!([{ "op": "link", "from": "n1", "to": "n2", "label": "x" }])).unwrap();
+        assert_eq!(m.memory_edges.values().next().unwrap().status, EdgeStatus::Rejected);
+        // Dismissing a link that never existed records it too.
+        apply(&mut m, serde_json::json!([{ "op": "dismiss_link", "from": "n3", "to": "n1" }])).unwrap();
+        assert_eq!(m.memory_edges.values().filter(|e| e.status == EdgeStatus::Rejected).count(), 2);
+        assert!(apply(&mut m, serde_json::json!([{ "op": "dismiss_link", "from": "n3", "to": "n3" }])).is_err());
     }
 }

@@ -4,6 +4,7 @@
 
 pub mod agent;
 pub mod consolidation;
+pub mod links;
 pub mod retrieval;
 
 use crate::mcp::McpGateway;
@@ -202,8 +203,9 @@ impl MemoryService {
     }
 
     /// Queues a consolidation of a workspace's memory now (or returns the one queued).
-    pub fn consolidate(&self, workspace_id: &str) -> Result<MemoryConsolidation> {
-        consolidation::queue(&self.orch, workspace_id, ConsolidationTrigger::Manual)
+    /// `full`: over the whole tree, not only what changed.
+    pub fn consolidate(&self, workspace_id: &str, full: bool) -> Result<MemoryConsolidation> {
+        consolidation::queue(&self.orch, workspace_id, ConsolidationTrigger::Manual, full)
     }
 
     /// Queues the daily consolidations that are due at `now`.

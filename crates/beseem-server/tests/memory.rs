@@ -658,7 +658,7 @@ async fn filing_goes_on_while_a_consolidation_runs() {
     hold.store(true, Ordering::SeqCst);
     let (h, ws, _, _, _) = linking_harness().await;
     call(&agent_tools(&h, &ws), "memory_write", json!({ "changes": [{ "op": "create", "title": "Banque", "short": "Compte courant" }] })).await;
-    let consolidation = h.app.memory.consolidate(&ws).unwrap();
+    let consolidation = h.app.memory.consolidate(&ws, false).unwrap();
     wait_for(|| h.app.orch.read(|s| s.memory_consolidation(&consolidation.id)).is_some_and(|c| c.status == ConsolidationStatus::Running)).await;
     let out = task_tools(&h).with_ingest_wait(std::time::Duration::from_secs(5)).call("memory_ingest", json!({ "content": "Relance fournisseur" })).await;
     assert!(out.text.contains("Filed. Nodes it wrote or updated:\n- ["), "{}", out.text);
